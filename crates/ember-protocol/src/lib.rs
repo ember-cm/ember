@@ -32,6 +32,7 @@ impl std::error::Error for Error {}
 pub struct Hello {
     pub protocol: u32,
     pub version: String,
+    pub build: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -42,6 +43,7 @@ pub enum Request {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reply {
     pub changed: bool,
+    pub failed: bool,
     pub data: Packed,
 }
 

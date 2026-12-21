@@ -1,0 +1,101 @@
+//! The agent Ember runs on each host: it reads requests on stdin and answers on stdout.
+
+use std::io::{Read, Write};
+use std::process::ExitCode;
+
+use ember_protocol::{
+    Decoder, Failure, Frame, Hello, Kind, PROTOCOL, Reply, Request, encode, from_body, to_body,
+};
+use sha2::{Digest, Sha256};
+
+fn main() -> ExitCode {
+    match serve(std::io::stdin().lock(), std::io::stdout().lock()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            let _ = writeln!(std::io::stderr(), "ember-agent: {message}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn serve(mut input: impl Read, mut output: impl Write) -> Result<(), String> {
+    let hello = Hello {
+        protocol: PROTOCOL,
+        version: env!("CARGO_PKG_VERSION").to_owned(),
+        build: build()?,
+    };
+    send(
+        &mut output,
+        Kind::Hello,
+        0,
+        &to_body(&hello).map_err(|e| e.to_string())?,
+    )?;
+    let mut decoder = Decoder::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = input
+            .read(&mut buffer)
+            .map_err(|error| format!("cannot read from the controller: {error}"))?;
+        if read == 0 {
+            return if decoder.buffered() == 0 {
+                Ok(())
+            } else {
+                Err("the controller closed the connection in the middle of a frame".to_owned())
+            };
+        }
+        decoder.push(buffer.get(..read).unwrap_or_default());
+        while let Some(frame) = decoder.next_frame().map_err(|error| error.to_string())? {
+            handle(&mut output, frame)?;
+        }
+    }
+}
+
+fn handle(output: &mut impl Write, frame: Frame) -> Result<(), String> {
+    match frame.kind {
+        Kind::Request => {
+            let request: Request = from_body(&frame.body).map_err(|error| error.to_string())?;
+            let (kind, body) = match answer(request) {
+                Ok(reply) => (Kind::Reply, to_body(&reply)),
+                Err(message) => (Kind::Failure, to_body(&Failure { message })),
+            };
+            send(
+                output,
+                kind,
+                frame.request,
+                &body.map_err(|e| e.to_string())?,
+            )
+        }
+        Kind::Cancel => Ok(()),
+        other => Err(format!("unexpected {other:?} frame from the controller")),
+    }
+}
+
+fn answer(request: Request) -> Result<Reply, String> {
+    match request {
+        Request::Module { name, args } => ember_modules::run(&name, &args).map(Reply::from),
+    }
+}
+
+fn send(output: &mut impl Write, kind: Kind, request: u32, body: &[u8]) -> Result<(), String> {
+    let bytes = encode(&Frame {
+        kind,
+        request,
+        body: body.to_vec(),
+    })
+    .map_err(|error| error.to_string())?;
+    output
+        .write_all(&bytes)
+        .and_then(|()| output.flush())
+        .map_err(|error| format!("cannot write to the controller: {error}"))
+}
+
+fn build() -> Result<String, String> {
+    let path =
+        std::env::current_exe().map_err(|error| format!("cannot find own executable: {error}"))?;
+    let bytes =
+        std::fs::read(&path).map_err(|error| format!("cannot read own executable: {error}"))?;
+    Ok(Sha256::digest(&bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect())
+}

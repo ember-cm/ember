@@ -75,6 +75,7 @@ fn messages_round_trip() {
     let hello = Hello {
         protocol: PROTOCOL,
         version: "0.0.0".to_owned(),
+        build: "abc".to_owned(),
     };
     assert_eq!(
         from_body::<Hello>(&to_body(&hello).unwrap()).unwrap(),
@@ -101,6 +102,7 @@ fn messages_round_trip() {
     ]);
     let reply = Reply {
         changed: true,
+        failed: false,
         data: Packed::from(data.clone()),
     };
     let back = from_body::<Reply>(&to_body(&reply).unwrap()).unwrap();
@@ -113,6 +115,7 @@ fn trailing_bytes_are_rejected() {
     let mut body = to_body(&Hello {
         protocol: 1,
         version: String::new(),
+        build: String::new(),
     })
     .unwrap();
     body.push(0);
@@ -136,6 +139,7 @@ fn nested(depth: usize) -> Data {
 fn nesting_is_limited() {
     let ok = to_body(&Reply {
         changed: false,
+        failed: false,
         data: Packed::from(nested(MAX_DEPTH)),
     })
     .unwrap();
@@ -143,6 +147,7 @@ fn nesting_is_limited() {
     assert_eq!(back, nested(MAX_DEPTH));
     let deep = to_body(&Reply {
         changed: false,
+        failed: false,
         data: Packed::from(nested(MAX_DEPTH + 1)),
     })
     .unwrap();
@@ -166,7 +171,7 @@ fn varint(mut value: u64, out: &mut Vec<u8>) {
 #[test]
 fn a_hostile_megabyte_of_nesting_does_not_overflow_the_stack() {
     let levels = 400_000u64;
-    let mut body = vec![0u8];
+    let mut body = vec![0u8, 0];
     varint(levels + 1, &mut body);
     for _ in 0..levels {
         body.extend([6, 1]);
@@ -180,7 +185,7 @@ fn a_hostile_megabyte_of_nesting_does_not_overflow_the_stack() {
         .unwrap_err()
         .to_string();
     assert!(message.contains("nested deeper"), "{message}");
-    let mut shallow = vec![0u8];
+    let mut shallow = vec![0u8, 0];
     varint(3, &mut shallow);
     shallow.extend([6, 1, 6, 1, 2, 2]);
     assert_eq!(
@@ -214,7 +219,7 @@ fn random_bytes_never_panic() {
 
 #[test]
 fn malformed_packed_data_is_rejected() {
-    let mut map_value_without_key = vec![0u8];
+    let mut map_value_without_key = vec![0u8, 0];
     varint(2, &mut map_value_without_key);
     map_value_without_key.extend([7, 1, 2, 2]);
     let message = from_body::<Reply>(&map_value_without_key)
@@ -224,7 +229,7 @@ fn malformed_packed_data_is_rejected() {
         .unwrap_err()
         .to_string();
     assert!(message.contains("without a key"), "{message}");
-    let mut truncated = vec![0u8];
+    let mut truncated = vec![0u8, 0];
     varint(1, &mut truncated);
     truncated.extend([6, 2]);
     let message = from_body::<Reply>(&truncated)
