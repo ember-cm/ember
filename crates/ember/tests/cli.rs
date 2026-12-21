@@ -336,7 +336,7 @@ fn check_reports_every_problem_before_anything_runs() {
         "check_bad.yml:6:15: `notify` is not supported yet",
         "unknown module `comand`",
         "did you mean `command`?",
-        "check_bad.yml:9:9: module `copy` is not available yet",
+        "check_bad.yml:9:9: module `systemd` is not available yet",
         "module `mysql.user` is external",
         "check_bad.yml:12:16: a value is undefined",
         "not defined: `missing`",
@@ -584,6 +584,10 @@ fn run_works_over_ssh_in_the_lab() {
         path: /tmp/ember-run/current
         state: link
         src: releases/r1
+    - copy:
+        content: '{{ \"line\\n\" * 20000 }}'
+        dest: /tmp/ember-run/current/big
+        mode: '0600'
     - command:
         cmd: id -un
         stdin: ignored
@@ -612,7 +616,7 @@ fn run_works_over_ssh_in_the_lab() {
     assert!(first.contains("connected to 1 of 1 hosts"), "{first}");
     let checked = run(&["--check", "--diff"]);
     assert!(
-        checked.contains("  lab  ok 0  changed 3  skipped 1  failed 0"),
+        checked.contains("  lab  ok 0  changed 4  skipped 1  failed 0"),
         "{checked}"
     );
     assert!(
@@ -622,7 +626,7 @@ fn run_works_over_ssh_in_the_lab() {
     assert!(!checked.contains("owner ops"), "{checked}");
     let again = run(&[]);
     assert!(
-        again.contains("  lab  ok 0  changed 4  skipped 0  failed 0"),
+        again.contains("  lab  ok 0  changed 5  skipped 0  failed 0"),
         "{again}"
     );
 }
@@ -841,4 +845,146 @@ fn failed_when_and_loop_failures_stop_the_host() {
     let (ok, out, _) = site.run();
     assert!(!ok);
     assert!(out.contains("  one  changed  (1)\n  one  failed with exit code 1  (2)\n  one  failed with exit code 1  (3)"), "{out}");
+}
+
+fn write(root: &std::path::Path, path: &str, content: &str) {
+    let path = root.join(path);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, content).unwrap();
+}
+
+fn motd_site() -> Site {
+    let site = Site::new(
+        "- hosts: one
+  roles:
+    - motd
+",
+    );
+    let root = site.dir.path();
+    write(
+        root,
+        "roles/motd/defaults/main.yml",
+        "motd_lines: [welcome, be nice]\nmotd_token: !encrypted s3cret\n",
+    );
+    write(
+        root,
+        "roles/motd/templates/motd.j2",
+        "# {{ managed }}\n{% for line in motd_lines %}\n{{ line }} on {{ inventory_hostname }}\n{% endfor %}\n",
+    );
+    write(root, "roles/motd/files/static.conf", "static = true\n");
+    write(
+        root,
+        "roles/motd/tasks/main.yml",
+        "- template:
+    src: motd.j2
+    dest: '{{ out }}/motd'
+    mode: '0640'
+- copy:
+    src: static.conf
+    dest: '{{ out }}/static.conf'
+- copy:
+    content: 'token={{ motd_token }}'
+    dest: '{{ out }}/token'
+    mode: '0600'
+- copy:
+    content: '{{ \"x\" * 40000 }}'
+    dest: '{{ out }}/big'
+",
+    );
+    site
+}
+
+#[test]
+fn templates_and_files_are_written_once() {
+    let site = motd_site();
+    let (ok, out, err) = site.run_with(&["--check", "--diff"]);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("    +welcome on one\n    +be nice on one\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("    content hidden because it contains secrets"),
+        "{out}"
+    );
+    assert!(!out.contains("s3cret"), "{out}");
+    assert!(site.made().is_empty());
+
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("  one  ok 0  changed 4  skipped 0  failed 0"),
+        "{out}"
+    );
+    let motd = std::fs::read_to_string(site.dir.path().join("out/motd")).unwrap();
+    assert_eq!(
+        motd,
+        "# Managed by Ember: local changes will be overwritten\nwelcome on one\nbe nice on one\n"
+    );
+    assert_eq!(
+        std::fs::read_to_string(site.dir.path().join("out/token")).unwrap(),
+        "token=s3cret"
+    );
+    assert_eq!(
+        std::fs::metadata(site.dir.path().join("out/big"))
+            .unwrap()
+            .len(),
+        40000
+    );
+
+    let (ok, out, err) = site.run_with(&["--diff"]);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("  one  ok 4  changed 0  skipped 0  failed 0"),
+        "{out}"
+    );
+
+    std::fs::write(site.dir.path().join("out/motd"), "# edited by hand\n").unwrap();
+    let (ok, out, err) = site.run_with(&["--diff"]);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("    -# edited by hand\n    +# Managed by Ember"),
+        "{out}"
+    );
+    assert!(
+        out.contains("  one  ok 3  changed 1  skipped 0  failed 0"),
+        "{out}"
+    );
+}
+
+#[test]
+fn check_finds_missing_sources_and_template_mistakes() {
+    let site = motd_site();
+    let root = site.dir.path();
+    write(
+        root,
+        "roles/motd/templates/motd.j2",
+        "line one\n{{ motd_line }}\n",
+    );
+    write(
+        root,
+        "roles/motd/tasks/main.yml",
+        "- template:
+    src: motd.j2
+    dest: /tmp/motd
+- copy:
+    src: missing.conf
+    dest: /tmp/missing.conf
+",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+        .arg("-i")
+        .arg(root.join("hosts.yml"))
+        .arg("check")
+        .arg(root.join("site.yml"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        err.contains("roles/motd/templates/motd.j2:2:1: a value is undefined"),
+        "{err}"
+    );
+    assert!(err.contains("not defined: `motd_line`"), "{err}");
+    assert!(err.contains("cannot find `missing.conf`; looked for roles/motd/files/missing.conf, roles/motd/missing.conf"), "{err}");
+    assert!(err.contains("2 problems found"), "{err}");
 }

@@ -5,6 +5,7 @@ mod plan;
 mod render;
 mod run;
 mod scope;
+mod transfer;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};

@@ -47,6 +47,7 @@ struct Item {
     reason: Option<String>,
     result: Node,
     changes: Vec<String>,
+    diff: Vec<String>,
     label: Option<String>,
 }
 
@@ -254,7 +255,7 @@ fn perform(host: &mut Host, vars: &Map, step: &Step, options: Options, width: us
     let mut items = Vec::new();
     let mut lost = None;
     match &step.items {
-        None => match run_item(&templar, step, connection, options.check) {
+        None => match run_item(&templar, step, connection, options) {
             Ok(item) => items.push(item),
             Err(message) => lost = Some(message),
         },
@@ -272,7 +273,7 @@ fn perform(host: &mut Host, vars: &Map, step: &Step, options: Options, width: us
                     if let Some(index_var) = &step.index_var {
                         templar.bind(index_var, &plan::int(index, &step.origin), false);
                     }
-                    match run_item(&templar, step, connection, options.check) {
+                    match run_item(&templar, step, connection, options) {
                         Ok(mut item) => {
                             item.label = Some(label(&templar, step, value, secret));
                             insert(&mut item.result, &step.loop_var, value.clone());
@@ -371,6 +372,7 @@ fn perform(host: &mut Host, vars: &Map, step: &Step, options: Options, width: us
             lines.extend(details(&item.result, step.secret));
         } else if options.diff && !step.secret {
             lines.extend(item.changes.iter().map(|change| format!("    ~ {change}")));
+            lines.extend(item.diff.iter().cloned());
         }
     }
     let tally = &mut host.tally;
@@ -397,7 +399,7 @@ fn run_item(
     templar: &Templar<'_>,
     step: &Step,
     connection: &mut Connection,
-    check: bool,
+    options: Options,
 ) -> Result<Item, String> {
     for condition in &step.when {
         match templar.condition(condition) {
@@ -416,23 +418,76 @@ fn run_item(
         Ok(rendered) => rendered.unwrap_or_else(|| plan::empty(&step.args.origin)),
         Err(error) => return Ok(Item::failed(error.to_string(), &step.origin)),
     };
-    let bytes = match ember_modules::prepare(&step.module, &args) {
+    let transfer = if crate::transfer::handles(&step.module) {
+        match crate::transfer::prepare(templar, step, &args, options.diff) {
+            Ok(prepared) => Some(prepared),
+            Err(error) => return Ok(Item::failed(error.to_string(), &step.origin)),
+        }
+    } else {
+        None
+    };
+    let (name, bytes) = match &transfer {
+        Some(prepared) => (
+            ember_modules::copy::NAME,
+            ember_protocol::to_body(&prepared.args).map_err(|error| error.to_string()),
+        ),
+        None => (
+            step.module.as_str(),
+            ember_modules::prepare(&step.module, &args).map_err(|error| error.to_string()),
+        ),
+    };
+    let bytes = match bytes {
         Ok(bytes) => bytes,
-        Err(error) => return Ok(Item::failed(error.to_string(), &step.origin)),
+        Err(message) => return Ok(Item::failed(message, &step.origin)),
     };
-    let request = Request::Module {
-        name: step.module.clone(),
+    let mut request = Request::Module {
+        name: name.to_owned(),
         args: bytes,
-        check,
+        check: options.check,
     };
-    let reply = match connection.call(&request)? {
-        Ok(reply) => reply,
-        Err(failure) => return Ok(Item::failed(failure.message, &step.origin)),
+    let (reply, mut data) = loop {
+        let reply = match connection.call(&request)? {
+            Ok(reply) => reply,
+            Err(failure) => return Ok(Item::failed(failure.message, &step.origin)),
+        };
+        let data = reply
+            .data
+            .clone()
+            .unpack()
+            .map_err(|error| format!("the agent sent broken data: {error}"))?;
+        let wants = matches!(data_field(&data, "need_content"), Some(Data::Bool(true)));
+        match (&transfer, wants) {
+            (Some(prepared), true) if prepared.args.content.is_none() => {
+                let mut full = prepared.args.clone();
+                full.content = Some(prepared.content.clone());
+                request = Request::Module {
+                    name: name.to_owned(),
+                    args: ember_protocol::to_body(&full).map_err(|error| error.to_string())?,
+                    check: options.check,
+                };
+            }
+            (_, true) => return Err("the agent asked for content twice".to_owned()),
+            (_, false) => break (reply, data),
+        }
     };
-    let data = reply
-        .data
-        .unpack()
-        .map_err(|error| format!("the agent sent broken data: {error}"))?;
+    let mut diff = Vec::new();
+    if let (Some(prepared), true) = (&transfer, options.diff && reply.changed) {
+        if prepared.secret || step.secret {
+            diff.push("    content hidden because it contains secrets".to_owned());
+        } else {
+            let before = match (data_field(&data, "before"), data_field(&data, "created")) {
+                (Some(Data::Str(before)), _) => Some(before.clone()),
+                (_, Some(Data::Bool(true))) => Some(String::new()),
+                _ => None,
+            };
+            if let Some(before) = before {
+                diff = crate::transfer::diff(&before, &prepared.content, &prepared.args.dest);
+            }
+        }
+    }
+    if let Data::Map(entries) = &mut data {
+        entries.retain(|(key, _)| key != "before" && key != "created");
+    }
     let mut result = to_node(&ember_modules::registered(&step.module, data), &step.origin);
     let skipped = reply.skipped.clone();
     insert(&mut result, "changed", boolean(reply.changed, &step.origin));
@@ -449,6 +504,7 @@ fn run_item(
             reason: skipped,
             result,
             changes: Vec::new(),
+            diff: Vec::new(),
             label: None,
         });
     }
@@ -494,8 +550,19 @@ fn run_item(
         reason,
         result,
         changes: reply.changes,
+        diff,
         label: None,
     })
+}
+
+fn data_field<'a>(data: &'a Data, key: &str) -> Option<&'a Data> {
+    match data {
+        Data::Map(entries) => entries
+            .iter()
+            .find(|(name, _)| name == key)
+            .map(|(_, value)| value),
+        _ => None,
+    }
 }
 
 fn all(templar: &Templar<'_>, conditions: &[Node]) -> Result<Option<bool>, String> {
@@ -525,6 +592,7 @@ impl Item {
             reason: Some(message),
             result,
             changes: Vec::new(),
+            diff: Vec::new(),
             label: None,
         }
     }
@@ -540,6 +608,7 @@ impl Item {
             reason: Some(reason),
             result,
             changes: Vec::new(),
+            diff: Vec::new(),
             label: None,
         }
     }

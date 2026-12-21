@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use ember_inventory::Inventory;
 use ember_model::{Error, Map, Node, Origin, Shape, Value};
@@ -46,6 +46,7 @@ pub struct HostPlan {
 
 #[derive(Debug)]
 pub struct Step {
+    pub root: PathBuf,
     pub title: String,
     pub name: Option<Node>,
     pub origin: Origin,
@@ -201,8 +202,12 @@ fn play_plan(
             None,
         );
     }
+    let root = match path.parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
     let mut steps = Vec::new();
-    collect(&play.pre_tasks, &[], &mut steps, problems);
+    collect(&root, &play.pre_tasks, &[], &mut steps, problems);
     for role in play.roles.iter().filter(|role| !role.imported) {
         let mut when = Vec::new();
         for (key, value) in &role.keywords {
@@ -215,10 +220,10 @@ fn play_plan(
                 _ => problems.error(&not_yet(key, value), None),
             }
         }
-        collect(&role.tasks, &when, &mut steps, problems);
+        collect(&root, &role.tasks, &when, &mut steps, problems);
     }
-    collect(&play.tasks, &[], &mut steps, problems);
-    collect(&play.post_tasks, &[], &mut steps, problems);
+    collect(&root, &play.tasks, &[], &mut steps, problems);
+    collect(&root, &play.post_tasks, &[], &mut steps, problems);
     let mut host_plans = Vec::new();
     for host in hosts {
         let shapes = registered.entry(host.to_owned()).or_default();
@@ -233,14 +238,20 @@ fn play_plan(
     })
 }
 
-fn collect(tasks: &[Task], inherited: &[Node], steps: &mut Vec<Step>, problems: &mut Problems) {
+fn collect(
+    root: &Path,
+    tasks: &[Task],
+    inherited: &[Node],
+    steps: &mut Vec<Step>,
+    problems: &mut Problems,
+) {
     for task in tasks {
         match task {
             Task::Module(task) => {
                 if !ember_modules::AVAILABLE.contains(&task.module.as_str()) {
                     problems.error(&unavailable(task), None);
                 }
-                match step(task, inherited) {
+                match step(root, task, inherited) {
                     Ok(step) => steps.push(step),
                     Err(errors) => {
                         for error in errors {
@@ -252,7 +263,7 @@ fn collect(tasks: &[Task], inherited: &[Node], steps: &mut Vec<Step>, problems: 
             Task::Block(block) => {
                 let mut when = inherited.to_vec();
                 block_checks(block, &mut when, problems);
-                collect(&block.block, &when, steps, problems);
+                collect(root, &block.block, &when, steps, problems);
             }
         }
     }
@@ -279,9 +290,10 @@ fn block_checks(block: &Block, when: &mut Vec<Node>, problems: &mut Problems) {
     }
 }
 
-fn step(task: &ModuleTask, inherited: &[Node]) -> Result<Step, Vec<Error>> {
+fn step(root: &Path, task: &ModuleTask, inherited: &[Node]) -> Result<Step, Vec<Error>> {
     let mut errors = Vec::new();
     let mut step = Step {
+        root: root.to_path_buf(),
         title: task.name.clone().unwrap_or_else(|| task.module.clone()),
         name: task.name.as_ref().map(|name| Node {
             value: Value::Str(name.clone()),
@@ -568,7 +580,11 @@ fn check_item(templar: &Templar<'_>, step: &Step, report: &mut impl FnMut(Error)
         Ok(rendered) => {
             if !templar.used_shapes() {
                 let args = rendered.unwrap_or_else(|| empty(&step.args.origin));
-                if ember_modules::AVAILABLE.contains(&step.module.as_str()) {
+                if crate::transfer::handles(&step.module) {
+                    if let Err(error) = crate::transfer::prepare(templar, step, &args, false) {
+                        report(error);
+                    }
+                } else if ember_modules::AVAILABLE.contains(&step.module.as_str()) {
                     if let Err(error) = ember_modules::prepare(&step.module, &args) {
                         report(error);
                     }
