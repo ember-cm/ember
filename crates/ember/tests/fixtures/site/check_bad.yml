@@ -5,7 +5,7 @@
     - command: echo hi
       notify: restart
     - comand: echo typo
-    - systemd:
+    - sysctl:
         name: nginx
     - mysql.user:
         name: app

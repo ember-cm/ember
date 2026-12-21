@@ -6,16 +6,22 @@ pub mod copy;
 pub mod facts;
 pub mod file;
 pub mod pending;
+pub mod systemd;
 
 use ember_model::{Error, Node, Shape};
 use ember_protocol::{Data, Packed, Reply, from_body, to_body};
 
-pub const AVAILABLE: &[&str] = &[command::NAME, file::NAME, copy::NAME, copy::TEMPLATE];
+pub const AVAILABLE: &[&str] = &[
+    command::NAME,
+    file::NAME,
+    copy::NAME,
+    copy::TEMPLATE,
+    systemd::NAME,
+];
 
 pub const PLANNED: &[&str] = &[
     "stat",
     "shell",
-    "systemd",
     "apt",
     "assert",
     "debug",
@@ -62,6 +68,11 @@ pub fn shape(name: &str) -> Shape {
             ("stderr_truncated", Shape::Unknown),
         ]),
         file::NAME => fields.extend([("path", Shape::Unknown), ("state", Shape::Unknown)]),
+        systemd::NAME => fields.extend([
+            ("name", Shape::Unknown),
+            ("active", Shape::Unknown),
+            ("enabled", Shape::Unknown),
+        ]),
         copy::NAME | copy::TEMPLATE => fields.extend([
             ("dest", Shape::Unknown),
             ("checksum", Shape::Unknown),
@@ -101,6 +112,7 @@ pub fn prepare(name: &str, args: &Node) -> Result<Vec<u8>, Error> {
     let encoded = match name {
         command::NAME => to_body(&command::from_node(args)?),
         file::NAME => to_body(&file::from_node(args)?),
+        systemd::NAME => to_body(&systemd::from_node(args)?),
         other => {
             return Err(Error::new(
                 args.origin.clone(),
@@ -161,6 +173,7 @@ fn run(name: &str, args: &[u8], overlay: Option<&mut file::Overlay>) -> Result<O
         command::NAME => command::run(decode(args)?),
         file::NAME => file::run(&decode(args)?, overlay),
         copy::NAME => copy::run(&decode(args)?, overlay),
+        systemd::NAME => systemd::run(&decode(args)?, overlay.is_some()),
         other => Err(format!("unknown module `{other}`")),
     }
 }
