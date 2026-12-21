@@ -4,7 +4,9 @@ use std::sync::Arc;
 use ember_inventory::{ALL, Inventory};
 use ember_model::{Map, Node, Origin, Value};
 
-pub const NAMES: [&str; 5] = [
+pub const NAMES: [&str; 7] = [
+    "facts",
+    "hostvars",
     "inventory_hostname",
     "inventory_hostname_short",
     "group_names",

@@ -615,6 +615,8 @@ fn run_works_over_ssh_in_the_lab() {
     - command:
         cmd: id -un
         stdin: ignored
+    - command:
+        argv: [test, '{{ facts.user.name }}-{{ facts.os.family }}', '=', ops-debian]
   handlers:
     - name: big changed
       command: test -s /tmp/ember-run/current/big
@@ -643,7 +645,7 @@ fn run_works_over_ssh_in_the_lab() {
     assert!(first.contains("connected to 1 of 1 hosts"), "{first}");
     let checked = run(&["--check", "--diff"]);
     assert!(
-        checked.contains("  lab  ok 0  changed 4  skipped 2  failed 0"),
+        checked.contains("  lab  ok 0  changed 4  skipped 3  failed 0"),
         "{checked}"
     );
     assert!(
@@ -653,7 +655,7 @@ fn run_works_over_ssh_in_the_lab() {
     assert!(!checked.contains("owner ops"), "{checked}");
     let again = run(&[]);
     assert!(
-        again.contains("  lab  ok 0  changed 6  skipped 0  failed 0"),
+        again.contains("  lab  ok 0  changed 7  skipped 0  failed 0"),
         "{again}"
     );
 }
@@ -1395,6 +1397,86 @@ fn check_follows_set_fact() {
         "site.yml:11:16: `cmd` contains a secret",
         "site.yml:12:16: a value is undefined: `statik` is undefined",
         "6 problems found",
+    ];
+    let mut at = 0;
+    for text in expected {
+        let found = err[at..].find(text);
+        assert!(found.is_some(), "missing {text:?} in order in:\n{err}");
+        at += found.unwrap_or(0);
+    }
+}
+
+#[test]
+fn facts_are_gathered_once_by_the_plays_that_use_them() {
+    let site = Site::new(
+        "- hosts: all
+  tasks:
+    - command: 'true'
+- hosts: one
+  tasks:
+    - command:
+        argv: [touch, '{{ out }}/{{ facts.architecture }}-{{ facts.user.uid }}']
+- hosts: all
+  tasks:
+    - command:
+        argv: [touch, '{{ out }}/{{ inventory_hostname }}-{{ facts.cpu.count > 0 }}']
+",
+    );
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    let gathered: Vec<&str> = out
+        .lines()
+        .filter(|line| line.starts_with("facts from"))
+        .map(|line| line.split(" in ").next().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        gathered,
+        ["facts from 1 host", "facts from 1 host"],
+        "{out}"
+    );
+    assert!(out.find("facts from").unwrap() > out.find("play one").unwrap());
+    let uid = std::fs::metadata("/proc/self").map(|meta| {
+        use std::os::unix::fs::MetadataExt;
+        meta.uid()
+    });
+    assert_eq!(
+        site.made(),
+        [
+            "one-True".to_owned(),
+            "two-True".to_owned(),
+            format!("{}-{}", std::env::consts::ARCH, uid.unwrap()),
+        ]
+    );
+}
+
+#[test]
+fn check_knows_every_fact() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - command: echo {{ facts.os.codenam }}
+    - command: echo {{ ansible_os_family }}
+    - command: 'true'
+      register: facts
+    - set_fact:
+        facts: x
+",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+        .arg("-i")
+        .arg(site.dir.path().join("hosts.yml"))
+        .arg("check")
+        .arg(site.dir.path().join("site.yml"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    let expected = [
+        "site.yml:3:16: a value is undefined",
+        "`facts.os` has no `codenam`; it has id, name, family, version, major, codename, kernel",
+        "site.yml:4:16: a value is undefined",
+        "facts are under `facts`: use `facts.os.family`",
+        "site.yml:6:17: `facts` cannot be registered: the name is taken",
+        "site.yml:8:16: `facts` is set by Ember and cannot be set",
     ];
     let mut at = 0;
     for text in expected {

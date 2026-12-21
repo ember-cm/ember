@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::fmt;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
@@ -9,11 +10,18 @@ use minijinja::value::{Enumerator, Object, ObjectRepr, Value as Jinja};
 pub(crate) struct Probe {
     pub(crate) touched: AtomicBool,
     pub(crate) missed: Mutex<Option<String>>,
+    pub(crate) roots: Mutex<HashSet<String>>,
 }
 
 impl Probe {
-    fn touch(&self) {
+    fn touch(&self, path: &str) {
         self.touched.store(true, Ordering::Relaxed);
+        let root = path.split(['.', '[']).next().unwrap_or(path);
+        if let Ok(mut roots) = self.roots.lock() {
+            if !roots.contains(root) {
+                roots.insert(root.to_owned());
+            }
+        }
     }
 
     pub(crate) fn take_missed(&self) -> Option<String> {
@@ -52,7 +60,7 @@ impl Object for Placeholder {
     }
 
     fn get_value(self: &Arc<Self>, key: &Jinja) -> Option<Jinja> {
-        self.probe.touch();
+        self.probe.touch(&self.path);
         match &self.shape {
             Shape::Unknown => Some(self.child(&Shape::Unknown, format!("{}.{key}", self.path))),
             Shape::List(item) => Some(self.child(item, format!("{}[{key}]", self.path))),
@@ -75,7 +83,7 @@ impl Object for Placeholder {
     }
 
     fn enumerate(self: &Arc<Self>) -> Enumerator {
-        self.probe.touch();
+        self.probe.touch(&self.path);
         match &self.shape {
             Shape::Unknown => Enumerator::NonEnumerable,
             Shape::List(item) => Enumerator::Iter(Box::new(std::iter::once(
@@ -92,12 +100,12 @@ impl Object for Placeholder {
     }
 
     fn is_true(self: &Arc<Self>) -> bool {
-        self.probe.touch();
+        self.probe.touch(&self.path);
         true
     }
 
     fn render(self: &Arc<Self>, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        self.probe.touch();
+        self.probe.touch(&self.path);
         write!(f, "<{} at run time>", self.path)
     }
 }

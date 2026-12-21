@@ -43,6 +43,7 @@ pub struct PlayPlan {
 #[derive(Debug)]
 pub struct HostPlan {
     pub host: String,
+    pub facts: bool,
     pub destination: Destination,
     pub vars: Map,
 }
@@ -605,8 +606,11 @@ fn host_plan(
         }
     };
     let before = problems.found.len();
+    let deferred = std::cell::Cell::new(false);
+    let facts;
     {
         let templar = Templar::new(&vars);
+        templar.bind_shape("facts", ember_modules::facts::shape());
         for (name, shape) in registered.iter() {
             templar.bind_shape(name, shape.clone());
         }
@@ -615,7 +619,7 @@ fn host_plan(
             if step.flush {
                 continue;
             }
-            check_step(&templar, step, &mut report);
+            check_step(&templar, step, &deferred, &mut report);
             for name in set_names(step) {
                 registered.retain(|(known, _)| *known != name);
                 registered.push((name, Shape::Unknown));
@@ -627,18 +631,25 @@ fn host_plan(
                 registered.push((name.clone(), shape));
             }
         }
+        facts = templar.used("facts") || deferred.get();
     }
     let destination = destination?;
     (problems.found.len() == before).then(|| HostPlan {
         host: host.to_owned(),
+        facts,
         destination,
         vars,
     })
 }
 
-fn check_step(templar: &Templar<'_>, step: &Step, report: &mut impl FnMut(Error)) {
+fn check_step(
+    templar: &Templar<'_>,
+    step: &Step,
+    deferred: &std::cell::Cell<bool>,
+    report: &mut impl FnMut(Error),
+) {
     let Some(items) = &step.items else {
-        check_item(templar, step, report);
+        check_item(templar, step, deferred, report);
         return;
     };
     templar.forget_shapes();
@@ -651,7 +662,7 @@ fn check_step(templar: &Templar<'_>, step: &Step, report: &mut impl FnMut(Error)
         if let Some(index) = &step.index_var {
             templar.bind_shape(index, Shape::Unknown);
         }
-        check_item(templar, step, report);
+        check_item(templar, step, deferred, report);
     } else {
         match rendered.map(|node| (node.value, node.tag)) {
             Some((Value::List(list), tag)) => {
@@ -661,7 +672,7 @@ fn check_step(templar: &Templar<'_>, step: &Step, report: &mut impl FnMut(Error)
                     if let Some(name) = &step.index_var {
                         templar.bind(name, &int(index, &item.origin), false);
                     }
-                    check_item(templar, step, report);
+                    check_item(templar, step, deferred, report);
                 }
             }
             None => {}
@@ -682,7 +693,12 @@ pub fn int(number: usize, origin: &Origin) -> Node {
     }
 }
 
-fn check_item(templar: &Templar<'_>, step: &Step, report: &mut impl FnMut(Error)) {
+fn check_item(
+    templar: &Templar<'_>,
+    step: &Step,
+    deferred: &std::cell::Cell<bool>,
+    report: &mut impl FnMut(Error),
+) {
     for condition in &step.when {
         templar.forget_shapes();
         match templar.condition(condition) {
@@ -703,7 +719,11 @@ fn check_item(templar: &Templar<'_>, step: &Step, report: &mut impl FnMut(Error)
     templar.forget_shapes();
     match templar.render(&step.args) {
         Ok(rendered) => {
-            if !templar.used_shapes() {
+            if templar.used_shapes() {
+                if crate::transfer::handles(&step.module) {
+                    deferred.set(true);
+                }
+            } else {
                 let args = rendered.unwrap_or_else(|| empty(&step.args.origin));
                 if crate::transfer::handles(&step.module) {
                     if let Err(error) = crate::transfer::prepare(templar, step, &args, false) {

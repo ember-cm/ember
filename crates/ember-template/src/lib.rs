@@ -91,6 +91,13 @@ impl<'a> Templar<'a> {
         self.probe.touched.load(Ordering::Relaxed)
     }
 
+    pub fn used(&self, name: &str) -> bool {
+        self.probe
+            .roots
+            .lock()
+            .is_ok_and(|roots| roots.contains(name))
+    }
+
     pub fn forget_shapes(&self) {
         self.probe.touched.store(false, Ordering::Relaxed);
     }
@@ -540,7 +547,7 @@ fn undefined(origin: &Origin, missing: &[String], detail: Option<&str>) -> Error
 const FACTS: &[(&str, &str)] = &[
     ("ansible_distribution_release", "facts.os.codename"),
     ("ansible_lsb", "facts.os.codename"),
-    ("ansible_distribution", "facts.os.name"),
+    ("ansible_distribution", "facts.os.id"),
     ("ansible_distribution_version", "facts.os.version"),
     ("ansible_distribution_major_version", "facts.os.major"),
     ("ansible_os_family", "facts.os.family"),

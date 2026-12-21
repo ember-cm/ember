@@ -34,6 +34,7 @@ struct Host {
     pending: Vec<Pending>,
     notified: std::collections::BTreeSet<usize>,
     registered: Vec<(String, Node, bool)>,
+    gathered: bool,
     tally: Tally,
 }
 
@@ -93,6 +94,7 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<Vec<String>
                 }
             }
         }
+        gather(play, &mut hosts, width);
         for step in &play.steps {
             if step.flush {
                 flush(play, &mut hosts, options, width);
@@ -199,6 +201,7 @@ fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
             connection,
             unreachable,
             registered: Vec::new(),
+            gathered: false,
             project: plan.project.id.clone(),
             pending,
             notified: std::collections::BTreeSet::new(),
@@ -215,6 +218,78 @@ fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
         started.elapsed().as_millis()
     ));
     hosts
+}
+
+fn gather(play: &PlayPlan, hosts: &mut [Host], width: usize) {
+    let started = Instant::now();
+    let mut wanted: Vec<&mut Host> = hosts
+        .iter_mut()
+        .filter(|host| host.connection.is_some() && !host.gathered)
+        .filter(|host| {
+            play.hosts
+                .iter()
+                .any(|planned| planned.host == host.name && planned.facts)
+        })
+        .collect();
+    if wanted.is_empty() {
+        return;
+    }
+    let results: Vec<Result<Node, String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = wanted
+            .iter_mut()
+            .map(|host| {
+                let connection = host.connection.as_mut();
+                scope.spawn(move || match connection {
+                    Some(connection) => facts(connection),
+                    None => Err("not connected".to_owned()),
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_| Err("the facts thread failed".to_owned()))
+            })
+            .collect()
+    });
+    let count = wanted.len();
+    let mut lines = Vec::new();
+    for (host, result) in wanted.into_iter().zip(results) {
+        match result {
+            Ok(facts) => {
+                host.gathered = true;
+                host.registered.push(("facts".to_owned(), facts, false));
+            }
+            Err(message) => {
+                lines.push(format!("  {:width$}  unreachable: {message}", host.name));
+                host.unreachable = Some(message);
+                host.connection = None;
+            }
+        }
+    }
+    say(&format!(
+        "facts from {count} host{} in {} ms",
+        if count == 1 { "" } else { "s" },
+        started.elapsed().as_millis()
+    ));
+    for line in lines {
+        say(&line);
+    }
+}
+
+fn facts(connection: &mut Connection) -> Result<Node, String> {
+    let reply = connection
+        .call(&Request::Facts)?
+        .map_err(|failure| failure.message)?;
+    let data = reply.data.unpack().map_err(|error| error.to_string())?;
+    let origin = Origin {
+        file: std::sync::Arc::from("facts"),
+        line: 0,
+        column: 0,
+    };
+    Ok(to_node(&data, &origin))
 }
 
 fn flush(play: &PlayPlan, hosts: &mut [Host], options: Options, width: usize) {
