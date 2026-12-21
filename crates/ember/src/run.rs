@@ -2,7 +2,7 @@ use std::io::Write;
 use std::time::Instant;
 
 use ember_model::{Map, Node, Origin, Value};
-use ember_protocol::{Data, Request};
+use ember_protocol::{Data, Notice, Request};
 use ember_template::Templar;
 
 use crate::connection::{Agents, Connection, Destination, Transport};
@@ -30,7 +30,8 @@ struct Host {
     name: String,
     connection: Option<Connection>,
     unreachable: Option<String>,
-    pending: Vec<String>,
+    project: String,
+    pending: Vec<Pending>,
     notified: std::collections::BTreeSet<usize>,
     registered: Vec<(String, Node, bool)>,
     tally: Tally,
@@ -70,6 +71,7 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<Vec<String>
         .map(|host| host.name.chars().count())
         .max()
         .unwrap_or(0);
+    review(plan, &mut hosts, options, width);
     for play in &plan.plays {
         say(&format!("\nplay {}", play.name));
         for host in &mut hosts {
@@ -80,7 +82,11 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<Vec<String>
                     .iter()
                     .filter_map(|handler| handler.handler.as_ref())
                 {
-                    if host.pending.contains(&info.key) {
+                    if host
+                        .pending
+                        .iter()
+                        .any(|entry| entry.notice == info.notice())
+                    {
                         host.notified.insert(info.index);
                     }
                 }
@@ -153,15 +159,16 @@ fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
         }
     }
     let started = Instant::now();
-    let opened: Vec<Result<(Connection, Vec<String>), String>> = std::thread::scope(|scope| {
+    let opened: Vec<Result<(Connection, Vec<Pending>), String>> = std::thread::scope(|scope| {
         let handles: Vec<_> = destinations
             .iter()
             .map(|destination| {
                 let transport = Transport::to((*destination).clone());
                 let name = destination.name.clone();
+                let project = plan.project.id.as_str();
                 scope.spawn(move || {
                     let mut connection = Connection::open(&transport, agents)?;
-                    let pending = pending(&mut connection, &[], &[]).map_err(|error| {
+                    let pending = pending(&mut connection, project, &[], &[]).map_err(|error| {
                         format!("{name}: cannot read pending handlers: {error}")
                     })?;
                     Ok((connection, pending))
@@ -191,6 +198,7 @@ fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
             connection,
             unreachable,
             registered: Vec::new(),
+            project: plan.project.id.clone(),
             pending,
             notified: std::collections::BTreeSet::new(),
             tally: Tally::default(),
@@ -275,28 +283,142 @@ fn execute(play: &PlayPlan, step: &Step, hosts: &mut [Host], options: Options, w
     }
 }
 
+#[derive(Debug)]
+struct Pending {
+    notice: Notice,
+    notified: i64,
+}
+
 fn pending(
     connection: &mut Connection,
-    add: &[String],
-    clear: &[String],
-) -> Result<Vec<String>, String> {
+    project: &str,
+    add: &[Notice],
+    clear: &[Notice],
+) -> Result<Vec<Pending>, String> {
     let request = Request::Pending {
+        project: project.to_owned(),
         add: add.to_vec(),
         clear: clear.to_vec(),
     };
     let reply = connection
         .call(&request)?
         .map_err(|failure| failure.message)?;
-    match reply.data.unpack().map_err(|error| error.to_string())? {
-        Data::List(items) => Ok(items
-            .into_iter()
-            .filter_map(|item| match item {
-                Data::Str(key) => Some(key),
-                _ => None,
-            })
-            .collect()),
-        _ => Err("the agent sent an unexpected list of pending handlers".to_owned()),
+    let unexpected = || "the agent sent an unexpected list of pending handlers".to_owned();
+    let Data::List(items) = reply.data.unpack().map_err(|error| error.to_string())? else {
+        return Err(unexpected());
+    };
+    items
+        .iter()
+        .map(|item| {
+            match (
+                data_field(item, "scope"),
+                data_field(item, "name"),
+                data_field(item, "notified"),
+            ) {
+                (Some(Data::Str(scope)), Some(Data::Str(name)), Some(Data::Int(notified))) => {
+                    Ok(Pending {
+                        notice: Notice {
+                            scope: scope.clone(),
+                            name: name.clone(),
+                        },
+                        notified: *notified,
+                    })
+                }
+                _ => Err(unexpected()),
+            }
+        })
+        .collect()
+}
+
+fn review(plan: &Plan, hosts: &mut [Host], options: Options, width: usize) {
+    let mut lines = Vec::new();
+    for host in hosts.iter_mut() {
+        let plays: Vec<&PlayPlan> = plan
+            .plays
+            .iter()
+            .filter(|play| play.hosts.iter().any(|planned| planned.host == host.name))
+            .collect();
+        let mut forget = Vec::new();
+        for entry in &host.pending {
+            let runs = plays.iter().any(|play| {
+                play.handlers
+                    .iter()
+                    .filter_map(|handler| handler.handler.as_ref())
+                    .any(|info| info.notice() == entry.notice)
+            });
+            let covered = plays
+                .iter()
+                .any(|play| play.scopes.contains(&entry.notice.scope));
+            let what = if runs {
+                String::new()
+            } else if covered {
+                forget.push(entry.notice.clone());
+                if options.check {
+                    ", which no longer exists; it would be forgotten".to_owned()
+                } else {
+                    ", which no longer exists; forgotten".to_owned()
+                }
+            } else {
+                ", which this run does not include; it stays pending".to_owned()
+            };
+            lines.push(format!(
+                "  {:width$}  since {}: handler {}{what}",
+                host.name,
+                utc(entry.notified),
+                shown(&entry.notice)
+            ));
+        }
+        if forget.is_empty() || options.check {
+            continue;
+        }
+        host.pending.retain(|entry| !forget.contains(&entry.notice));
+        let project = host.project.clone();
+        if let Some(connection) = host.connection.as_mut() {
+            if let Err(message) = pending(connection, &project, &[], &forget) {
+                lines.push(format!(
+                    "  {:width$}  could not forget the pending handlers: {message}",
+                    host.name
+                ));
+            }
+        }
     }
+    if !lines.is_empty() {
+        say("\nhandlers notified by earlier runs that did not finish");
+        for line in lines {
+            say(&line);
+        }
+    }
+}
+
+fn shown(notice: &Notice) -> String {
+    match notice.scope.split_once('/') {
+        Some(("role", role)) => format!("{role}.{}", notice.name),
+        Some((_, file)) => format!("{} ({file})", notice.name),
+        None => notice.name.clone(),
+    }
+}
+
+fn utc(seconds: i64) -> String {
+    let days = seconds.div_euclid(86_400);
+    let rest = seconds.rem_euclid(86_400);
+    let era = (days + 719_468).div_euclid(146_097);
+    let day_of_era = days + 719_468 - era * 146_097;
+    let year_of_era =
+        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let shifted = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * shifted + 2) / 5 + 1;
+    let month = if shifted < 10 {
+        shifted + 3
+    } else {
+        shifted - 9
+    };
+    let year = year_of_era + era * 400 + i64::from(month <= 2);
+    format!(
+        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
+        rest / 3600,
+        rest % 3600 / 60
+    )
 }
 
 fn perform(host: &mut Host, vars: &Map, step: &Step, options: Options, width: usize) -> Report {
@@ -444,11 +566,12 @@ fn perform(host: &mut Host, vars: &Map, step: &Step, options: Options, width: us
             lines.extend(item.diff.iter().cloned());
         }
     }
+    let project = host.project.clone();
     if status == Status::Changed && !step.notifies.is_empty() {
         host.notified.extend(step.notifies.iter().copied());
         if !options.check {
             if let Some(connection) = host.connection.as_mut() {
-                if let Err(message) = pending(connection, &step.notify_keys, &[]) {
+                if let Err(message) = pending(connection, &project, &step.notices, &[]) {
                     lines.push(format!(
                         "  {shown}  could not remember the notified handlers: {message}"
                     ));
@@ -459,9 +582,9 @@ fn perform(host: &mut Host, vars: &Map, step: &Step, options: Options, width: us
     if let (Some(info), false) = (&step.handler, status == Status::Failed) {
         host.notified.remove(&info.index);
         if !options.check {
-            host.pending.retain(|key| *key != info.key);
+            host.pending.retain(|entry| entry.notice != info.notice());
             if let Some(connection) = host.connection.as_mut() {
-                if let Err(message) = pending(connection, &[], std::slice::from_ref(&info.key)) {
+                if let Err(message) = pending(connection, &project, &[], &[info.notice()]) {
                     lines.push(format!(
                         "  {shown}  could not clear the pending handler: {message}"
                     ));
@@ -837,4 +960,16 @@ fn details(result: &Node, secret: bool) -> Vec<String> {
 
 fn say(line: &str) {
     let _ = writeln!(std::io::stdout().lock(), "{line}");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::utc;
+
+    #[test]
+    fn times_are_shown_in_utc() {
+        assert_eq!(utc(0), "1970-01-01 00:00 UTC");
+        assert_eq!(utc(951_782_400), "2000-02-29 00:00 UTC");
+        assert_eq!(utc(1_798_000_000), "2026-12-23 04:26 UTC");
+    }
 }

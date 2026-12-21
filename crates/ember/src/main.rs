@@ -2,6 +2,7 @@ mod builtins;
 mod connection;
 mod destination;
 mod plan;
+mod project;
 mod render;
 mod run;
 mod scope;
@@ -56,6 +57,12 @@ enum Command {
         #[arg(long)]
         diff: bool,
     },
+    /// Start a project: write ember.yml with a new project id
+    Init {
+        /// The project's root directory
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+    },
     /// Connect to hosts, start the agent on each and run a command
     Ping {
         /// Hosts or groups
@@ -102,6 +109,7 @@ fn main() -> ExitCode {
             diff,
         } => planned(&cli.inventory, &playbook)
             .and_then(|plan| run::run(&plan, &agents()?, run::Options { check, diff })),
+        Command::Init { dir } => project::init(&dir),
         Command::Ping { hosts } => ping(&cli.inventory, &hosts),
         Command::Explain { name, target } => host_vars(&cli.inventory, &target)
             .and_then(|(vars, _)| explain(&vars, &name, &target.host)),
@@ -344,8 +352,9 @@ fn ping_host(
 }
 
 fn planned(inventory: &Path, playbook: &Path) -> Result<plan::Plan, String> {
+    let project = project::find(playbook)?;
     let inventory = Inventory::load(inventory).map_err(|error| error.to_string())?;
-    plan::build(&inventory, playbook).map_err(|problems| {
+    plan::build(&inventory, playbook, project).map_err(|problems| {
         let messages = problems.messages();
         let count = messages.len();
         format!(

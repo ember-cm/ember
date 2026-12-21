@@ -4,9 +4,11 @@ use std::path::{Path, PathBuf};
 use ember_inventory::Inventory;
 use ember_model::{Error, Map, Node, Origin, Shape, Value};
 use ember_playbook::{Block, ModuleTask, Play, Task};
+use ember_protocol::Notice;
 use ember_template::Templar;
 
 use crate::connection::Destination;
+use crate::project::Project;
 use crate::{builtins, destination, scope};
 
 const NOT_YET: &[&str] = &[
@@ -25,6 +27,7 @@ const NOT_YET: &[&str] = &[
 
 #[derive(Debug)]
 pub struct Plan {
+    pub project: Project,
     pub plays: Vec<PlayPlan>,
 }
 
@@ -33,6 +36,7 @@ pub struct PlayPlan {
     pub name: String,
     pub steps: Vec<Step>,
     pub handlers: Vec<Step>,
+    pub scopes: Vec<String>,
     pub hosts: Vec<HostPlan>,
 }
 
@@ -46,9 +50,18 @@ pub struct HostPlan {
 #[derive(Debug)]
 pub struct Handler {
     pub index: usize,
-    pub key: String,
+    pub scope: String,
     pub name: String,
     pub listen: Vec<String>,
+}
+
+impl Handler {
+    pub fn notice(&self) -> Notice {
+        Notice {
+            scope: self.scope.clone(),
+            name: self.name.clone(),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -59,7 +72,7 @@ pub struct Step {
     pub flush: bool,
     pub notify: Vec<(String, Origin)>,
     pub notifies: Vec<usize>,
-    pub notify_keys: Vec<String>,
+    pub notices: Vec<Notice>,
     pub title: String,
     pub name: Option<Node>,
     pub origin: Origin,
@@ -148,7 +161,7 @@ fn position(message: &str) -> (String, u64, u64) {
     (file, line, column)
 }
 
-pub fn build(inventory: &Inventory, path: &Path) -> Result<Plan, Problems> {
+pub fn build(inventory: &Inventory, path: &Path, project: Project) -> Result<Plan, Problems> {
     let mut problems = Problems::default();
     let playbook = match ember_playbook::load(path) {
         Ok(playbook) => playbook,
@@ -160,7 +173,14 @@ pub fn build(inventory: &Inventory, path: &Path) -> Result<Plan, Problems> {
     let mut plays = Vec::new();
     let mut registered = HashMap::new();
     for play in &playbook.plays {
-        if let Some(plan) = play_plan(inventory, path, play, &mut registered, &mut problems) {
+        if let Some(plan) = play_plan(
+            inventory,
+            path,
+            &project,
+            play,
+            &mut registered,
+            &mut problems,
+        ) {
             plays.push(plan);
         }
     }
@@ -183,7 +203,7 @@ pub fn build(inventory: &Inventory, path: &Path) -> Result<Plan, Problems> {
         }
     }
     if problems.is_empty() {
-        Ok(Plan { plays })
+        Ok(Plan { project, plays })
     } else {
         Err(problems)
     }
@@ -192,6 +212,7 @@ pub fn build(inventory: &Inventory, path: &Path) -> Result<Plan, Problems> {
 fn play_plan(
     inventory: &Inventory,
     path: &Path,
+    project: &Project,
     play: &Play,
     registered: &mut HashMap<String, Vec<(String, Shape)>>,
     problems: &mut Problems,
@@ -237,10 +258,24 @@ fn play_plan(
     }
     collect(&root, &play.tasks, &[], &mut steps, problems);
     collect(&root, &play.post_tasks, &[], &mut steps, problems);
-    let playbook = path.file_name().map_or_else(
-        || "playbook".to_owned(),
-        |name| name.to_string_lossy().into_owned(),
-    );
+    let file = root.join(&*play.origin.file);
+    let file = file
+        .canonicalize()
+        .ok()
+        .and_then(|file| {
+            file.strip_prefix(&project.root)
+                .ok()
+                .map(|relative| relative.display().to_string())
+        })
+        .unwrap_or_else(|| play.origin.file.to_string());
+    let playbook = format!("playbook/{file}");
+    let mut scopes = vec![playbook.clone()];
+    for role in &play.roles {
+        let scope = format!("role/{}", role.name);
+        if !scopes.contains(&scope) {
+            scopes.push(scope);
+        }
+    }
     let mut handlers = handlers(&root, play, &playbook, problems);
     notifications(&mut steps, &mut handlers, problems);
     let mut host_plans = Vec::new();
@@ -255,6 +290,7 @@ fn play_plan(
         name,
         steps,
         handlers,
+        scopes,
         hosts: host_plans,
     })
 }
@@ -321,7 +357,7 @@ fn step(root: &Path, task: &ModuleTask, inherited: &[Node]) -> Result<Step, Vec<
         flush: false,
         notify: Vec::new(),
         notifies: Vec::new(),
-        notify_keys: Vec::new(),
+        notices: Vec::new(),
         title: task.name.clone().unwrap_or_else(|| task.module.clone()),
         name: task.name.as_ref().map(|name| Node {
             value: Value::Str(name.clone()),
@@ -744,6 +780,13 @@ fn handlers(root: &Path, play: &Play, playbook: &str, problems: &mut Problems) -
                 problems.add(format!("{}: a handler needs a name", task.origin), None);
                 continue;
             };
+            if name.contains('\n') {
+                problems.add(
+                    format!("{}: handler names cannot contain line breaks", task.origin),
+                    None,
+                );
+                continue;
+            }
             if ember_template::has_template(&name) {
                 problems.add(
                     format!("{}: handler names cannot be templated", task.origin),
@@ -778,13 +821,13 @@ fn handlers(root: &Path, play: &Play, playbook: &str, problems: &mut Problems) -
                 );
                 continue;
             }
-            let key = match role {
-                Some(role) => format!("role/{role}/{name}"),
-                None => format!("playbook/{playbook}/{name}"),
+            let scope = match role {
+                Some(role) => format!("role/{role}"),
+                None => playbook.to_owned(),
             };
             step.handler = Some(Handler {
                 index: out.len(),
-                key,
+                scope,
                 name,
                 listen,
             });
@@ -860,15 +903,9 @@ fn missing(handlers: &[Step], from: Option<&str>, name: &str, origin: &Origin) -
 
 fn notifications(steps: &mut [Step], handlers: &mut [Step], problems: &mut Problems) {
     let mut used = vec![false; handlers.len()];
-    let keys: Vec<String> = handlers
+    let keys: Vec<Notice> = handlers
         .iter()
-        .map(|handler| {
-            handler
-                .handler
-                .as_ref()
-                .map(|info| info.key.clone())
-                .unwrap_or_default()
-        })
+        .filter_map(|handler| handler.handler.as_ref().map(Handler::notice))
         .collect();
     let found: Vec<Vec<usize>> = steps
         .iter()
@@ -932,8 +969,8 @@ fn links(
     out
 }
 
-fn apply(step: &mut Step, found: Vec<usize>, keys: &[String]) {
-    step.notify_keys = found
+fn apply(step: &mut Step, found: Vec<usize>, keys: &[Notice]) {
+    step.notices = found
         .iter()
         .filter_map(|index| keys.get(*index).cloned())
         .collect();

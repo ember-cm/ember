@@ -292,6 +292,11 @@ fn ping_reaches_the_lab_through_the_inventory() {
     let site = tempfile::tempdir().unwrap();
     std::fs::create_dir(site.path().join("host_vars")).unwrap();
     std::fs::write(site.path().join("hosts.yml"), "all:\n  hosts:\n    lab:\n").unwrap();
+    std::fs::write(
+        site.path().join("ember.yml"),
+        "id: 00000000-0000-4000-8000-1ab000000000\n",
+    )
+    .unwrap();
     let config = root.join("lab/.state/ssh_config").canonicalize().unwrap();
     std::fs::write(
         site.path().join("host_vars/lab.yml"),
@@ -359,7 +364,10 @@ fn check_reports_every_problem_before_anything_runs() {
 struct Site {
     dir: tempfile::TempDir,
     cache: tempfile::TempDir,
+    state: PathBuf,
 }
+
+static PROJECTS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
 
 impl Site {
     fn new(playbook: &str) -> Self {
@@ -381,10 +389,15 @@ impl Site {
         )
         .unwrap();
         std::fs::write(root.join("site.yml"), playbook).unwrap();
-        Self {
-            dir,
-            cache: tempfile::tempdir().unwrap(),
-        }
+        let number = PROJECTS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        std::fs::write(
+            root.join("ember.yml"),
+            format!("id: 00000000-0000-4000-8000-{number:012x}\n"),
+        )
+        .unwrap();
+        let cache = tempfile::tempdir().unwrap();
+        let state = cache.path().join("state");
+        Self { dir, cache, state }
     }
 
     fn run(&self) -> (bool, String, String) {
@@ -392,6 +405,10 @@ impl Site {
     }
 
     fn run_with(&self, flags: &[&str]) -> (bool, String, String) {
+        self.run_playbook("site.yml", flags)
+    }
+
+    fn run_playbook(&self, playbook: &str, flags: &[&str]) -> (bool, String, String) {
         let agents = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug");
         assert!(
             agents.join("ember-agent").is_file(),
@@ -401,11 +418,11 @@ impl Site {
             .arg("-i")
             .arg(self.dir.path().join("hosts.yml"))
             .arg("run")
-            .arg(self.dir.path().join("site.yml"))
+            .arg(self.dir.path().join(playbook))
             .args(flags)
             .env("EMBER_AGENT_DIR", agents)
             .env("XDG_CACHE_HOME", self.cache.path())
-            .env("XDG_STATE_HOME", self.cache.path().join("state"))
+            .env("XDG_STATE_HOME", &self.state)
             .output()
             .unwrap();
         (
@@ -560,6 +577,11 @@ fn run_works_over_ssh_in_the_lab() {
     let site = tempfile::tempdir().unwrap();
     std::fs::create_dir(site.path().join("host_vars")).unwrap();
     std::fs::write(site.path().join("hosts.yml"), "all:\n  hosts:\n    lab:\n").unwrap();
+    std::fs::write(
+        site.path().join("ember.yml"),
+        "id: 00000000-0000-4000-8000-1ab000000000\n",
+    )
+    .unwrap();
     let config = root.join("lab/.state/ssh_config").canonicalize().unwrap();
     std::fs::write(
         site.path().join("host_vars/lab.yml"),
@@ -1171,4 +1193,140 @@ fn check_resolves_every_notify() {
         assert!(found.is_some(), "missing {text:?} in order in:\n{err}");
         at += found.unwrap_or(0);
     }
+}
+
+const FAILING: &str = "- copy:
+    content: new
+    dest: '{{ out }}/config'
+  notify: restart
+- command: test -e '{{ out }}/fixed'
+";
+
+fn since(out: &str) -> Vec<&str> {
+    out.lines()
+        .filter(|line| line.contains(" since "))
+        .map(|line| line.split(": ").nth(1).unwrap_or_default())
+        .collect()
+}
+
+#[test]
+fn pending_handlers_belong_to_their_project() {
+    let first = web_site(FAILING);
+    let mut second = web_site(FAILING);
+    second.state = first.state.clone();
+    assert!(!first.run().0);
+    std::fs::write(second.dir.path().join("out/fixed"), "").unwrap();
+    std::fs::write(second.dir.path().join("out/config"), "new").unwrap();
+    let (ok, out, err) = second.run();
+    assert!(ok, "{out}{err}");
+    assert!(!out.contains("handler "), "{out}");
+    std::fs::write(first.dir.path().join("out/fixed"), "").unwrap();
+    let (ok, out, err) = first.run();
+    assert!(ok, "{out}{err}");
+    assert_eq!(since(&out), ["handler web.restart"]);
+    assert!(out.contains("handler web.restart  ("), "{out}");
+}
+
+#[test]
+fn pending_handlers_that_no_longer_exist_are_reported_and_forgotten() {
+    let site = web_site(FAILING);
+    assert!(!site.run().0);
+    let root = site.dir.path();
+    write(
+        root,
+        "other.yml",
+        "- hosts: one\n  tasks:\n    - command: 'true'\n",
+    );
+    let (ok, out, err) = site.run_playbook("other.yml", &[]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        since(&out),
+        ["handler web.restart, which this run does not include; it stays pending"]
+    );
+    let handlers = std::fs::read_to_string(root.join("roles/web/handlers/main.yml")).unwrap();
+    write(
+        root,
+        "roles/web/handlers/main.yml",
+        &handlers.replacen("- name: restart", "- name: restart now", 1),
+    );
+    write(
+        root,
+        "roles/web/tasks/main.yml",
+        &FAILING.replace("notify: restart", "notify: restart now"),
+    );
+    std::fs::write(root.join("out/fixed"), "").unwrap();
+    let (ok, out, err) = site.run_with(&["--check"]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        since(&out),
+        ["handler web.restart, which no longer exists; it would be forgotten"]
+    );
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    assert_eq!(
+        since(&out),
+        ["handler web.restart, which no longer exists; forgotten"]
+    );
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    assert!(since(&out).is_empty(), "{out}");
+}
+
+#[test]
+fn a_project_needs_ember_yml_and_init_writes_it() {
+    let site = Site::new("- hosts: one\n  tasks:\n    - command: 'true'\n");
+    let root = site.dir.path();
+    std::fs::remove_file(root.join("ember.yml")).unwrap();
+    let ember = || Command::new(env!("CARGO_BIN_EXE_ember"));
+    let check = || {
+        ember()
+            .arg("-i")
+            .arg(root.join("hosts.yml"))
+            .arg("check")
+            .arg(root.join("site.yml"))
+            .output()
+            .unwrap()
+    };
+    let output = check();
+    let err = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success());
+    assert!(err.contains("no ember.yml in `"), "{err}");
+    assert!(
+        err.contains("hint: run `ember init` in the project's root directory"),
+        "{err}"
+    );
+    let output = ember().arg("init").arg(root).output().unwrap();
+    assert!(output.status.success());
+    let text = std::fs::read_to_string(root.join("ember.yml")).unwrap();
+    assert!(text.starts_with("id: ") && text.len() == 41, "{text}");
+    let output = ember().arg("init").arg(root).output().unwrap();
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("already exists")
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("ember.yml")).unwrap(),
+        text
+    );
+    assert!(check().status.success());
+    std::fs::write(root.join("ember.yml"), "id: ops\nname: x\n").unwrap();
+    let err = String::from_utf8(check().stderr).unwrap();
+    assert!(err.contains("ember.yml:1:5: `id` must be a UUID"), "{err}");
+    std::fs::create_dir(root.join("plays")).unwrap();
+    std::fs::write(root.join("ember.yml"), text).unwrap();
+    std::fs::rename(root.join("site.yml"), root.join("plays/site.yml")).unwrap();
+    let output = ember()
+        .arg("-i")
+        .arg(root.join("hosts.yml"))
+        .arg("check")
+        .arg(root.join("plays/site.yml"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
 }
