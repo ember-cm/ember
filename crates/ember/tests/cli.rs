@@ -2179,3 +2179,72 @@ fn check_refuses_unsafe_downloads() {
         at += found.unwrap_or(0);
     }
 }
+
+#[test]
+fn unarchive_unpacks_a_downloaded_archive() {
+    let work = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(work.path().join("tool-1.0/bin")).unwrap();
+    std::fs::write(
+        work.path().join("tool-1.0/bin/tool"),
+        "#!/bin/sh\necho tool\n",
+    )
+    .unwrap();
+    std::fs::write(work.path().join("tool-1.0/VERSION"), "1.0\n").unwrap();
+    let made = Command::new("tar")
+        .arg("-czf")
+        .arg(work.path().join("tool.tar.gz"))
+        .arg("-C")
+        .arg(work.path())
+        .arg("tool-1.0")
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let bytes: &'static [u8] = Box::leak(
+        std::fs::read(work.path().join("tool.tar.gz"))
+            .unwrap()
+            .into_boxed_slice(),
+    );
+    let digest: String = {
+        use sha2::Digest;
+        sha2::Sha256::digest(bytes)
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect()
+    };
+    let (base, _) = http_server(bytes);
+    let site = Site::new(&format!(
+        "- hosts: one
+  tasks:
+    - file:
+        path: '{{{{ out }}}}/tool'
+        state: directory
+    - get_url:
+        url: {base}/tool.tar.gz
+        dest: '{{{{ out }}}}/tool.tar.gz'
+        checksum: sha256:{digest}
+    - unarchive:
+        src: '{{{{ out }}}}/tool.tar.gz'
+        dest: '{{{{ out }}}}/tool'
+        remote_src: true
+        strip_components: 1
+      register: unpacked
+    - slurp:
+        src: '{{{{ out }}}}/tool/VERSION'
+      register: version
+      when: unpacked is not skipped
+"
+    ));
+    let (ok, out, err) = site.run_with(&["--check"]);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("tool.tar.gz` would be written by an earlier task"),
+        "{out}"
+    );
+    let (ok, out, err) = site.run_with(&["--diff"]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("    ~ unpack 3 of 3 entries from `"), "{out}");
+    assert!(out.contains("    ~   create bin/tool\n"), "{out}");
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("  one  ok 4  changed 0  skipped 0"), "{out}");
+}

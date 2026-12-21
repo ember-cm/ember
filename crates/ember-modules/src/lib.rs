@@ -12,6 +12,7 @@ pub mod inspect;
 pub mod pending;
 pub mod system;
 pub mod systemd;
+pub mod unpack;
 
 use ember_model::{Error, Node, Shape};
 use ember_protocol::{Data, Packed, Reply, from_body, to_body};
@@ -29,13 +30,13 @@ pub const AVAILABLE: &[&str] = &[
     system::SYSCTL,
     system::TIMEZONE,
     fetch::NAME,
+    unpack::NAME,
 ];
 
 pub const PLANNED: &[&str] = &[
     "shell",
     "deb822_repository",
     "apt_repository",
-    "unarchive",
     "blockinfile",
     "lineinfile",
     "user",
@@ -96,6 +97,12 @@ pub fn shape(name: &str) -> Shape {
             ("url", Shape::Unknown),
             ("checksum", Shape::Unknown),
             ("size", Shape::Unknown),
+        ]),
+        unpack::NAME => fields.extend([
+            ("dest", Shape::Unknown),
+            ("src", Shape::Unknown),
+            ("entries", Shape::Unknown),
+            ("unpacked", Shape::Unknown),
         ]),
         inspect::SLURP => fields.extend([
             ("content", Shape::Unknown),
@@ -168,6 +175,7 @@ pub fn prepare(name: &str, args: &Node) -> Result<Vec<u8>, Error> {
         apt::NAME => to_body(&apt::from_node(args)?),
         system::SYSCTL => to_body(&system::sysctl_args(args)?),
         fetch::NAME => to_body(&fetch::from_node(args)?),
+        unpack::NAME => to_body(&unpack::from_node(args)?),
         system::TIMEZONE => to_body(&system::timezone_args(args)?),
         inspect::STAT => to_body(&inspect::stat_args(args)?),
         inspect::SLURP => to_body(&inspect::slurp_args(args)?),
@@ -238,6 +246,7 @@ fn run(name: &str, args: &[u8], overlay: Option<&mut file::Overlay>) -> Result<O
         system::TIMEZONE => system::timezone(&decode(args)?, overlay.is_some()),
         inspect::STAT => inspect::stat(&decode(args)?, overlay.as_deref()),
         fetch::NAME => fetch::run(&decode(args)?, overlay),
+        unpack::NAME => unpack::run(&decode(args)?, overlay),
         inspect::SLURP => inspect::slurp(&decode(args)?, overlay.as_deref()),
         inspect::FIND => inspect::find(&decode(args)?, overlay.as_deref()),
         other => Err(format!("unknown module `{other}`")),

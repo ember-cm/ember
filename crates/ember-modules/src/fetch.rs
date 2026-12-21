@@ -419,7 +419,7 @@ fn existing(path: &Path, view: Option<&Overlay>) -> Result<Option<Meta>, String>
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::HashMap;
     use std::io::{BufRead, BufReader, Read, Write};
     use std::net::TcpListener;
