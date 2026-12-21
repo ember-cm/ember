@@ -1,0 +1,9 @@
+- name: Render
+  hosts: web
+  vars:
+    where: "{{ playbook_dir }}"
+    short: "{{ inventory_hostname_short }}"
+    member: "{{ group_names }}"
+    fleet: "{{ groups.web }}"
+    dsn: "db:{{ db_password }}"
+    port_text: "port {{ app.port }}"

@@ -196,6 +196,7 @@ dependencies = [
  "ember-inventory",
  "ember-model",
  "ember-playbook",
+ "ember-template",
  "ember-vars",
  "ember-yaml",
 ]

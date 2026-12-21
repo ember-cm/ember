@@ -177,3 +177,85 @@ fn several_plays_need_a_choice() {
     ]);
     assert!(out.contains("second: true"));
 }
+
+#[test]
+fn render_fills_in_templates_and_built_in_variables() {
+    let out = stdout(&[
+        "vars",
+        "--host",
+        "web1.example.com",
+        "--playbook",
+        &fixture("render.yml"),
+        "--render",
+    ]);
+    let dir = PathBuf::from(fixture("render.yml"));
+    let dir = dir.parent().unwrap().to_string_lossy().into_owned();
+    assert!(out.contains(&format!("where: {dir}\n")), "{out}");
+    assert!(out.contains("short: web1\n"), "{out}");
+    assert!(out.contains("member:\n  - web\n"), "{out}");
+    assert!(out.contains("fleet:\n  - web1.example.com\n"), "{out}");
+    assert!(out.contains("dsn: <secret>\n"), "{out}");
+    assert!(out.contains("port_text: port 8080\n"), "{out}");
+    assert!(out.contains("motd: Welcome to web1.example.com\n"), "{out}");
+    assert!(!out.contains("age1"), "{out}");
+}
+
+#[test]
+fn render_reports_each_variable_it_cannot_render() {
+    let output = ember(&[
+        "vars",
+        "--host",
+        "web1.example.com",
+        "--playbook",
+        &fixture("broken.yml"),
+        "--render",
+    ]);
+    assert!(!output.status.success());
+    let out = String::from_utf8(output.stdout).unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    assert!(out.contains("fine: 8080\n"), "{out}");
+    assert!(err.contains("`broken` could not be rendered"), "{err}");
+    assert!(err.contains("`nope`"), "{err}");
+    assert!(!err.contains("`fine`"), "{err}");
+}
+
+#[test]
+fn built_in_variables_cannot_be_defined() {
+    let err = stderr(&[
+        "vars",
+        "--host",
+        "web1.example.com",
+        "--playbook",
+        &fixture("reserved.yml"),
+    ]);
+    assert!(
+        err.contains("`inventory_hostname` is set by Ember"),
+        "{err}"
+    );
+    assert!(err.contains("reserved.yml:4:"), "{err}");
+}
+
+#[test]
+fn playbook_dir_works_for_a_relative_playbook_path() {
+    let dir = PathBuf::from(fixture("render.yml"));
+    let dir = dir.parent().unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+        .current_dir(dir)
+        .args([
+            "-i",
+            "hosts.yml",
+            "vars",
+            "--host",
+            "web1.example.com",
+            "--playbook",
+            "render.yml",
+            "--render",
+        ])
+        .output()
+        .unwrap();
+    let out = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        out.contains(&format!("where: {}\n", dir.display())),
+        "{out}"
+    );
+}

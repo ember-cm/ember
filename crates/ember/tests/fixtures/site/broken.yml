@@ -1,0 +1,5 @@
+- name: Broken
+  hosts: web
+  vars:
+    fine: "{{ app.port }}"
+    broken: "{{ nope }}"

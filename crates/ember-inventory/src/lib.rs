@@ -85,6 +85,10 @@ impl Inventory {
         self.hosts.get(name)
     }
 
+    pub fn groups(&self) -> impl Iterator<Item = &str> {
+        self.groups.keys().map(String::as_str)
+    }
+
     pub fn group(&self, name: &str) -> Option<&Group> {
         self.groups.get(name)
     }

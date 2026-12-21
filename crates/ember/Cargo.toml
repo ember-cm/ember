@@ -13,6 +13,7 @@ ember-yaml.workspace = true
 ember-vars.workspace = true
 ember-inventory.workspace = true
 ember-playbook.workspace = true
+ember-template.workspace = true
 clap = { version = "4", features = ["derive"] }
 
 [lints]

@@ -1,0 +1,4 @@
+- name: Reserved
+  hosts: web
+  vars:
+    inventory_hostname: other

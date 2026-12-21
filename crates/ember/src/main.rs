@@ -1,3 +1,4 @@
+mod builtins;
 mod render;
 
 use std::io::Write;
@@ -8,6 +9,7 @@ use clap::{Parser, Subcommand};
 use ember_inventory::Inventory;
 use ember_model::{Map, Node, Value};
 use ember_playbook::{Play, Playbook};
+use ember_template::Templar;
 
 #[derive(Parser)]
 #[command(
@@ -28,6 +30,9 @@ enum Command {
     Vars {
         #[command(flatten)]
         target: Target,
+        /// Render templates in the values; secrets stay hidden
+        #[arg(long)]
+        render: bool,
     },
     /// Show a variable of a host and where each part of it comes from
     Explain {
@@ -53,15 +58,17 @@ struct Target {
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Vars { target } => host_vars(&cli.inventory, &target).map(|vars| {
-            render::map(&vars)
-                .into_iter()
-                .map(|line| line.text)
-                .collect::<Vec<_>>()
-        }),
-        Command::Explain { name, target } => {
-            host_vars(&cli.inventory, &target).and_then(|vars| explain(&vars, &name, &target.host))
+        Command::Vars { target, render } => {
+            host_vars(&cli.inventory, &target).and_then(|(vars, builtins)| {
+                if render {
+                    rendered(vars, builtins)
+                } else {
+                    Ok(lines(&vars))
+                }
+            })
         }
+        Command::Explain { name, target } => host_vars(&cli.inventory, &target)
+            .and_then(|(vars, _)| explain(&vars, &name, &target.host)),
     };
     match result {
         Ok(lines) => {
@@ -80,15 +87,53 @@ fn main() -> ExitCode {
     }
 }
 
-fn host_vars(inventory: &Path, target: &Target) -> Result<Map, String> {
+fn lines(vars: &Map) -> Vec<String> {
+    render::map(vars)
+        .into_iter()
+        .map(|line| line.text)
+        .collect()
+}
+
+fn rendered(vars: Map, builtins: Map) -> Result<Vec<String>, String> {
+    let mut scope = vars.clone();
+    scope.extend(builtins);
+    let templar = Templar::new(&scope);
+    let mut out = Map::new();
+    let mut errors = Vec::new();
+    for (name, node) in vars {
+        match templar.variable(&name, &node.origin) {
+            Ok(Some(value)) => {
+                out.insert(name, value);
+            }
+            Ok(None) => {}
+            Err(error) => {
+                errors.push(format!("`{name}` could not be rendered: {error}"));
+                out.insert(name, node);
+            }
+        }
+    }
+    let shown = lines(&out);
+    if errors.is_empty() {
+        return Ok(shown);
+    }
+    let mut stdout = std::io::stdout().lock();
+    for line in shown {
+        let _ = writeln!(stdout, "{line}");
+    }
+    Err(errors.join("\nerror: "))
+}
+
+fn host_vars(inventory: &Path, target: &Target) -> Result<(Map, Map), String> {
     let host = target.host.as_str();
     let inventory = Inventory::load(inventory).map_err(|error| error.to_string())?;
     if inventory.host(host).is_none() {
         return Err(format!("host `{host}` is not in the inventory"));
     }
+    let builtins = builtins::for_host(&inventory, host, target.playbook.as_deref());
     let inventory_layers = inventory.layers(host).map_err(|error| error.to_string())?;
     let Some(path) = &target.playbook else {
-        return ember_vars::merge(inventory_layers).map_err(|error| error.to_string());
+        let vars = ember_vars::merge(inventory_layers).map_err(|error| error.to_string())?;
+        return no_builtins(vars).map(|vars| (vars, builtins));
     };
     let playbook = ember_playbook::load(path).map_err(|error| error.to_string())?;
     let play = select_play(&playbook, &inventory, host, target.play.as_deref(), path)?;
@@ -101,7 +146,21 @@ fn host_vars(inventory: &Path, target: &Target) -> Result<Map, String> {
     layers.extend(play.vars.iter().cloned());
     layers.extend(play.roles.iter().filter_map(|role| role.vars.clone()));
     layers.extend(play.roles.iter().filter_map(|role| role.params.clone()));
-    ember_vars::merge(layers).map_err(|error| error.to_string())
+    let vars = ember_vars::merge(layers).map_err(|error| error.to_string())?;
+    no_builtins(vars).map(|vars| (vars, builtins))
+}
+
+fn no_builtins(vars: Map) -> Result<Map, String> {
+    match builtins::NAMES
+        .iter()
+        .find_map(|name| vars.get(*name).map(|node| (name, node)))
+    {
+        Some((name, node)) => Err(format!(
+            "{}: `{name}` is set by Ember and cannot be defined",
+            node.origin
+        )),
+        None => Ok(vars),
+    }
 }
 
 fn select_play<'a>(
