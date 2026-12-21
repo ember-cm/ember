@@ -2,16 +2,15 @@
 
 pub mod args;
 pub mod command;
+pub mod copy;
 pub mod file;
 
 use ember_model::{Error, Node, Shape};
 use ember_protocol::{Data, Packed, Reply, from_body, to_body};
 
-pub const AVAILABLE: &[&str] = &[command::NAME, file::NAME];
+pub const AVAILABLE: &[&str] = &[command::NAME, file::NAME, copy::NAME, copy::TEMPLATE];
 
 pub const PLANNED: &[&str] = &[
-    "template",
-    "copy",
     "stat",
     "shell",
     "systemd",
@@ -63,6 +62,11 @@ pub fn shape(name: &str) -> Shape {
             ("stderr_truncated", Shape::Unknown),
         ]),
         file::NAME => fields.extend([("path", Shape::Unknown), ("state", Shape::Unknown)]),
+        copy::NAME | copy::TEMPLATE => fields.extend([
+            ("dest", Shape::Unknown),
+            ("checksum", Shape::Unknown),
+            ("size", Shape::Unknown),
+        ]),
         _ => {}
     }
     Shape::map(fields)
@@ -156,6 +160,7 @@ fn run(name: &str, args: &[u8], overlay: Option<&mut file::Overlay>) -> Result<O
         command::NAME if overlay.is_some() => Ok(Outcome::skipped("check mode")),
         command::NAME => command::run(decode(args)?),
         file::NAME => file::run(&decode(args)?, overlay),
+        copy::NAME => copy::run(&decode(args)?, overlay),
         other => Err(format!("unknown module `{other}`")),
     }
 }

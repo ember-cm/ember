@@ -173,14 +173,14 @@ fn id(node: &Node, path: &str) -> Result<String, Error> {
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-struct Meta {
-    uid: Option<u32>,
-    gid: Option<u32>,
-    mode: Option<u32>,
+pub(crate) struct Meta {
+    pub(crate) uid: Option<u32>,
+    pub(crate) gid: Option<u32>,
+    pub(crate) mode: Option<u32>,
 }
 
 impl Meta {
-    fn created() -> Self {
+    pub(crate) fn created() -> Self {
         Self {
             uid: fs::metadata("/proc/self")
                 .ok()
@@ -200,7 +200,7 @@ impl Meta {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-enum Found {
+pub(crate) enum Found {
     Missing,
     File(Meta),
     Directory(Meta),
@@ -209,7 +209,7 @@ enum Found {
 }
 
 impl Found {
-    fn name(&self) -> &'static str {
+    pub(crate) fn name(&self) -> &'static str {
         match self {
             Self::Missing => "missing",
             Self::File(_) => "a file",
@@ -233,7 +233,7 @@ pub struct Overlay {
 }
 
 impl Overlay {
-    fn record(&mut self, path: &Path, found: Found, new: bool) {
+    pub(crate) fn record(&mut self, path: &Path, found: Found, new: bool) {
         let was_new = self
             .entries
             .iter()
@@ -250,6 +250,10 @@ impl Overlay {
         });
     }
 
+    pub(crate) fn recorded(&self, path: &Path) -> bool {
+        self.entries.iter().any(|entry| entry.path == path)
+    }
+
     fn closest(&self, path: &Path) -> Option<&Entry> {
         self.entries
             .iter()
@@ -258,7 +262,7 @@ impl Overlay {
     }
 }
 
-fn real(path: &Path) -> Result<Found, String> {
+pub(crate) fn real(path: &Path) -> Result<Found, String> {
     let metadata = match fs::symlink_metadata(path) {
         Ok(metadata) => metadata,
         Err(error) if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {
@@ -281,7 +285,7 @@ fn real(path: &Path) -> Result<Found, String> {
     })
 }
 
-fn look(path: &Path, view: Option<&Overlay>) -> Result<Found, String> {
+pub(crate) fn look(path: &Path, view: Option<&Overlay>) -> Result<Found, String> {
     let mut path = path.to_owned();
     for _ in 0..MAX_LINKS {
         let Some(entry) = view.and_then(|overlay| overlay.closest(&path)) else {
@@ -304,7 +308,7 @@ fn look(path: &Path, view: Option<&Overlay>) -> Result<Found, String> {
     Err(format!("`{}` has too many levels of links", path.display()))
 }
 
-fn follow(path: &Path, view: Option<&Overlay>) -> Result<Found, String> {
+pub(crate) fn follow(path: &Path, view: Option<&Overlay>) -> Result<Found, String> {
     let mut current = path.to_owned();
     for _ in 0..MAX_LINKS {
         match look(&current, view)? {
@@ -318,7 +322,7 @@ fn follow(path: &Path, view: Option<&Overlay>) -> Result<Found, String> {
 }
 
 #[derive(Debug)]
-enum Action {
+pub(crate) enum Action {
     CreateDirectory(PathBuf),
     CreateFile(PathBuf),
     Touch(PathBuf),
@@ -343,7 +347,7 @@ enum Action {
 }
 
 impl Action {
-    fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> String {
         match self {
             Self::CreateDirectory(path) => format!("create directory {}", path.display()),
             Self::CreateFile(path) => format!("create empty file {}", path.display()),
@@ -363,7 +367,7 @@ impl Action {
         }
     }
 
-    fn apply(&self) -> Result<(), String> {
+    pub(crate) fn apply(&self) -> Result<(), String> {
         let failed = |what: &str, path: &Path, error: std::io::Error| {
             format!("cannot {what} `{}`: {error}", path.display())
         };
@@ -442,7 +446,7 @@ fn link(path: &Path, target: &str, replaces: Option<&str>) -> Result<(), String>
     }
 }
 
-struct Accounts {
+pub(crate) struct Accounts {
     users: Vec<(String, u32)>,
     groups: Vec<(String, u32)>,
 }
@@ -501,7 +505,7 @@ impl Accounts {
     }
 }
 
-struct Wanted {
+pub(crate) struct Wanted {
     uid: Option<u32>,
     gid: Option<u32>,
     mode: Option<u32>,
@@ -510,7 +514,15 @@ struct Wanted {
 
 impl Wanted {
     fn resolve(args: &Args) -> Result<Self, String> {
-        let accounts = if args.owner.is_some() || args.group.is_some() {
+        Self::from_parts(args.owner.as_deref(), args.group.as_deref(), args.mode)
+    }
+
+    pub(crate) fn from_parts(
+        owner: Option<&str>,
+        group: Option<&str>,
+        mode: Option<u32>,
+    ) -> Result<Self, String> {
+        let accounts = if owner.is_some() || group.is_some() {
             Accounts::read()
         } else {
             Accounts {
@@ -519,22 +531,14 @@ impl Wanted {
             }
         };
         Ok(Self {
-            uid: args
-                .owner
-                .as_deref()
-                .map(|owner| accounts.uid(owner))
-                .transpose()?,
-            gid: args
-                .group
-                .as_deref()
-                .map(|group| accounts.gid(group))
-                .transpose()?,
-            mode: args.mode,
+            uid: owner.map(|owner| accounts.uid(owner)).transpose()?,
+            gid: group.map(|group| accounts.gid(group)).transpose()?,
+            mode,
             accounts,
         })
     }
 
-    fn over(&self, meta: Meta) -> Meta {
+    pub(crate) fn over(&self, meta: Meta) -> Meta {
         Meta {
             uid: self.uid.or(meta.uid),
             gid: self.gid.or(meta.gid),
@@ -752,7 +756,7 @@ fn plan(
     Ok(actions)
 }
 
-fn parent_exists(path: &Path, view: Option<&Overlay>) -> Result<(), String> {
+pub(crate) fn parent_exists(path: &Path, view: Option<&Overlay>) -> Result<(), String> {
     match path.parent() {
         Some(parent) if !matches!(follow(parent, view)?, Found::Directory(_)) => Err(format!(
             "`{}` is not a directory; create it first",
@@ -762,7 +766,7 @@ fn parent_exists(path: &Path, view: Option<&Overlay>) -> Result<(), String> {
     }
 }
 
-fn attributes(
+pub(crate) fn attributes(
     wanted: &Wanted,
     path: &Path,
     current: Option<Meta>,
@@ -808,7 +812,7 @@ fn attributes(
     }
 }
 
-fn change(what: &str, was: Option<String>, wanted: String) -> String {
+pub(crate) fn change(what: &str, was: Option<String>, wanted: String) -> String {
     match was {
         Some(was) => format!("{what} {was} -> {wanted}"),
         None => format!("{what} {wanted}"),
