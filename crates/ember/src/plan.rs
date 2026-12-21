@@ -305,7 +305,8 @@ fn collect(
     for task in tasks {
         match task {
             Task::Module(task) => {
-                if task.module != META && !ember_modules::AVAILABLE.contains(&task.module.as_str())
+                if !CONTROLLER.contains(&task.module.as_str())
+                    && !ember_modules::AVAILABLE.contains(&task.module.as_str())
                 {
                     problems.error(&unavailable(task), None);
                 }
@@ -398,6 +399,39 @@ fn step(root: &Path, task: &ModuleTask, inherited: &[Node]) -> Result<Step, Vec<
         };
         if let Err(error) = result {
             errors.push(error);
+        }
+    }
+    if task.module == SET_FACT {
+        match &task.args.value {
+            Value::Map(entries) if !entries.is_empty() => {
+                for (name, value) in entries {
+                    let key = Node {
+                        value: Value::Str(name.clone()),
+                        tag: None,
+                        origin: value.origin.clone(),
+                    };
+                    if name == "cacheable" {
+                        errors.push(Error::new(
+                            value.origin.clone(),
+                            "`cacheable` is not supported: values from `set_fact` last until the run ends",
+                        ));
+                    } else if builtins::NAMES.contains(&name.as_str()) {
+                        errors.push(Error::new(
+                            value.origin.clone(),
+                            format!("`{name}` is set by Ember and cannot be set"),
+                        ));
+                    } else if let Err(error) = identifier(&key, "set_fact") {
+                        errors.push(Error::new(
+                            error.origin,
+                            format!("`{name}` is not a variable name"),
+                        ));
+                    }
+                }
+            }
+            _ => errors.push(Error::new(
+                task.args.origin.clone(),
+                "`set_fact` takes a map of variable names and values",
+            )),
         }
     }
     if task.module == META {
@@ -537,6 +571,7 @@ fn unavailable(task: &ModuleTask) -> Error {
         );
     }
     let mut known: Vec<&str> = ember_modules::AVAILABLE.to_vec();
+    known.extend_from_slice(CONTROLLER);
     known.extend_from_slice(ember_modules::PLANNED);
     let error = Error::new(origin, format!("unknown module `{module}`"));
     match ember_modules::args::closest(module, &known) {
@@ -581,6 +616,10 @@ fn host_plan(
                 continue;
             }
             check_step(&templar, step, &mut report);
+            for name in set_names(step) {
+                registered.retain(|(known, _)| *known != name);
+                registered.push((name, Shape::Unknown));
+            }
             if let Some(name) = &step.register {
                 let shape = step.result_shape();
                 templar.bind_shape(name, shape.clone());
@@ -657,6 +696,10 @@ fn check_item(templar: &Templar<'_>, step: &Step, report: &mut impl FnMut(Error)
             report(error);
         }
     }
+    if step.module == SET_FACT {
+        bind_facts(templar, step, report);
+        return;
+    }
     templar.forget_shapes();
     match templar.render(&step.args) {
         Ok(rendered) => {
@@ -704,6 +747,8 @@ pub fn empty(origin: &Origin) -> Node {
 }
 
 const META: &str = "meta";
+pub const SET_FACT: &str = "set_fact";
+const CONTROLLER: &[&str] = &[META, SET_FACT];
 
 fn role_of(origin: &Origin) -> Option<String> {
     let parts: Vec<&str> = Path::new(&*origin.file)
@@ -975,4 +1020,31 @@ fn apply(step: &mut Step, found: Vec<usize>, keys: &[Notice]) {
         .filter_map(|index| keys.get(*index).cloned())
         .collect();
     step.notifies = found;
+}
+
+fn bind_facts(templar: &Templar<'_>, step: &Step, report: &mut impl FnMut(Error)) {
+    let Value::Map(entries) = &step.args.value else {
+        return;
+    };
+    for (name, value) in entries {
+        templar.forget_shapes();
+        match templar.render(value) {
+            Ok(Some(rendered)) if !templar.used_shapes() => {
+                let secret = step.secret || rendered.tag.is_some();
+                templar.bind(name, &rendered, secret);
+            }
+            Ok(_) => templar.bind_shape(name, Shape::Unknown),
+            Err(error) => {
+                report(error);
+                templar.bind_shape(name, Shape::Unknown);
+            }
+        }
+    }
+}
+
+pub fn set_names(step: &Step) -> Vec<String> {
+    match (&step.args.value, step.module == SET_FACT) {
+        (Value::Map(entries), true) => entries.keys().cloned().collect(),
+        _ => Vec::new(),
+    }
 }

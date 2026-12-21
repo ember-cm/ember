@@ -1330,3 +1330,76 @@ fn a_project_needs_ember_yml_and_init_writes_it() {
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+#[test]
+fn set_fact_values_last_for_the_run() {
+    let site = Site::new(
+        "- hosts: all
+  tasks:
+    - set_fact:
+        greeting: hello {{ inventory_hostname }}
+        numbers: '{{ [1, 2] }}'
+    - set_fact:
+        total: '{{ (total | default(0)) + item }}'
+      loop: '{{ numbers }}'
+    - command:
+        argv: [touch, '{{ out }}/{{ greeting | replace(\" \", \"-\") }}-{{ total }}']
+    - command: echo seven
+      register: said
+      changed_when: false
+    - set_fact:
+        word: '{{ said.stdout }}'
+- hosts: one
+  tasks:
+    - command:
+        argv: [touch, '{{ out }}/{{ word }}']
+",
+    );
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("task set_fact  ("), "{out}");
+    assert!(out.contains("  one  ok 4  changed 2"), "{out}");
+    assert_eq!(site.made(), ["hello-one-3", "hello-two-3", "seven"]);
+}
+
+#[test]
+fn check_follows_set_fact() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - set_fact:
+        cacheable: true
+        inventory_hostname: x
+        1bad: x
+    - set_fact: [a]
+    - set_fact:
+        home: \"{{ env('HOME') }}\"
+        static: [a, b]
+    - command: echo {{ home }}
+    - command: echo {{ static | join(',') }} {{ statik }}
+",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+        .arg("-i")
+        .arg(site.dir.path().join("hosts.yml"))
+        .arg("check")
+        .arg(site.dir.path().join("site.yml"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    let expected = [
+        "site.yml:4:20: `cacheable` is not supported",
+        "site.yml:5:29: `inventory_hostname` is set by Ember and cannot be set",
+        "site.yml:6:15: `1bad` is not a variable name",
+        "site.yml:7:17: `set_fact` takes a map of variable names and values",
+        "site.yml:11:16: `cmd` contains a secret",
+        "site.yml:12:16: a value is undefined: `statik` is undefined",
+        "6 problems found",
+    ];
+    let mut at = 0;
+    for text in expected {
+        let found = err[at..].find(text);
+        assert!(found.is_some(), "missing {text:?} in order in:\n{err}");
+        at += found.unwrap_or(0);
+    }
+}

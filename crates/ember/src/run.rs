@@ -52,6 +52,7 @@ struct Item {
     changes: Vec<String>,
     diff: Vec<String>,
     label: Option<String>,
+    facts: Vec<(String, Node, bool)>,
 }
 
 struct Report {
@@ -499,6 +500,12 @@ fn perform(host: &mut Host, vars: &Map, step: &Step, options: Options, width: us
     } else {
         Status::Ok
     };
+    for item in &items {
+        for (name, value, secret) in &item.facts {
+            host.registered.retain(|(known, _, _)| known != name);
+            host.registered.push((name.clone(), value.clone(), *secret));
+        }
+    }
     if let Some(register) = &step.register {
         let value = if step.items.is_some() {
             let results: Vec<Node> = items.iter().map(|item| item.result.clone()).collect();
@@ -631,6 +638,9 @@ fn run_item(
             Err(error) => return Ok(Item::failed(error.to_string(), &step.origin)),
         }
     }
+    if step.module == plan::SET_FACT {
+        return Ok(set_facts(templar, step));
+    }
     let args = match templar.render(&step.args) {
         Ok(rendered) => rendered.unwrap_or_else(|| plan::empty(&step.args.origin)),
         Err(error) => return Ok(Item::failed(error.to_string(), &step.origin)),
@@ -723,6 +733,7 @@ fn run_item(
             changes: Vec::new(),
             diff: Vec::new(),
             label: None,
+            facts: Vec::new(),
         });
     }
     let mut changed = reply.changed;
@@ -769,7 +780,39 @@ fn run_item(
         changes: reply.changes,
         diff,
         label: None,
+        facts: Vec::new(),
     })
+}
+
+fn set_facts(templar: &Templar<'_>, step: &Step) -> Item {
+    let Value::Map(entries) = &step.args.value else {
+        return Item::failed("`set_fact` takes a map".to_owned(), &step.origin);
+    };
+    let mut facts = Vec::new();
+    for (name, value) in entries {
+        match templar.render(value) {
+            Ok(Some(rendered)) => {
+                let secret = step.secret || rendered.tag.is_some();
+                templar.bind(name, &rendered, secret);
+                facts.push((name.clone(), rendered, secret));
+            }
+            Ok(None) => {}
+            Err(error) => return Item::failed(error.to_string(), &step.origin),
+        }
+    }
+    let mut result = plan::empty(&step.origin);
+    insert(&mut result, "changed", boolean(false, &step.origin));
+    insert(&mut result, "failed", boolean(false, &step.origin));
+    insert(&mut result, "skipped", boolean(false, &step.origin));
+    Item {
+        status: Status::Ok,
+        reason: None,
+        result,
+        changes: Vec::new(),
+        diff: Vec::new(),
+        label: None,
+        facts,
+    }
 }
 
 fn data_field<'a>(data: &'a Data, key: &str) -> Option<&'a Data> {
@@ -811,6 +854,7 @@ impl Item {
             changes: Vec::new(),
             diff: Vec::new(),
             label: None,
+            facts: Vec::new(),
         }
     }
 
@@ -827,6 +871,7 @@ impl Item {
             changes: Vec::new(),
             diff: Vec::new(),
             label: None,
+            facts: Vec::new(),
         }
     }
 }
