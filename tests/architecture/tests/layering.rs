@@ -7,7 +7,8 @@ use serde_json::Value;
 
 const LAYERS: &[(&str, &[&str])] = &[
     ("ember-model", &[]),
-    ("ember-vars", &["ember-model"]),
+    ("ember-yaml", &["ember-model"]),
+    ("ember-vars", &["ember-model", "ember-yaml"]),
     ("ember-template", &["ember-model"]),
     ("ember-protocol", &["ember-model"]),
     ("ember-modules", &["ember-model", "ember-protocol"]),
@@ -19,6 +20,7 @@ const LAYERS: &[(&str, &[&str])] = &[
         "ember",
         &[
             "ember-model",
+            "ember-yaml",
             "ember-vars",
             "ember-template",
             "ember-protocol",

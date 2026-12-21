@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 ember-model = { path = "crates/ember-model" }
+ember-yaml = { path = "crates/ember-yaml" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

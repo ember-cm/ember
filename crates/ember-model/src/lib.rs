@@ -1,1 +1,64 @@
 //! Core types shared by all Ember crates.
+
+use std::fmt;
+use std::sync::Arc;
+
+use indexmap::IndexMap;
+
+pub type Map = IndexMap<String, Node>;
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct Origin {
+    pub file: Arc<str>,
+    pub line: u32,
+    pub column: u32,
+}
+
+impl fmt::Display for Origin {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}:{}:{}", self.file, self.line, self.column)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum Tag {
+    Append,
+    Prepend,
+    Unique,
+    Replace,
+    Delete,
+    MergeBy(String),
+    Encrypted,
+}
+
+impl fmt::Display for Tag {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Append => f.write_str("!append"),
+            Self::Prepend => f.write_str("!prepend"),
+            Self::Unique => f.write_str("!unique"),
+            Self::Replace => f.write_str("!replace"),
+            Self::Delete => f.write_str("!delete"),
+            Self::MergeBy(key) => write!(f, "!merge_by:{key}"),
+            Self::Encrypted => f.write_str("!encrypted"),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Value {
+    Null,
+    Bool(bool),
+    Int(i64),
+    Float(f64),
+    Str(String),
+    List(Vec<Node>),
+    Map(Map),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Node {
+    pub value: Value,
+    pub tag: Option<Tag>,
+    pub origin: Origin,
+}

@@ -1,0 +1,15 @@
+[package]
+name = "ember-yaml"
+description = "Strict YAML loading into Ember values with tags and positions"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ember-model.workspace = true
+saphyr-parser = "0.4"
+
+[lints]
+workspace = true
