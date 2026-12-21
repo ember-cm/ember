@@ -15,6 +15,12 @@ ember-inventory.workspace = true
 ember-playbook.workspace = true
 ember-template.workspace = true
 clap = { version = "4", features = ["derive"] }
+ember-protocol.workspace = true
+ember-modules.workspace = true
+sha2 = "0.11"
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+tempfile = "3"

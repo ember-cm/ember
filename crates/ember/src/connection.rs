@@ -1,0 +1,651 @@
+use std::fmt::Write as _;
+use std::io::{Read, Write};
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::thread::JoinHandle;
+
+use ember_protocol::{
+    Decoder, Failure, Frame, Hello, Kind, PROTOCOL, Reply, Request, encode, from_body, to_body,
+};
+use sha2::{Digest, Sha256};
+
+const NEED: &str = "ember-need ";
+const UNSUPPORTED: &str = "ember-unsupported ";
+
+#[derive(Clone, Debug)]
+pub struct AgentBinary {
+    pub arch: String,
+    pub hash: String,
+    pub path: PathBuf,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Agents {
+    binaries: Vec<AgentBinary>,
+}
+
+impl Agents {
+    pub fn load(dir: &Path) -> Result<Self, String> {
+        let mut binaries = Vec::new();
+        for arch in ["x86_64", "aarch64"] {
+            let named = dir.join(format!("ember-agent-{arch}"));
+            let path = if named.is_file() {
+                named
+            } else if arch == std::env::consts::ARCH && dir.join("ember-agent").is_file() {
+                dir.join("ember-agent")
+            } else {
+                continue;
+            };
+            let bytes = std::fs::read(&path)
+                .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
+            binaries.push(AgentBinary {
+                arch: arch.to_owned(),
+                hash: hash(&bytes),
+                path,
+            });
+        }
+        if binaries.is_empty() {
+            return Err(format!("no agent binaries in `{}`", dir.display()));
+        }
+        Ok(Self { binaries })
+    }
+
+    fn for_arch(&self, arch: &str) -> Option<&AgentBinary> {
+        self.binaries.iter().find(|binary| binary.arch == arch)
+    }
+
+    fn knows(&self, build: &str) -> bool {
+        self.binaries.iter().any(|binary| binary.hash == build)
+    }
+
+    fn architectures(&self) -> String {
+        self.binaries
+            .iter()
+            .map(|binary| binary.arch.as_str())
+            .collect::<Vec<_>>()
+            .join(", ")
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Destination {
+    pub host: String,
+    pub user: Option<String>,
+    pub port: Option<u16>,
+    pub options: Vec<String>,
+}
+
+#[derive(Clone, Debug)]
+pub enum Transport {
+    Ssh(Destination),
+    #[cfg(test)]
+    Local {
+        env: Vec<(String, String)>,
+    },
+}
+
+impl Transport {
+    fn command(&self, remote: &str) -> Command {
+        match self {
+            Self::Ssh(destination) => {
+                let dir = control_dir();
+                let _ = std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&dir);
+                let mut command = Command::new("ssh");
+                command
+                    .arg("-T")
+                    .args(["-o", "ControlMaster=auto"])
+                    .arg("-o")
+                    .arg(format!("ControlPath={}/%C", dir.display()))
+                    .args(["-o", "ControlPersist=60"]);
+                if let Some(user) = &destination.user {
+                    command.arg("-l").arg(user);
+                }
+                if let Some(port) = destination.port {
+                    command.arg("-p").arg(port.to_string());
+                }
+                command
+                    .args(&destination.options)
+                    .arg("--")
+                    .arg(&destination.host)
+                    .arg(remote);
+                command
+            }
+            #[cfg(test)]
+            Self::Local { env } => {
+                let mut command = Command::new("sh");
+                command.arg("-c").arg(remote);
+                command.envs(env.iter().map(|(key, value)| (key, value)));
+                command
+            }
+        }
+    }
+
+    fn name(&self) -> &str {
+        match self {
+            Self::Ssh(destination) => &destination.host,
+            #[cfg(test)]
+            Self::Local { .. } => "localhost",
+        }
+    }
+}
+
+fn control_dir() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map_or_else(std::env::temp_dir, PathBuf::from)
+        .join("ember-ssh")
+}
+
+const CACHE: &str = "${XDG_CACHE_HOME:-$HOME/.cache}/ember";
+
+fn start_script(agents: &Agents) -> String {
+    let mut cases = String::new();
+    for binary in &agents.binaries {
+        let pattern = match binary.arch.as_str() {
+            "aarch64" => "aarch64|arm64",
+            other => other,
+        };
+        let _ = write!(cases, "{pattern}) h={};; ", binary.hash);
+    }
+    format!(
+        "sh -c 'a=$(uname -m); case $a in {cases}*) echo {UNSUPPORTED}$a; exit 3;; esac; \
+         f={CACHE}/agent-$h; if [ -x \"$f\" ]; then exec \"$f\"; fi; echo {NEED}$a; exit 3'"
+    )
+}
+
+fn upload_script(hash: &str) -> String {
+    format!(
+        "sh -c 'umask 077; d={CACHE}; mkdir -p \"$d\" && t=$(mktemp \"$d/.agent.XXXXXX\") && \
+         {{ cat > \"$t\" && chmod 700 \"$t\" && mv -f \"$t\" \"$d/agent-{hash}\" || {{ rm -f \"$t\"; exit 1; }}; }}'"
+    )
+}
+
+fn hash(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[derive(Debug)]
+pub struct Connection {
+    child: Child,
+    input: ChildStdin,
+    output: ChildStdout,
+    errors: Option<JoinHandle<String>>,
+    decoder: Decoder,
+    next: u32,
+    pub hello: Hello,
+    pub uploaded: bool,
+}
+
+enum Start {
+    Ready(Connection),
+    Need(String),
+}
+
+impl Connection {
+    pub fn open(transport: &Transport, agents: &Agents) -> Result<Self, String> {
+        let host = transport.name();
+        match start(transport, agents)? {
+            Start::Ready(connection) => Ok(connection),
+            Start::Need(arch) => {
+                let binary = agents.for_arch(&arch).ok_or_else(|| {
+                    format!(
+                        "{host}: no agent for `{arch}`; available: {}",
+                        agents.architectures()
+                    )
+                })?;
+                upload(transport, binary)?;
+                match start(transport, agents)? {
+                    Start::Ready(mut connection) => {
+                        connection.uploaded = true;
+                        Ok(connection)
+                    }
+                    Start::Need(_) => Err(format!(
+                        "{host}: the agent was uploaded but cannot be started from {CACHE}"
+                    )),
+                }
+            }
+        }
+    }
+
+    pub fn call(&mut self, request: &Request) -> Result<Result<Reply, Failure>, String> {
+        self.next = self.next.wrapping_add(1).max(1);
+        let id = self.next;
+        let body = to_body(request).map_err(|error| error.to_string())?;
+        let bytes = encode(&Frame {
+            kind: Kind::Request,
+            request: id,
+            body,
+        })
+        .map_err(|error| error.to_string())?;
+        self.input
+            .write_all(&bytes)
+            .and_then(|()| self.input.flush())
+            .map_err(|error| self.lost(&format!("cannot send to the agent: {error}")))?;
+        let frame = self.receive()?;
+        if frame.request != id {
+            return Err(self.lost(&format!(
+                "the agent answered request {} instead of {id}",
+                frame.request
+            )));
+        }
+        match frame.kind {
+            Kind::Reply => Ok(Ok(
+                from_body(&frame.body).map_err(|error| self.lost(&error.to_string()))?
+            )),
+            Kind::Failure => Ok(Err(
+                from_body(&frame.body).map_err(|error| self.lost(&error.to_string()))?
+            )),
+            other => Err(self.lost(&format!("unexpected {other:?} frame from the agent"))),
+        }
+    }
+
+    pub fn close(mut self) -> Result<(), String> {
+        drop(self.input);
+        let status = self
+            .child
+            .wait()
+            .map_err(|error| format!("cannot wait for the agent: {error}"))?;
+        let errors = self
+            .errors
+            .take()
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+        if status.success() {
+            Ok(())
+        } else {
+            Err(failure_message("the agent ended with an error", &errors))
+        }
+    }
+
+    fn receive(&mut self) -> Result<Frame, String> {
+        let mut buffer = vec![0u8; 64 * 1024];
+        loop {
+            match self.decoder.next_frame() {
+                Ok(Some(frame)) => return Ok(frame),
+                Ok(None) => {}
+                Err(error) => return Err(self.lost(&error.to_string())),
+            }
+            let read = self
+                .output
+                .read(&mut buffer)
+                .map_err(|error| self.lost(&format!("cannot read from the agent: {error}")))?;
+            if read == 0 {
+                return Err(self.lost("the agent closed the connection"));
+            }
+            self.decoder.push(buffer.get(..read).unwrap_or_default());
+        }
+    }
+
+    fn lost(&mut self, message: &str) -> String {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let errors = self
+            .errors
+            .take()
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+        failure_message(message, &errors)
+    }
+}
+
+fn failure_message(message: &str, errors: &str) -> String {
+    let errors = errors.trim();
+    if errors.is_empty() {
+        message.to_owned()
+    } else {
+        format!("{message}\n  {}", errors.replace('\n', "\n  "))
+    }
+}
+
+fn collect(mut stream: impl Read + Send + 'static) -> JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut text = Vec::new();
+        let _ = stream.read_to_end(&mut text);
+        String::from_utf8_lossy(&text).into_owned()
+    })
+}
+
+fn start(transport: &Transport, agents: &Agents) -> Result<Start, String> {
+    let host = transport.name().to_owned();
+    let mut child = transport
+        .command(&start_script(agents))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("{host}: cannot start ssh: {error}"))?;
+    let (Some(input), Some(mut output), Some(stderr)) =
+        (child.stdin.take(), child.stdout.take(), child.stderr.take())
+    else {
+        return Err(format!("{host}: cannot connect to the agent's pipes"));
+    };
+    let errors = collect(stderr);
+    let mut first = [0u8; 1];
+    let read = output.read(&mut first).unwrap_or(0);
+    if read == 0 || first[0] == b'e' {
+        let mut text = Vec::from(first.get(..read).unwrap_or_default());
+        let _ = output.read_to_end(&mut text);
+        drop(input);
+        let _ = child.wait();
+        let errors = errors.join().unwrap_or_default();
+        let text = String::from_utf8_lossy(&text).into_owned();
+        let line = text.lines().next().unwrap_or_default().trim();
+        if let Some(arch) = line.strip_prefix(NEED) {
+            return Ok(Start::Need(arch.to_owned()));
+        }
+        if let Some(arch) = line.strip_prefix(UNSUPPORTED) {
+            return Err(format!(
+                "{host}: no agent for `{arch}`; available: {}",
+                agents.architectures()
+            ));
+        }
+        return Err(failure_message(
+            &format!("{host}: the agent did not start"),
+            &errors,
+        ));
+    }
+    let mut connection = Connection {
+        child,
+        input,
+        output,
+        errors: Some(errors),
+        decoder: Decoder::new(),
+        next: 0,
+        hello: Hello {
+            protocol: 0,
+            version: String::new(),
+            build: String::new(),
+        },
+        uploaded: false,
+    };
+    connection.decoder.push(&first);
+    let frame = connection
+        .receive()
+        .map_err(|error| format!("{host}: no greeting from the agent: {error}"))?;
+    if frame.kind != Kind::Hello {
+        return Err(format!(
+            "{host}: {}",
+            connection.lost("the agent did not greet first")
+        ));
+    }
+    let hello: Hello = from_body(&frame.body)
+        .map_err(|error| format!("{host}: {}", connection.lost(&error.to_string())))?;
+    if hello.protocol != PROTOCOL {
+        return Err(format!(
+            "{host}: {}",
+            connection.lost(&format!(
+                "the agent speaks protocol {}, this controller {PROTOCOL}",
+                hello.protocol
+            ))
+        ));
+    }
+    if !agents.knows(&hello.build) {
+        return Err(format!(
+            "{host}: {}",
+            connection.lost(&format!(
+                "the cached agent has hash {}, which matches none of this controller's agents; \
+                 remove {CACHE}/agent-* on the host",
+                hello.build
+            ))
+        ));
+    }
+    connection.hello = hello;
+    Ok(Start::Ready(connection))
+}
+
+fn upload(transport: &Transport, binary: &AgentBinary) -> Result<(), String> {
+    let host = transport.name();
+    let bytes = std::fs::read(&binary.path)
+        .map_err(|error| format!("cannot read `{}`: {error}", binary.path.display()))?;
+    if hash(&bytes) != binary.hash {
+        return Err(format!(
+            "`{}` changed while Ember was running",
+            binary.path.display()
+        ));
+    }
+    let mut child = transport
+        .command(&upload_script(&binary.hash))
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|error| format!("{host}: cannot start ssh: {error}"))?;
+    let errors = child.stderr.take().map(collect);
+    let sent = child.stdin.take().map(|mut input| input.write_all(&bytes));
+    let status = child
+        .wait()
+        .map_err(|error| format!("{host}: cannot wait for the upload: {error}"))?;
+    let errors = errors
+        .and_then(|handle| handle.join().ok())
+        .unwrap_or_default();
+    if status.success() {
+        match sent {
+            Some(Err(error)) => Err(format!("{host}: cannot send the agent: {error}")),
+            _ => Ok(()),
+        }
+    } else {
+        Err(failure_message(
+            &format!("{host}: cannot store the agent in {CACHE}"),
+            &errors,
+        ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Agents, CACHE, Connection, Transport, start_script, upload_script};
+    use ember_modules::command;
+    use ember_protocol::{Data, Request, to_body};
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+
+    fn built_agent() -> PathBuf {
+        let path = std::env::current_exe()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("ember-agent");
+        assert!(
+            path.is_file(),
+            "build the agent first: cargo build -p ember-agent"
+        );
+        path
+    }
+
+    struct Lab {
+        agents_dir: tempfile::TempDir,
+        cache: tempfile::TempDir,
+    }
+
+    impl Lab {
+        fn new() -> Self {
+            Self::with_agent(&built_agent())
+        }
+
+        fn with_agent(agent: &std::path::Path) -> Self {
+            let agents_dir = tempfile::tempdir().unwrap();
+            std::fs::copy(
+                agent,
+                agents_dir
+                    .path()
+                    .join(format!("ember-agent-{}", std::env::consts::ARCH)),
+            )
+            .unwrap();
+            Self {
+                agents_dir,
+                cache: tempfile::tempdir().unwrap(),
+            }
+        }
+
+        fn agents(&self) -> Agents {
+            Agents::load(self.agents_dir.path()).unwrap()
+        }
+
+        fn transport(&self) -> Transport {
+            Transport::Local {
+                env: vec![(
+                    "XDG_CACHE_HOME".to_owned(),
+                    self.cache.path().to_string_lossy().into_owned(),
+                )],
+            }
+        }
+
+        fn cached(&self) -> Vec<PathBuf> {
+            let dir = self.cache.path().join("ember");
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return Vec::new();
+            };
+            entries.map(|entry| entry.unwrap().path()).collect()
+        }
+    }
+
+    fn echo(connection: &mut Connection, text: &str) -> Data {
+        let args = command::Args {
+            argv: vec!["echo".to_owned(), text.to_owned()],
+            ..command::Args::default()
+        };
+        let reply = connection
+            .call(&Request::Module {
+                name: command::NAME.to_owned(),
+                args: to_body(&args).unwrap(),
+            })
+            .unwrap()
+            .unwrap();
+        let Data::Map(entries) = reply.data.unpack().unwrap() else {
+            panic!("not a map")
+        };
+        entries
+            .into_iter()
+            .find(|(key, _)| key == "stdout")
+            .unwrap()
+            .1
+    }
+
+    #[test]
+    fn scripts_stay_on_one_line_without_characters_that_login_shells_treat_specially() {
+        let agents = Lab::new().agents();
+        for script in [start_script(&agents), upload_script("abc")] {
+            assert!(!script.contains('\n'), "{script}");
+            assert!(!script.contains('!'), "{script}");
+            assert!(!script.contains('\\'), "{script}");
+            assert_eq!(script.matches('\'').count(), 2, "{script}");
+        }
+    }
+
+    #[test]
+    fn the_first_connection_uploads_and_later_ones_reuse_the_cache() {
+        let lab = Lab::new();
+        let mut first = Connection::open(&lab.transport(), &lab.agents()).unwrap();
+        assert!(first.uploaded);
+        assert_eq!(echo(&mut first, "one"), Data::Str("one".to_owned()));
+        first.close().unwrap();
+        let cached = lab.cached();
+        assert_eq!(cached.len(), 1, "{cached:?}");
+        let mode = std::fs::metadata(&cached[0]).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o700);
+        let dir_mode = std::fs::metadata(lab.cache.path().join("ember"))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(dir_mode & 0o777, 0o700);
+
+        let mut second = Connection::open(&lab.transport(), &lab.agents()).unwrap();
+        assert!(!second.uploaded);
+        assert_eq!(echo(&mut second, "two"), Data::Str("two".to_owned()));
+        second.close().unwrap();
+    }
+
+    #[test]
+    fn a_foreign_binary_in_the_cache_is_refused() {
+        let lab = Lab::new();
+        let agents = lab.agents();
+        Connection::open(&lab.transport(), &agents)
+            .unwrap()
+            .close()
+            .unwrap();
+        let cached = lab.cached().pop().unwrap();
+        std::fs::write(&cached, "#!/bin/sh\necho hello\n").unwrap();
+        let error = Connection::open(&lab.transport(), &agents).unwrap_err();
+        assert!(error.contains("localhost: no greeting"), "{error}");
+    }
+
+    #[test]
+    fn a_host_of_an_unknown_architecture_is_named() {
+        let lab = Lab::new();
+        let dir = tempfile::tempdir().unwrap();
+        let other = if std::env::consts::ARCH == "aarch64" {
+            "x86_64"
+        } else {
+            "aarch64"
+        };
+        std::fs::copy(
+            built_agent(),
+            dir.path().join(format!("ember-agent-{other}")),
+        )
+        .unwrap();
+        let agents = Agents::load(dir.path()).unwrap();
+        let error = Connection::open(&lab.transport(), &agents).unwrap_err();
+        assert!(error.contains("no agent for"), "{error}");
+        assert!(error.contains(other), "{error}");
+    }
+
+    #[test]
+    #[ignore = "needs the lab: lab/lab.sh up"]
+    fn ssh_to_the_lab_uploads_once_and_then_uses_the_cache() {
+        let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../lab/.state/ssh_config");
+        let transport = Transport::Ssh(super::Destination {
+            host: "ember-target".to_owned(),
+            options: vec!["-F".to_owned(), config.to_owned()],
+            ..super::Destination::default()
+        });
+        let musl = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../target/x86_64-unknown-linux-musl/debug/ember-agent"
+        );
+        assert!(
+            std::path::Path::new(musl).is_file(),
+            "build it first: cargo build -p ember-agent --target x86_64-unknown-linux-musl"
+        );
+        let lab = Lab::with_agent(std::path::Path::new(musl));
+        let agents = lab.agents();
+        let cleanup = Transport::Ssh(super::Destination {
+            host: "ember-target".to_owned(),
+            options: vec!["-F".to_owned(), config.to_owned()],
+            ..super::Destination::default()
+        });
+        let status = cleanup.command("rm -rf ~/.cache/ember").status().unwrap();
+        assert!(status.success());
+        let mut first = Connection::open(&transport, &agents).unwrap();
+        assert!(first.uploaded);
+        assert_eq!(echo(&mut first, "lab"), Data::Str("lab".to_owned()));
+        first.close().unwrap();
+        let mut second = Connection::open(&transport, &agents).unwrap();
+        assert!(!second.uploaded);
+        assert_eq!(echo(&mut second, "again"), Data::Str("again".to_owned()));
+        second.close().unwrap();
+    }
+
+    #[test]
+    fn an_unwritable_cache_is_reported() {
+        let lab = Lab::new();
+        let transport = Transport::Local {
+            env: vec![(
+                "XDG_CACHE_HOME".to_owned(),
+                "/proc/ember-cannot-write".to_owned(),
+            )],
+        };
+        let error = Connection::open(&transport, &lab.agents()).unwrap_err();
+        assert!(
+            error.contains(&format!("cannot store the agent in {CACHE}")),
+            "{error}"
+        );
+    }
+}

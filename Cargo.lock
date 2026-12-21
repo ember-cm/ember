@@ -216,10 +216,14 @@ dependencies = [
  "clap",
  "ember-inventory",
  "ember-model",
+ "ember-modules",
  "ember-playbook",
+ "ember-protocol",
  "ember-template",
  "ember-vars",
  "ember-yaml",
+ "sha2",
+ "tempfile",
 ]
 
 [[package]]

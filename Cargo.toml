@@ -37,3 +37,6 @@ print_stderr = "deny"
 overflow-checks = true
 lto = true
 codegen-units = 1
+
+[profile.dev.package.sha2]
+opt-level = 3

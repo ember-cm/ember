@@ -1,4 +1,5 @@
 mod builtins;
+mod connection;
 mod render;
 
 use std::io::Write;
@@ -34,6 +35,12 @@ enum Command {
         #[arg(long)]
         render: bool,
     },
+    /// Connect to hosts, start the agent on each and run a command
+    Ping {
+        /// Hosts or groups
+        #[arg(required = true)]
+        hosts: Vec<String>,
+    },
     /// Show a variable of a host and where each part of it comes from
     Explain {
         /// Variable name; use dots for nested values, such as app.port or users.0
@@ -67,6 +74,7 @@ fn main() -> ExitCode {
                 }
             })
         }
+        Command::Ping { hosts } => ping(&cli.inventory, &hosts),
         Command::Explain { name, target } => host_vars(&cli.inventory, &target)
             .and_then(|(vars, _)| explain(&vars, &name, &target.host)),
     };
@@ -226,4 +234,95 @@ fn lookup<'a>(vars: &'a Map, name: &str) -> Option<&'a Node> {
         };
     }
     Some(node)
+}
+
+fn agents() -> Result<connection::Agents, String> {
+    let dir = match std::env::var_os("EMBER_AGENT_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => std::env::current_exe()
+            .map_err(|error| format!("cannot find the ember executable: {error}"))?
+            .parent()
+            .map(Path::to_path_buf)
+            .unwrap_or_default(),
+    };
+    connection::Agents::load(&dir).map_err(|error| {
+        format!("{error}\n  hint: put ember-agent-<arch> next to ember or set EMBER_AGENT_DIR")
+    })
+}
+
+fn ping(inventory: &Path, patterns: &[String]) -> Result<Vec<String>, String> {
+    let inventory = Inventory::load(inventory).map_err(|error| error.to_string())?;
+    let hosts = inventory.matching(patterns);
+    if hosts.is_empty() {
+        return Err(format!("no hosts match {}", patterns.join(" ")));
+    }
+    let agents = agents()?;
+    let results: Vec<Result<String, String>> = std::thread::scope(|scope| {
+        let handles: Vec<_> = hosts
+            .iter()
+            .map(|host| {
+                let agents = &agents;
+                scope.spawn(move || ping_host(host, agents))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle
+                    .join()
+                    .unwrap_or_else(|_| Err("the connection thread failed".to_owned()))
+            })
+            .collect()
+    });
+    let mut lines = Vec::new();
+    let mut failed = Vec::new();
+    for result in results {
+        match result {
+            Ok(line) => lines.push(line),
+            Err(message) => failed.push(message),
+        }
+    }
+    if failed.is_empty() {
+        return Ok(lines);
+    }
+    let mut out = std::io::stdout().lock();
+    for line in lines {
+        let _ = writeln!(out, "{line}");
+    }
+    Err(failed.join("\nerror: "))
+}
+
+fn ping_host(host: &str, agents: &connection::Agents) -> Result<String, String> {
+    let started = std::time::Instant::now();
+    let transport = connection::Transport::Ssh(connection::Destination {
+        host: host.to_owned(),
+        ..connection::Destination::default()
+    });
+    let mut agent = connection::Connection::open(&transport, agents)?;
+    let connected = started.elapsed();
+    let args = ember_modules::command::Args {
+        argv: vec!["true".to_owned()],
+        ..ember_modules::command::Args::default()
+    };
+    let request = ember_protocol::Request::Module {
+        name: ember_modules::command::NAME.to_owned(),
+        args: ember_protocol::to_body(&args).map_err(|error| error.to_string())?,
+    };
+    let reply = agent
+        .call(&request)
+        .map_err(|error| format!("{host}: {error}"))?
+        .map_err(|failure| format!("{host}: {}", failure.message))?;
+    let total = started.elapsed();
+    let version = agent.hello.version.clone();
+    let uploaded = agent.uploaded;
+    agent.close().map_err(|error| format!("{host}: {error}"))?;
+    if reply.failed {
+        return Err(format!("{host}: `true` failed on the host"));
+    }
+    Ok(format!(
+        "{host}: ok, agent {version}{}, connected in {} ms, first command after {} ms",
+        if uploaded { " (uploaded)" } else { "" },
+        connected.as_millis(),
+        total.as_millis()
+    ))
 }
