@@ -438,6 +438,10 @@ fn managed_notice_and_hints_for_other_names() {
     assert!(message.contains("use `managed`"), "{message}");
     let message = error("", "'{{ lookup(\"env\", \"HOME\") }}'");
     assert!(message.contains("env('NAME')"), "{message}");
+    let message = error("", "'{{ ansible_distribution_release }}'");
+    assert!(message.contains("use `facts.os.codename`"), "{message}");
+    let message = error("", "'{{ hostvars }} {{ ansible_managed }}'");
+    assert!(message.contains("not defined: `hostvars`"), "{message}");
 }
 
 fn string(text: &str) -> Node {

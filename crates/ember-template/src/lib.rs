@@ -264,7 +264,7 @@ impl<'a> Templar<'a> {
             return Ok((self.unknown(origin), secret));
         };
         if value.is_undefined() {
-            let mut error = undefined(origin, &missing);
+            let mut error = undefined(origin, &missing, None);
             if let Some(missed) = self.probe.take_missed() {
                 error.hint = Some(missed);
             }
@@ -464,7 +464,7 @@ pub(crate) fn from_jinja(value: &Jinja, origin: &Origin) -> Result<Value, Error>
         origin: origin.clone(),
     };
     Ok(match value.kind() {
-        ValueKind::Undefined => return Err(undefined(origin, &[])),
+        ValueKind::Undefined => return Err(undefined(origin, &[], None)),
         ValueKind::None => Value::Null,
         ValueKind::Bool => Value::Bool(value.is_true()),
         ValueKind::Number => {
@@ -509,12 +509,22 @@ pub(crate) fn from_jinja(value: &Jinja, origin: &Origin) -> Result<Value, Error>
     })
 }
 
-fn undefined(origin: &Origin, missing: &[String]) -> Error {
+fn undefined(origin: &Origin, missing: &[String], detail: Option<&str>) -> Error {
     let error = Error::new(origin.clone(), "a value is undefined");
-    if missing.iter().any(|name| name == "ansible_managed") {
-        return error.hint("use `managed` for the managed-file notice");
+    let named = detail
+        .and_then(|detail| detail.strip_prefix('`'))
+        .and_then(|rest| rest.split_once('`'))
+        .map(|(name, _)| name);
+    let names: Vec<&str> = match named {
+        Some(name) => vec![name],
+        None => missing.iter().map(String::as_str).collect(),
+    };
+    if let [name] = names.as_slice() {
+        if let Some(hint) = renamed(name) {
+            return error.hint(hint);
+        }
     }
-    match missing {
+    match names.as_slice() {
         [] => error,
         names => error.hint(format!(
             "not defined: {}",
@@ -527,9 +537,46 @@ fn undefined(origin: &Origin, missing: &[String]) -> Error {
     }
 }
 
+const FACTS: &[(&str, &str)] = &[
+    ("ansible_distribution_release", "facts.os.codename"),
+    ("ansible_lsb", "facts.os.codename"),
+    ("ansible_distribution", "facts.os.name"),
+    ("ansible_distribution_version", "facts.os.version"),
+    ("ansible_distribution_major_version", "facts.os.major"),
+    ("ansible_os_family", "facts.os.family"),
+    ("ansible_kernel", "facts.os.kernel"),
+    ("ansible_architecture", "facts.architecture"),
+    ("ansible_machine", "facts.architecture"),
+    ("ansible_hostname", "facts.hostname"),
+    ("ansible_nodename", "facts.hostname"),
+    ("ansible_processor_vcpus", "facts.cpu.count"),
+    ("ansible_processor_nproc", "facts.cpu.count"),
+    ("ansible_memtotal_mb", "facts.memory.total_mb"),
+    ("ansible_service_mgr", "facts.service_manager"),
+    ("ansible_user_id", "facts.user.name"),
+    ("ansible_user_uid", "facts.user.uid"),
+    ("ansible_user_dir", "facts.user.home"),
+];
+
+fn renamed(name: &str) -> Option<String> {
+    if name == "ansible_managed" {
+        return Some("use `managed` for the managed-file notice".to_owned());
+    }
+    if name == "ansible_facts" {
+        return Some("facts are under `facts`, such as `facts.os.codename`".to_owned());
+    }
+    if name == "ansible_host" {
+        return Some("a host's address is `connection.host`".to_owned());
+    }
+    FACTS
+        .iter()
+        .find(|(old, _)| *old == name)
+        .map(|(_, new)| format!("facts are under `facts`: use `{new}`"))
+}
+
 fn convert_error(error: &minijinja::Error, origin: &Origin, missing: &[String]) -> Error {
     if error.kind() == minijinja::ErrorKind::UndefinedError {
-        let mut out = undefined(origin, missing);
+        let mut out = undefined(origin, missing, error.detail());
         if let Some(detail) = error.detail() {
             out.message = format!("a value is undefined: {detail}");
         }
