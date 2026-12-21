@@ -42,6 +42,7 @@ pub enum Request {
         args: Vec<u8>,
         check: bool,
     },
+    Facts,
     Pending {
         project: String,
         add: Vec<Notice>,

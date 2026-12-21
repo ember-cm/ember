@@ -3,6 +3,7 @@
 pub mod args;
 pub mod command;
 pub mod copy;
+pub mod facts;
 pub mod file;
 pub mod pending;
 
