@@ -68,9 +68,17 @@ impl Agents {
     }
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Via {
+    #[default]
+    Ssh,
+    Local,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Destination {
     pub name: String,
+    pub via: Via,
     pub host: String,
     pub user: Option<String>,
     pub port: Option<u16>,
@@ -80,13 +88,23 @@ pub struct Destination {
 #[derive(Clone, Debug)]
 pub enum Transport {
     Ssh(Destination),
-    #[cfg(test)]
     Local {
+        name: String,
         env: Vec<(String, String)>,
     },
 }
 
 impl Transport {
+    pub fn to(destination: Destination) -> Self {
+        match destination.via {
+            Via::Ssh => Self::Ssh(destination),
+            Via::Local => Self::Local {
+                name: destination.name,
+                env: Vec::new(),
+            },
+        }
+    }
+
     fn command(&self, remote: &str) -> Command {
         match self {
             Self::Ssh(destination) => {
@@ -115,8 +133,7 @@ impl Transport {
                     .arg(remote);
                 command
             }
-            #[cfg(test)]
-            Self::Local { env } => {
+            Self::Local { env, .. } => {
                 let mut command = Command::new("sh");
                 command.arg("-c").arg(remote);
                 command.envs(env.iter().map(|(key, value)| (key, value)));
@@ -129,8 +146,7 @@ impl Transport {
         match self {
             Self::Ssh(destination) if destination.name.is_empty() => &destination.host,
             Self::Ssh(destination) => &destination.name,
-            #[cfg(test)]
-            Self::Local { .. } => "localhost",
+            Self::Local { name, .. } => name,
         }
     }
 }
@@ -493,6 +509,7 @@ mod tests {
 
         fn transport(&self) -> Transport {
             Transport::Local {
+                name: "localhost".to_owned(),
                 env: vec![(
                     "XDG_CACHE_HOME".to_owned(),
                     self.cache.path().to_string_lossy().into_owned(),
@@ -639,6 +656,7 @@ mod tests {
     fn an_unwritable_cache_is_reported() {
         let lab = Lab::new();
         let transport = Transport::Local {
+            name: "localhost".to_owned(),
             env: vec![(
                 "XDG_CACHE_HOME".to_owned(),
                 "/proc/ember-cannot-write".to_owned(),

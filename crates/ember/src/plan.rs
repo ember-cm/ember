@@ -17,14 +17,12 @@ pub struct Plan {
 }
 
 #[derive(Debug)]
-#[expect(dead_code, reason = "ember run reads the plan in the next step")]
 pub struct PlayPlan {
     pub name: String,
     pub hosts: Vec<HostPlan>,
 }
 
 #[derive(Debug)]
-#[expect(dead_code, reason = "ember run reads the plan in the next step")]
 pub struct HostPlan {
     pub host: String,
     pub destination: Destination,
@@ -32,8 +30,8 @@ pub struct HostPlan {
 }
 
 #[derive(Debug)]
-#[expect(dead_code, reason = "ember run reads the plan in the next step")]
 pub struct Step {
+    pub title: String,
     pub name: String,
     pub origin: Origin,
     pub module: String,
@@ -113,6 +111,24 @@ pub fn build(inventory: &Inventory, path: &Path) -> Result<Plan, Problems> {
     for play in &playbook.plays {
         if let Some(plan) = play_plan(inventory, path, play, &mut problems) {
             plays.push(plan);
+        }
+    }
+    let mut seen: Vec<(&str, &str, &Destination)> = Vec::new();
+    for play in &plays {
+        for host in &play.hosts {
+            match seen.iter().find(|(name, _, _)| *name == host.host) {
+                Some((_, first, destination)) if *destination != &host.destination => {
+                    problems.add(
+                        format!(
+                            "host `{}` connects differently in play `{first}` and play `{}`\n  hint: set `connection` in the inventory, not in play variables",
+                            host.host, play.name
+                        ),
+                        None,
+                    );
+                }
+                Some(_) => {}
+                None => seen.push((&host.host, &play.name, &host.destination)),
+            }
         }
     }
     if problems.is_empty() {
@@ -311,6 +327,7 @@ fn step(
     };
     match ember_modules::prepare(&task.module, &rendered) {
         Ok(args) => Some(Step {
+            title: shape.name.unwrap_or(&task.module).to_owned(),
             name,
             origin: task.origin.clone(),
             module: task.module.clone(),

@@ -3,6 +3,7 @@ mod connection;
 mod destination;
 mod plan;
 mod render;
+mod run;
 mod scope;
 
 use std::io::Write;
@@ -41,6 +42,11 @@ enum Command {
     /// Check a playbook against the inventory without touching any host
     Check {
         /// The playbook to check
+        playbook: PathBuf,
+    },
+    /// Check a playbook, then run it on its hosts
+    Run {
+        /// The playbook to run
         playbook: PathBuf,
     },
     /// Connect to hosts, start the agent on each and run a command
@@ -83,6 +89,9 @@ fn main() -> ExitCode {
             })
         }
         Command::Check { playbook } => check(&cli.inventory, &playbook),
+        Command::Run { playbook } => {
+            planned(&cli.inventory, &playbook).and_then(|plan| run::run(&plan, &agents()?))
+        }
         Command::Ping { hosts } => ping(&cli.inventory, &hosts),
         Command::Explain { name, target } => host_vars(&cli.inventory, &target)
             .and_then(|(vars, _)| explain(&vars, &name, &target.host)),
@@ -293,7 +302,7 @@ fn ping_host(
     agents: &connection::Agents,
 ) -> Result<String, String> {
     let started = std::time::Instant::now();
-    let transport = connection::Transport::Ssh(destination);
+    let transport = connection::Transport::to(destination);
     let mut agent = connection::Connection::open(&transport, agents)?;
     let connected = started.elapsed();
     let args = ember_modules::command::Args {
@@ -323,27 +332,27 @@ fn ping_host(
     ))
 }
 
-fn check(inventory: &Path, playbook: &Path) -> Result<Vec<String>, String> {
+fn planned(inventory: &Path, playbook: &Path) -> Result<plan::Plan, String> {
     let inventory = Inventory::load(inventory).map_err(|error| error.to_string())?;
-    match plan::build(&inventory, playbook) {
-        Ok(plan) => {
-            let hosts: usize = plan.plays.iter().map(|play| play.hosts.len()).sum();
-            Ok(vec![format!(
-                "{}: ok, {} plays, {} tasks, {} hosts",
-                playbook.display(),
-                plan.plays.len(),
-                plan.tasks(),
-                hosts
-            )])
-        }
-        Err(problems) => {
-            let messages = problems.messages();
-            let count = messages.len();
-            Err(format!(
-                "{}\n{count} problem{} found; nothing was run",
-                messages.join("\nerror: "),
-                if count == 1 { "" } else { "s" }
-            ))
-        }
-    }
+    plan::build(&inventory, playbook).map_err(|problems| {
+        let messages = problems.messages();
+        let count = messages.len();
+        format!(
+            "{}\n{count} problem{} found; nothing was run",
+            messages.join("\nerror: "),
+            if count == 1 { "" } else { "s" }
+        )
+    })
+}
+
+fn check(inventory: &Path, playbook: &Path) -> Result<Vec<String>, String> {
+    let plan = planned(inventory, playbook)?;
+    let hosts: usize = plan.plays.iter().map(|play| play.hosts.len()).sum();
+    Ok(vec![format!(
+        "{}: ok, {} plays, {} tasks, {} hosts",
+        playbook.display(),
+        plan.plays.len(),
+        plan.tasks(),
+        hosts
+    )])
 }

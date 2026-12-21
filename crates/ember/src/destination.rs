@@ -3,7 +3,7 @@ use ember_model::{Error, Node, Tag, Value};
 use ember_template::Templar;
 
 use crate::builtins;
-use crate::connection::Destination;
+use crate::connection::{Destination, Via};
 
 pub const NAME: &str = "connection";
 const SETTINGS: &str = "the settings are host, user, port, ssh_options and type";
@@ -43,8 +43,12 @@ pub fn parse(host: &str, node: &Node) -> Result<Destination, Error> {
         host: host.to_owned(),
         ..Destination::default()
     };
+    let mut ssh_only = None;
     for (key, value) in entries {
         let path = format!("{NAME}.{key}");
+        if key != "type" && ssh_only.is_none() {
+            ssh_only = Some((path.clone(), value.origin.clone()));
+        }
         match key.as_str() {
             "host" => {
                 destination.host = text(value, &path)?;
@@ -70,14 +74,17 @@ pub fn parse(host: &str, node: &Node) -> Result<Destination, Error> {
                 }
             }
             "type" => {
-                let kind = text(value, &path)?;
-                if kind != "ssh" {
-                    return Err(Error::new(
-                        value.origin.clone(),
-                        format!("connection type `{kind}` is not supported"),
-                    )
-                    .hint("the only connection type so far is ssh"));
-                }
+                destination.via = match text(value, &path)?.as_str() {
+                    "ssh" => Via::Ssh,
+                    "local" => Via::Local,
+                    other => {
+                        return Err(Error::new(
+                            value.origin.clone(),
+                            format!("connection type `{other}` is not supported"),
+                        )
+                        .hint("the connection types are ssh and local"));
+                    }
+                };
             }
             other => {
                 return Err(Error::new(
@@ -87,6 +94,13 @@ pub fn parse(host: &str, node: &Node) -> Result<Destination, Error> {
                 .hint(SETTINGS));
             }
         }
+    }
+    if let (Via::Local, Some((path, origin))) = (destination.via, ssh_only) {
+        return Err(Error::new(
+            origin,
+            format!("`{path}` has no effect with connection type local"),
+        )
+        .hint("a local connection runs on this machine as the current user"));
     }
     Ok(destination)
 }
@@ -158,6 +172,10 @@ mod tests {
         assert_eq!(destination.port, Some(2222));
         assert_eq!(destination.options, ["-o", "ProxyJump=bastion"]);
         assert_eq!(parse("web", &node("{}")).unwrap().host, "web");
+        assert_eq!(
+            parse("web", &node("{type: local}")).unwrap().via,
+            super::Via::Local
+        );
     }
 
     #[test]
@@ -176,6 +194,7 @@ mod tests {
         assert!(error("{ssh_options: -v}").contains("must be a list"));
         assert!(error("{ssh_options: [1]}").contains("must be text"));
         assert!(error("{type: docker}").contains("`docker` is not supported"));
+        assert!(error("{type: local, user: x}").contains("`connection.user` has no effect"));
         assert!(error("{host: ''}").contains("is empty"));
         assert!(error("[a]").contains("must be a map"));
     }

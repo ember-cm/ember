@@ -354,3 +354,231 @@ fn check_reports_every_problem_before_anything_runs() {
         at += found.unwrap_or(0);
     }
 }
+
+struct Site {
+    dir: tempfile::TempDir,
+    cache: tempfile::TempDir,
+}
+
+impl Site {
+    fn new(playbook: &str) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir(root.join("group_vars")).unwrap();
+        std::fs::create_dir(root.join("out")).unwrap();
+        std::fs::write(
+            root.join("hosts.yml"),
+            "all:\n  hosts:\n    one:\n    two:\n",
+        )
+        .unwrap();
+        std::fs::write(
+            root.join("group_vars/all.yml"),
+            format!(
+                "connection:\n  type: local\nout: '{}'\n",
+                root.join("out").display()
+            ),
+        )
+        .unwrap();
+        std::fs::write(root.join("site.yml"), playbook).unwrap();
+        Self {
+            dir,
+            cache: tempfile::tempdir().unwrap(),
+        }
+    }
+
+    fn run(&self) -> (bool, String, String) {
+        let agents = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug");
+        assert!(
+            agents.join("ember-agent").is_file(),
+            "build the agent first: cargo build -p ember-agent"
+        );
+        let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+            .arg("-i")
+            .arg(self.dir.path().join("hosts.yml"))
+            .arg("run")
+            .arg(self.dir.path().join("site.yml"))
+            .env("EMBER_AGENT_DIR", agents)
+            .env("XDG_CACHE_HOME", self.cache.path())
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    }
+
+    fn made(&self) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(self.dir.path().join("out"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+#[test]
+fn run_executes_every_task_on_every_host() {
+    let site = Site::new(
+        "- name: Local
+  hosts: all
+  tasks:
+    - name: Greet {{ inventory_hostname }}
+      command: echo hello
+    - command:
+        cmd: touch never
+        creates: /
+    - command:
+        argv: [touch, '{{ out }}/{{ inventory_hostname }}']
+",
+    );
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("connected to 2 of 2 hosts"), "{out}");
+    assert!(
+        out.contains("play Local\ntask Greet {{ inventory_hostname }}"),
+        "{out}"
+    );
+    assert!(out.contains("  one  ok, skipped: `/` exists"), "{out}");
+    assert!(out.contains("  one  ok 1  changed 2  failed 0"), "{out}");
+    assert!(out.contains("  two  ok 1  changed 2  failed 0"), "{out}");
+    assert_eq!(site.made(), ["one", "two"]);
+}
+
+#[test]
+fn a_failed_host_stops_while_the_others_go_on() {
+    let site = Site::new(
+        "- name: Local
+  hosts: all
+  tasks:
+    - name: Only one passes
+      command: sh -c 'echo \"no {{ inventory_hostname }}\" >&2; test {{ inventory_hostname }} = one'
+    - command:
+        argv: [touch, '{{ out }}/{{ inventory_hostname }}']
+",
+    );
+    let (ok, out, err) = site.run();
+    assert!(!ok);
+    assert!(out.contains("task Only one passes"), "{out}");
+    assert!(
+        out.contains("  two  failed with exit code 1\n    | no two\n"),
+        "{out}"
+    );
+    assert!(out.contains("  two  ok 0  changed 0  failed 1"), "{out}");
+    assert!(err.contains("error: 1 host did not finish"), "{err}");
+    assert_eq!(site.made(), ["one"]);
+}
+
+#[test]
+fn secret_tasks_hide_their_output() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - command: sh -c 'echo topsecret >&2; exit 3'
+      secret: true
+",
+    );
+    let (ok, out, _) = site.run();
+    assert!(!ok);
+    assert!(out.contains("failed with exit code 3"), "{out}");
+    assert!(
+        out.contains("output hidden because the task is secret"),
+        "{out}"
+    );
+    assert!(!out.contains("topsecret"), "{out}");
+}
+
+#[test]
+fn nothing_runs_when_the_plan_has_problems() {
+    let site = Site::new(
+        "- hosts: all
+  tasks:
+    - command:
+        argv: [touch, '{{ out }}/{{ inventory_hostname }}']
+    - command: echo {{ missing }}
+",
+    );
+    let (ok, out, err) = site.run();
+    assert!(!ok);
+    assert!(err.contains("1 problem found; nothing was run"), "{err}");
+    assert!(!out.contains("connected"), "{out}");
+    assert!(site.made().is_empty());
+}
+
+#[test]
+fn unreachable_hosts_are_reported_while_the_others_run() {
+    let site = Site::new(
+        "- hosts: all
+  tasks:
+    - command:
+        argv: [touch, '{{ out }}/{{ inventory_hostname }}']
+",
+    );
+    std::fs::create_dir(site.dir.path().join("host_vars")).unwrap();
+    std::fs::write(
+        site.dir.path().join("host_vars/two.yml"),
+        "connection:\n  type: ssh\n  host: 127.0.0.1\n  port: 1\n  ssh_options: [-F, /dev/null, -o, BatchMode=yes]\n",
+    )
+    .unwrap();
+    let (ok, out, err) = site.run();
+    assert!(!ok);
+    assert!(out.contains("unreachable: two: "), "{out}");
+    assert!(out.contains("connected to 1 of 2 hosts"), "{out}");
+    assert!(out.contains("  two  unreachable"), "{out}");
+    assert!(err.contains("1 host did not finish"), "{err}");
+    assert_eq!(site.made(), ["one"]);
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn run_works_over_ssh_in_the_lab() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let agent = root.join("target/x86_64-unknown-linux-musl/debug/ember-agent");
+    assert!(
+        agent.is_file(),
+        "build it first: cargo build -p ember-agent --target x86_64-unknown-linux-musl"
+    );
+    let agents = tempfile::tempdir().unwrap();
+    std::fs::copy(&agent, agents.path().join("ember-agent-x86_64")).unwrap();
+    let site = tempfile::tempdir().unwrap();
+    std::fs::create_dir(site.path().join("host_vars")).unwrap();
+    std::fs::write(site.path().join("hosts.yml"), "all:\n  hosts:\n    lab:\n").unwrap();
+    let config = root.join("lab/.state/ssh_config").canonicalize().unwrap();
+    std::fs::write(
+        site.path().join("host_vars/lab.yml"),
+        format!(
+            "connection:\n  host: ember-target\n  ssh_options: [-F, '{}']\n",
+            config.display()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        site.path().join("site.yml"),
+        "- hosts: lab
+  tasks:
+    - command: mkdir -p /tmp/ember-run
+    - command: hostname
+    - command:
+        cmd: id -un
+        stdin: ignored
+",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+        .arg("-i")
+        .arg(site.path().join("hosts.yml"))
+        .arg("run")
+        .arg(site.path().join("site.yml"))
+        .env("EMBER_AGENT_DIR", agents.path())
+        .output()
+        .unwrap();
+    let out = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        output.status.success(),
+        "{out}{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(out.contains("connected to 1 of 1 hosts"), "{out}");
+    assert!(out.contains("  lab  ok 0  changed 3  failed 0"), "{out}");
+}
