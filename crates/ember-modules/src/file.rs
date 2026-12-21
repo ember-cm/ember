@@ -135,7 +135,7 @@ pub fn from_node(node: &Node) -> Result<Args, Error> {
     Ok(args)
 }
 
-fn parse_mode(node: &Node) -> Result<u32, Error> {
+pub(crate) fn parse_mode(node: &Node) -> Result<u32, Error> {
     let Value::Str(written) = &node.value else {
         return Err(Error::new(node.origin.clone(), "`mode` must be quoted")
             .hint("write it as text, such as '0755', so it cannot be read as a decimal number"));

@@ -740,7 +740,7 @@ mod tests {
         );
         assert!(
             std::path::Path::new(musl).is_file(),
-            "build it first: cargo build -p ember-agent --target x86_64-unknown-linux-musl"
+            "build it first: lab/lab.sh agent"
         );
         let lab = Lab::with_agent(std::path::Path::new(musl));
         let agents = lab.agents();

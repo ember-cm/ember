@@ -14,6 +14,7 @@ use crate::{Outcome, map};
 
 pub const SYSCTL: &str = "sysctl";
 pub const TIMEZONE: &str = "timezone";
+pub const HOSTNAME: &str = "hostname";
 const SYSCTL_FILE: &str = "/etc/sysctl.d/99-ember.conf";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -28,6 +29,11 @@ pub struct SysctlArgs {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TimezoneArgs {
+    pub name: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostnameArgs {
     pub name: String,
 }
 
@@ -156,6 +162,123 @@ pub fn timezone_args(node: &Node) -> Result<TimezoneArgs, Error> {
         ));
     }
     Ok(TimezoneArgs { name })
+}
+
+pub fn hostname_args(node: &Node) -> Result<HostnameArgs, Error> {
+    let entries = fields(HOSTNAME, node, &["name", "use"])?;
+    if let Some(strategy) = entries.get("use") {
+        return Err(Error::new(
+            strategy.origin.clone(),
+            "`use` is not needed: the name is written to /etc/hostname and the kernel",
+        ));
+    }
+    let name_node = entries
+        .get("name")
+        .ok_or_else(|| Error::new(node.origin.clone(), "`hostname` needs `name`"))?;
+    let name = text(name_node, "name")?;
+    let valid = !name.is_empty()
+        && name.len() <= 64
+        && name.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+        });
+    if !valid {
+        return Err(Error::new(
+            name_node.origin.clone(),
+            format!("`{name}` is not a valid host name"),
+        )
+        .hint("use letters, digits and `-`, in labels separated by `.`, at most 64 characters"));
+    }
+    Ok(HostnameArgs { name })
+}
+
+pub fn hostname(args: &HostnameArgs, check: bool) -> Result<Outcome, String> {
+    hostname_in(args, check, Path::new("/"), &set_hostname)
+}
+
+fn set_hostname(name: &str) -> Result<(), String> {
+    let failed = |detail: &str| {
+        let message = format!("cannot set the running host name: {detail}");
+        if detail.contains("not permitted") || detail.contains("Permission denied") {
+            format!("{message} (run the task with `become: true`)")
+        } else {
+            message
+        }
+    };
+    match std::process::Command::new("hostname")
+        .arg(name)
+        .stdin(std::process::Stdio::null())
+        .output()
+    {
+        Ok(output) if output.status.success() => Ok(()),
+        Ok(output) => Err(failed(String::from_utf8_lossy(&output.stderr).trim())),
+        Err(error) if error.kind() == ErrorKind::NotFound => {
+            fs::write("/proc/sys/kernel/hostname", name).map_err(|error| failed(&error.to_string()))
+        }
+        Err(error) => Err(failed(&error.to_string())),
+    }
+}
+
+fn hostname_in(
+    args: &HostnameArgs,
+    check: bool,
+    root: &Path,
+    set_running: &dyn Fn(&str) -> Result<(), String>,
+) -> Result<Outcome, String> {
+    let file = root.join("etc/hostname");
+    let kernel = root.join("proc/sys/kernel/hostname");
+    let recorded = match fs::read_to_string(&file) {
+        Ok(text) => Some(text.trim().to_owned()),
+        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error) => return Err(format!("cannot read /etc/hostname: {error}")),
+    };
+    let running = fs::read_to_string(&kernel)
+        .map(|text| text.trim().to_owned())
+        .map_err(|error| format!("cannot read the running host name: {error}"))?;
+    let mut changes = Vec::new();
+    if recorded.as_deref() != Some(args.name.as_str()) {
+        if !check {
+            let meta = fs::metadata(&file).map_or(
+                Meta {
+                    uid: None,
+                    gid: None,
+                    mode: Some(0o644),
+                },
+                |meta| Meta {
+                    uid: Some(meta.uid()),
+                    gid: Some(meta.gid()),
+                    mode: Some(meta.mode() & 0o7777),
+                },
+            );
+            replace(&file, format!("{}\n", args.name).as_bytes(), meta, None)
+                .map_err(|error| become_hint(&error))?;
+        }
+        changes.push(match &recorded {
+            Some(old) => format!("write {} to /etc/hostname (was {old})", args.name),
+            None => format!("write {} to /etc/hostname", args.name),
+        });
+    }
+    if running != args.name {
+        if !check {
+            set_running(&args.name)?;
+        }
+        changes.push(format!(
+            "set the running host name to {} (was {running})",
+            args.name
+        ));
+    }
+    Ok(Outcome {
+        changed: !changes.is_empty(),
+        failed: false,
+        skipped: None,
+        changes,
+        data: map(vec![("name", Data::Str(args.name.clone()))]),
+    })
 }
 
 pub fn sysctl(args: &SysctlArgs, check: bool) -> Result<Outcome, String> {
@@ -413,6 +536,51 @@ mod tests {
         );
         let error = sysctl_in(&args(&file, "vm.nothing", "1"), false, &proc).unwrap_err();
         assert_eq!(error, "the kernel has no setting `vm.nothing`");
+    }
+
+    #[test]
+    fn hostname_writes_the_file_and_the_kernel() {
+        let root = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(root.path().join("etc")).unwrap();
+        std::fs::create_dir_all(root.path().join("proc/sys/kernel")).unwrap();
+        std::fs::write(root.path().join("etc/hostname"), "debian\n").unwrap();
+        std::fs::write(root.path().join("proc/sys/kernel/hostname"), "debian\n").unwrap();
+        let args = super::HostnameArgs {
+            name: "web-1".to_owned(),
+        };
+        let kernel = root.path().join("proc/sys/kernel/hostname");
+        let set = |name: &str| std::fs::write(&kernel, name).map_err(|error| error.to_string());
+        let checked = super::hostname_in(&args, true, root.path(), &set).unwrap();
+        assert_eq!(
+            checked.changes,
+            [
+                "write web-1 to /etc/hostname (was debian)",
+                "set the running host name to web-1 (was debian)"
+            ]
+        );
+        assert!(
+            super::hostname_in(&args, false, root.path(), &set)
+                .unwrap()
+                .changed
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.path().join("etc/hostname")).unwrap(),
+            "web-1\n"
+        );
+        assert!(
+            !super::hostname_in(&args, false, root.path(), &set)
+                .unwrap()
+                .changed
+        );
+        for (name, ok) in [
+            ("web-1.example.org", true),
+            ("-bad", false),
+            ("a_b", false),
+            ("", false),
+        ] {
+            let node = ember_yaml::load(&format!("name: '{name}'\n"), "t.yml").unwrap();
+            assert_eq!(super::hostname_args(&node).is_ok(), ok, "{name}");
+        }
     }
 
     #[test]

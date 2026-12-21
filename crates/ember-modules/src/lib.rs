@@ -1,7 +1,9 @@
 //! Modules that Ember's agent runs on hosts.
 
+pub mod accounts;
 pub mod apt;
 pub mod args;
+pub mod block;
 pub mod command;
 pub mod copy;
 pub mod facts;
@@ -10,6 +12,7 @@ pub mod file;
 mod http;
 pub mod inspect;
 pub mod pending;
+pub mod sources;
 pub mod system;
 pub mod systemd;
 pub mod unpack;
@@ -31,19 +34,19 @@ pub const AVAILABLE: &[&str] = &[
     system::TIMEZONE,
     fetch::NAME,
     unpack::NAME,
+    accounts::USER,
+    accounts::GROUP,
+    accounts::AUTHORIZED_KEY,
+    system::HOSTNAME,
+    block::NAME,
+    sources::NAME,
 ];
 
 pub const PLANNED: &[&str] = &[
     "shell",
     "deb822_repository",
-    "apt_repository",
-    "blockinfile",
     "lineinfile",
-    "user",
-    "group",
     "mount",
-    "authorized_key",
-    "hostname",
     "reboot",
     "uri",
 ];
@@ -72,6 +75,29 @@ pub fn shape(name: &str) -> Shape {
         ]),
         file::NAME => fields.extend([("path", Shape::Unknown), ("state", Shape::Unknown)]),
         apt::NAME => fields.push(("cache_updated", Shape::Unknown)),
+        accounts::USER => fields.extend([
+            ("name", Shape::Unknown),
+            ("uid", Shape::Unknown),
+            ("home", Shape::Unknown),
+            ("shell", Shape::Unknown),
+            ("state", Shape::Unknown),
+        ]),
+        accounts::GROUP => fields.extend([
+            ("name", Shape::Unknown),
+            ("gid", Shape::Unknown),
+            ("state", Shape::Unknown),
+        ]),
+        accounts::AUTHORIZED_KEY => {
+            fields.extend([("user", Shape::Unknown), ("path", Shape::Unknown)])
+        }
+        system::HOSTNAME => fields.push(("name", Shape::Unknown)),
+        block::NAME => fields.push(("path", Shape::Unknown)),
+        sources::NAME => fields.extend([
+            ("repo", Shape::Unknown),
+            ("path", Shape::Unknown),
+            ("state", Shape::Unknown),
+            ("cache_updated", Shape::Unknown),
+        ]),
         inspect::STAT => fields.push((
             "stat",
             Shape::map([
@@ -180,6 +206,12 @@ pub fn prepare(name: &str, args: &Node) -> Result<Vec<u8>, Error> {
         inspect::STAT => to_body(&inspect::stat_args(args)?),
         inspect::SLURP => to_body(&inspect::slurp_args(args)?),
         inspect::FIND => to_body(&inspect::find_args(args)?),
+        accounts::USER => to_body(&accounts::user_args(args)?),
+        accounts::GROUP => to_body(&accounts::group_args(args)?),
+        accounts::AUTHORIZED_KEY => to_body(&accounts::key_args(args)?),
+        system::HOSTNAME => to_body(&system::hostname_args(args)?),
+        block::NAME => to_body(&block::from_node(args)?),
+        sources::NAME => to_body(&sources::from_node(args)?),
         other => {
             return Err(Error::new(
                 args.origin.clone(),
@@ -249,6 +281,12 @@ fn run(name: &str, args: &[u8], overlay: Option<&mut file::Overlay>) -> Result<O
         unpack::NAME => unpack::run(&decode(args)?, overlay),
         inspect::SLURP => inspect::slurp(&decode(args)?, overlay.as_deref()),
         inspect::FIND => inspect::find(&decode(args)?, overlay.as_deref()),
+        accounts::USER => accounts::user(&decode(args)?, overlay.is_some()),
+        accounts::GROUP => accounts::group(&decode(args)?, overlay.is_some()),
+        accounts::AUTHORIZED_KEY => accounts::authorized_key(&decode(args)?, overlay.is_some()),
+        system::HOSTNAME => system::hostname(&decode(args)?, overlay.is_some()),
+        block::NAME => block::run(&decode(args)?, overlay),
+        sources::NAME => sources::run(&decode(args)?, overlay.is_some()),
         other => Err(format!("unknown module `{other}`")),
     }
 }

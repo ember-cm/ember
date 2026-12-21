@@ -340,7 +340,7 @@ fn check_reports_every_problem_before_anything_runs() {
         "check_bad.yml:6:15: no handler answers to `restart`",
         "unknown module `comand`",
         "did you mean `command`?",
-        "check_bad.yml:9:9: module `user` is not available yet",
+        "check_bad.yml:9:9: module `mount` is not available yet",
         "module `mysql.user` is external",
         "check_bad.yml:12:16: a value is undefined",
         "not defined: `missing`",
@@ -1560,6 +1560,10 @@ struct LabSite {
 
 impl LabSite {
     fn new(playbook: &str) -> Self {
+        Self::on("ember-target", playbook)
+    }
+
+    fn on(host: &str, playbook: &str) -> Self {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let agent = root.join("target/x86_64-unknown-linux-musl/debug/ember-agent");
         assert!(agent.is_file(), "build it first: lab/lab.sh agent");
@@ -1577,7 +1581,7 @@ impl LabSite {
             site.path(),
             "host_vars/lab.yml",
             &format!(
-                "connection:\n  host: ember-target\n  ssh_options: [-F, '{}']\n",
+                "connection:\n  host: {host}\n  ssh_options: [-F, '{}']\n",
                 config.display()
             ),
         );
@@ -1601,6 +1605,160 @@ impl LabSite {
             String::from_utf8(output.stderr).unwrap(),
         )
     }
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn accounts_sources_blocks_and_drop_ins_reach_the_systemd_lab() {
+    let key =
+        "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEmberLabTestKeyOnlyForTheLabNotRealAAAAAAA ember@lab";
+    let setup = format!(
+        "- hosts: lab
+  become: true
+  tasks:
+    - group:
+        name: ember_test_g
+        system: true
+    - user:
+        name: ember_test_u
+        group: ember_test_g
+        groups: [adm]
+        shell: /usr/sbin/nologin
+        system: true
+    - authorized_key:
+        user: ember_test_u
+        key: {key}
+        key_options: no-agent-forwarding
+    - hostname:
+        name: ember-lab-renamed
+    - blockinfile:
+        path: /etc/ember-test.conf
+        create: true
+        marker: '# {{mark}} ember test'
+        block: |
+          one
+          two
+    - apt_repository:
+        repo: deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian bookworm-backports main
+        filename: ember-test
+        update_cache: false
+    - copy:
+        dest: /etc/systemd/system/ember-test.service
+        content: |
+          [Service]
+          ExecStart=/bin/sleep infinity
+    - systemd:
+        name: ember-test
+        state: started
+    - file:
+        path: /etc/systemd/system/ember-test.service.d
+        state: directory
+    - copy:
+        dest: /etc/systemd/system/ember-test.service.d/10-env.conf
+        content: |
+          [Service]
+          Environment=EMBER_TEST=dropin
+      notify: restart
+    - command: systemctl show ember-test -p Environment
+      register: environment
+      changed_when: false
+  handlers:
+    - name: restart
+      systemd:
+        name: ember-test
+        state: restarted
+"
+    );
+    let lab = LabSite::on("ember-systemd", &setup);
+    let first = lab.run(&[]);
+    let second = lab.run(&[]);
+    let inspect = lab_ssh(
+        "ember-systemd",
+        "id ember_test_u; hostname; cat /etc/hostname; sudo cat /etc/ember-test.conf /etc/apt/sources.list.d/ember-test.list ~ember_test_u/.ssh/authorized_keys; sudo stat -c '%U %a' ~ember_test_u/.ssh/authorized_keys; systemctl show ember-test -p Environment",
+    );
+    let cleanup = LabSite::on(
+        "ember-systemd",
+        "- hosts: lab
+  become: true
+  tasks:
+    - systemd:
+        name: ember-test
+        state: stopped
+    - file:
+        path: '{{ item }}'
+        state: absent
+      loop:
+        - /etc/systemd/system/ember-test.service.d
+        - /etc/systemd/system/ember-test.service
+        - /etc/ember-test.conf
+    - command: systemctl daemon-reload
+    - user:
+        name: ember_test_u
+        state: absent
+        remove: true
+    - group:
+        name: ember_test_g
+        state: absent
+    - apt_repository:
+        repo: deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian bookworm-backports main
+        filename: ember-test
+        state: absent
+        update_cache: false
+    - hostname:
+        name: lab-systemd
+",
+    )
+    .run(&[]);
+    let (ok, out, err) = first;
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("ok 1  changed 11  skipped 0"), "{out}");
+    let (ok, out, err) = second;
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("changed 0"), "{out}");
+    for expected in [
+        "groups=",
+        "(ember_test_g),4(adm)",
+        "ember-lab-renamed\nember-lab-renamed\n",
+        "# BEGIN ember test\none\ntwo\n# END ember test\n",
+        "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] http://deb.debian.org/debian bookworm-backports main\n",
+        &format!("no-agent-forwarding {key}\n"),
+        "ember_test_u 600",
+        "Environment=EMBER_TEST=dropin",
+    ] {
+        assert!(
+            inspect.contains(expected),
+            "missing {expected:?} in:\n{inspect}"
+        );
+    }
+    let (ok, out, err) = cleanup;
+    assert!(ok, "{out}{err}");
+    let after = lab_ssh(
+        "ember-systemd",
+        "hostname; id ember_test_u 2>&1; ls /etc/apt/sources.list.d /etc/ember-test.conf 2>&1",
+    );
+    assert!(after.starts_with("lab-systemd\n"), "{after}");
+    assert!(after.contains("no such user"), "{after}");
+    assert!(!after.contains("ember-test.list"), "{after}");
+}
+
+fn lab_ssh(host: &str, script: &str) -> String {
+    let output = std::process::Command::new("ssh")
+        .arg("-F")
+        .arg(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../lab/.state/ssh_config")
+                .canonicalize()
+                .unwrap(),
+        )
+        .arg(host)
+        .arg(script)
+        .output()
+        .unwrap();
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
 }
 
 #[test]
