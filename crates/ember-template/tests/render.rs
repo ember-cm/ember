@@ -400,3 +400,42 @@ fn urlencode_like_query_strings() {
     assert_eq!(text("", "'{{ \"/a b/\" | urlencode }}'"), "/a%20b/");
     assert_eq!(text("", "'{{ {\"b\": \"x y\"} | urlencode }}'"), "b=x+y");
 }
+
+#[test]
+fn env_reads_the_environment_and_is_always_secret() {
+    let out = render("", "'{{ env(\"CARGO_MANIFEST_DIR\") }}'");
+    assert_eq!(out.tag, Some(Tag::Secret));
+    assert_eq!(out.value, Value::Str(env!("CARGO_MANIFEST_DIR").to_owned()));
+    let out = render("d: '{{ env(\"CARGO_MANIFEST_DIR\") }}/x'\n", "'{{ d }}'");
+    assert_eq!(out.tag, Some(Tag::Secret));
+    assert_eq!(
+        text(
+            "",
+            "'{{ env(\"EMBER_SURELY_UNSET_VARIABLE\", \"fallback\") }}'"
+        ),
+        "fallback"
+    );
+    assert_eq!(
+        text(
+            "",
+            "'{{ env(\"EMBER_SURELY_UNSET_VARIABLE\", default=\"kw\") }}'"
+        ),
+        "kw"
+    );
+    let message = error("", "'{{ env(\"EMBER_SURELY_UNSET_VARIABLE\") }}'");
+    assert!(message.contains("is not set"), "{message}");
+    assert_eq!(render("", "'{{ 1 }}'").tag, None);
+}
+
+#[test]
+fn managed_notice_and_hints_for_other_names() {
+    assert_eq!(
+        text("", "'{{ managed | comment }}'"),
+        "#\n# Managed by Ember: local changes will be overwritten\n#"
+    );
+    assert_eq!(text("managed: Mine\n", "'{{ managed }}'"), "Mine");
+    let message = error("", "'{{ ansible_managed }}'");
+    assert!(message.contains("use `managed`"), "{message}");
+    let message = error("", "'{{ lookup(\"env\", \"HOME\") }}'");
+    assert!(message.contains("env('NAME')"), "{message}");
+}

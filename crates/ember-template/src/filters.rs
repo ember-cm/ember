@@ -1,5 +1,7 @@
 use std::collections::hash_map::RandomState;
 use std::hash::{BuildHasher, Hasher};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -56,6 +58,32 @@ pub(crate) fn register(env: &mut Environment<'static>) {
     env.add_test("search", search);
     env.add_test("match", matches);
     env.add_test("regex", regex_test);
+}
+
+pub(crate) fn register_env(env: &mut Environment<'static>, read: Arc<AtomicBool>) {
+    env.add_function(
+        "env",
+        move |name: String, default: Option<String>, kwargs: Kwargs| {
+            read.store(true, Ordering::Relaxed);
+            let default = match default {
+                Some(default) => Some(default),
+                None => kwargs.get("default")?,
+            };
+            kwargs.assert_all_used()?;
+            match std::env::var(&name) {
+                Ok(value) => Ok(value),
+                Err(std::env::VarError::NotPresent) => default.ok_or_else(|| {
+                    invalid(format!(
+                        "environment variable `{name}` is not set; \
+                     pass a default to allow this: env('{name}', '')"
+                    ))
+                }),
+                Err(std::env::VarError::NotUnicode(_)) => Err(invalid(format!(
+                    "environment variable `{name}` is not valid UTF-8"
+                ))),
+            }
+        },
+    );
 }
 
 const MUTATING: [&str; 9] = [

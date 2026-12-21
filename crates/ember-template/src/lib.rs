@@ -7,6 +7,8 @@ mod pyrandom;
 use std::borrow::Cow;
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use ember_model::Error;
 use ember_model::{Map, Node, Origin, Tag, Value};
@@ -15,6 +17,7 @@ use minijinja::value::{Value as Jinja, ValueKind};
 use minijinja::{Environment, UndefinedBehavior};
 
 pub const OMIT: &str = "__ember_omit__";
+pub const MANAGED: &str = "Managed by Ember: local changes will be overwritten";
 
 #[derive(Clone, Debug)]
 struct Resolved {
@@ -28,6 +31,7 @@ pub struct Templar<'a> {
     env: Environment<'static>,
     cache: RefCell<HashMap<String, Resolved>>,
     stack: RefCell<Vec<String>>,
+    read_environment: Arc<AtomicBool>,
 }
 
 impl<'a> Templar<'a> {
@@ -42,10 +46,14 @@ impl<'a> Templar<'a> {
                 .unwrap_or_default(),
         );
         env.add_global("omit", OMIT);
+        env.add_global("managed", MANAGED);
         filters::register(&mut env);
+        let read_environment = Arc::new(AtomicBool::new(false));
+        filters::register_env(&mut env, Arc::clone(&read_environment));
         Self {
             vars,
             env,
+            read_environment,
             cache: RefCell::new(HashMap::new()),
             stack: RefCell::new(Vec::new()),
         }
@@ -119,10 +127,11 @@ impl<'a> Templar<'a> {
             .template_from_str(text)
             .map_err(|error| convert_error(&error, origin, &[]))?;
         let names = template.undeclared_variables(false);
-        let (context, secret, missing) = self.context(&names, origin)?;
-        let mut out = template
-            .render(context)
-            .map_err(|error| convert_error(&error, origin, &missing))?;
+        let (context, mut secret, missing) = self.context(&names, origin)?;
+        self.read_environment.store(false, Ordering::Relaxed);
+        let rendered = template.render(context);
+        secret |= self.read_environment.swap(false, Ordering::Relaxed);
+        let mut out = rendered.map_err(|error| convert_error(&error, origin, &missing))?;
         let wanted = trailing_newlines(text);
         let have = trailing_newlines(&out);
         if wanted > have {
@@ -178,10 +187,11 @@ impl<'a> Templar<'a> {
             .compile_expression(expression)
             .map_err(|error| convert_error(&error, origin, &[]))?;
         let names = compiled.undeclared_variables(false);
-        let (context, secret, missing) = self.context(&names, origin)?;
-        let value = compiled
-            .eval(context)
-            .map_err(|error| convert_error(&error, origin, &missing))?;
+        let (context, mut secret, missing) = self.context(&names, origin)?;
+        self.read_environment.store(false, Ordering::Relaxed);
+        let evaluated = compiled.eval(context);
+        secret |= self.read_environment.swap(false, Ordering::Relaxed);
+        let value = evaluated.map_err(|error| convert_error(&error, origin, &missing))?;
         if value.is_undefined() {
             return Err(undefined(origin, &missing));
         }
@@ -423,6 +433,9 @@ pub(crate) fn from_jinja(value: &Jinja, origin: &Origin) -> Result<Value, Error>
 
 fn undefined(origin: &Origin, missing: &[String]) -> Error {
     let error = Error::new(origin.clone(), "a value is undefined");
+    if missing.iter().any(|name| name == "ansible_managed") {
+        return error.hint("use `managed` for the managed-file notice");
+    }
     match missing {
         [] => error,
         names => error.hint(format!(
@@ -448,7 +461,17 @@ fn convert_error(error: &minijinja::Error, origin: &Origin, missing: &[String]) 
         Some(detail) => format!("{}: {detail}", error.kind()),
         None => error.kind().to_string(),
     };
-    shift(Error::new(origin.clone(), message), error.line())
+    let mut out = Error::new(origin.clone(), message);
+    if error.kind() == minijinja::ErrorKind::UnknownFunction
+        && error
+            .detail()
+            .is_some_and(|detail| detail.contains("lookup"))
+    {
+        out = out.hint(
+            "read environment variables with env('NAME'); fetch data at run time with the uri module",
+        );
+    }
+    shift(out, error.line())
 }
 
 fn shift(mut error: Error, line: Option<usize>) -> Error {
