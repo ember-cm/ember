@@ -1,3 +1,5 @@
+use std::fs;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
@@ -6,6 +8,9 @@ use ember_protocol::Data;
 use serde::{Deserialize, Serialize};
 
 use crate::args::{closest, text};
+use crate::fetch::download;
+use crate::http::{Client, no_roots_hint};
+use crate::unpack::Download;
 use crate::{Outcome, map};
 
 pub const NAME: &str = "apt";
@@ -125,10 +130,21 @@ pub fn from_node(node: &Node) -> Result<Args, Error> {
             },
             "deb" => {
                 let path = text(value, "deb")?;
-                if !path.starts_with('/') {
+                if path.starts_with("http://") {
                     return Err(Error::new(
                         value.origin.clone(),
-                        format!("`deb` must be an absolute path on the host, not `{path}`"),
+                        "`deb` must use https, since a plain http download cannot be trusted",
+                    )
+                    .hint("or download it with `get_url` and a `checksum` first"));
+                }
+                if path.starts_with("https://") {
+                    crate::fetch::url(value, "deb")?;
+                } else if !path.starts_with('/') {
+                    return Err(Error::new(
+                        value.origin.clone(),
+                        format!(
+                            "`deb` must be an https address or an absolute path on the host, not `{path}`"
+                        ),
                     ));
                 }
                 args.deb = Some(path);
@@ -237,7 +253,9 @@ pub fn run(args: &Args, check: bool) -> Result<Outcome, String> {
         }
         changes.push("update the package lists".to_owned());
     }
-    if let Some(path) = &args.deb {
+    let downloaded = args.deb.as_deref().map(local_deb).transpose()?;
+    if let Some((path, _)) = &downloaded {
+        let path = path.as_str();
         let fields = program("dpkg-deb", &["-f", path, "Package", "Version"])?;
         let field = |key: &str| {
             fields
@@ -339,17 +357,62 @@ pub fn run(args: &Args, check: bool) -> Result<Outcome, String> {
     })
 }
 
+static DOWNLOADS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn local_deb(deb: &str) -> Result<(String, Option<Download>), String> {
+    if !crate::http::https(deb) {
+        return Ok((deb.to_owned(), None));
+    }
+    let dir = std::env::temp_dir().join(format!(
+        ".ember-deb-{}-{}",
+        std::process::id(),
+        DOWNLOADS.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&dir)
+        .map_err(|error| format!("cannot create `{}`: {error}", dir.display()))?;
+    let guard = Download(dir.clone());
+    let path = dir.join("package.deb");
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&path)
+        .map_err(|error| format!("cannot create `{}`: {error}", path.display()))?;
+    let client = Client::new(30, None, true).map_err(|error| no_roots_hint(&error, None))?;
+    download(&client, deb, deb, &mut file).map_err(|error| no_roots_hint(&error, None))?;
+    Ok((path.display().to_string(), Some(guard)))
+}
+
 fn cache_is_old(valid: Option<u64>) -> bool {
+    cache_is_old_in(valid, std::path::Path::new("/"))
+}
+
+fn has_lists(root: &std::path::Path) -> bool {
+    fs::read_dir(root.join("var/lib/apt/lists")).is_ok_and(|entries| {
+        entries.filter_map(Result::ok).any(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.ends_with("_Packages") || name.contains("_Packages.") || name.ends_with("Release")
+        })
+    })
+}
+
+fn cache_is_old_in(valid: Option<u64>, root: &std::path::Path) -> bool {
     let Some(valid) = valid.filter(|seconds| *seconds > 0) else {
         return true;
     };
+    if !has_lists(root) {
+        return true;
+    }
     let stamp = [
-        "/var/lib/apt/periodic/update-success-stamp",
-        "/var/lib/apt/lists",
+        "var/lib/apt/periodic/update-success-stamp",
+        "var/lib/apt/lists",
     ]
     .iter()
     .find_map(|path| {
-        std::fs::metadata(path)
+        std::fs::metadata(root.join(path))
             .and_then(|meta| meta.modified())
             .ok()
     });
@@ -432,7 +495,7 @@ fn apt_get(command: &[&str], args: &Args) -> Result<String, String> {
     run_apt(&full)
 }
 
-fn run_apt(args: &[String]) -> Result<String, String> {
+pub(crate) fn run_apt(args: &[String]) -> Result<String, String> {
     let output = Command::new("apt-get")
         .args(args)
         .env("DEBIAN_FRONTEND", "noninteractive")
@@ -526,6 +589,21 @@ mod tests {
     }
 
     #[test]
+    fn a_cache_without_package_lists_is_old() {
+        let root = tempfile::tempdir().unwrap();
+        let lists = root.path().join("var/lib/apt/lists");
+        std::fs::create_dir_all(lists.join("partial")).unwrap();
+        assert!(super::cache_is_old_in(Some(3600), root.path()));
+        std::fs::write(
+            lists.join("deb.debian.org_debian_dists_bookworm_main_binary-amd64_Packages.lz4"),
+            "",
+        )
+        .unwrap();
+        assert!(!super::cache_is_old_in(Some(3600), root.path()));
+        assert!(super::cache_is_old_in(None, root.path()));
+    }
+
+    #[test]
     fn simulated_actions_become_readable_changes() {
         let text = "NOTE: This is only a simulation!\n\
 Inst libfoo1 (1.2-1 Debian:12/stable [amd64])\n\
@@ -578,7 +656,15 @@ Purg gone [2.0]\n";
         );
         assert_eq!(
             message("deb: pkg.deb\n"),
-            "t.yml:1:6: `deb` must be an absolute path on the host, not `pkg.deb` "
+            "t.yml:1:6: `deb` must be an https address or an absolute path on the host, not `pkg.deb` "
+        );
+        assert!(message("deb: http://example.org/x.deb\n").contains("must use https"));
+        assert_eq!(
+            from_node(&node("deb: https://example.org/x.deb\n"))
+                .unwrap()
+                .deb
+                .as_deref(),
+            Some("https://example.org/x.deb")
         );
         let origin = Origin {
             file: std::sync::Arc::from("t.yml"),

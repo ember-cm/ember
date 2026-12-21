@@ -261,11 +261,15 @@ pub(crate) struct Archive {
     _download: Option<Download>,
 }
 
-struct Download(PathBuf);
+pub(crate) struct Download(pub(crate) PathBuf);
 
 impl Drop for Download {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.0);
+        if self.0.is_dir() {
+            let _ = fs::remove_dir_all(&self.0);
+        } else {
+            let _ = fs::remove_file(&self.0);
+        }
     }
 }
 
