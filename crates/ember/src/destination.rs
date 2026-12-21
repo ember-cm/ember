@@ -9,9 +9,12 @@ pub const NAME: &str = "connection";
 const SETTINGS: &str = "the settings are host, user, port, ssh_options and type";
 
 pub fn for_host(inventory: &Inventory, host: &str) -> Result<Destination, String> {
-    let layers = inventory.layers(host).map_err(|error| error.to_string())?;
-    let mut scope = ember_vars::merge(layers).map_err(|error| error.to_string())?;
+    let mut scope = crate::scope::inventory_vars(inventory, host)?;
     scope.extend(builtins::for_host(inventory, host, None));
+    resolve(host, &scope)
+}
+
+pub fn resolve(host: &str, scope: &ember_model::Map) -> Result<Destination, String> {
     let Some(node) = scope.get(NAME).cloned() else {
         return Ok(Destination {
             name: host.to_owned(),
@@ -19,7 +22,7 @@ pub fn for_host(inventory: &Inventory, host: &str) -> Result<Destination, String
             ..Destination::default()
         });
     };
-    let templar = Templar::new(&scope);
+    let templar = Templar::new(scope);
     let rendered = templar
         .render(&node)
         .map_err(|error| error.to_string())?

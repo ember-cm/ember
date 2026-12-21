@@ -321,3 +321,36 @@ fn ping_reaches_the_lab_through_the_inventory() {
     let second = ping();
     assert!(!second.contains("(uploaded)"), "{second}");
 }
+
+#[test]
+fn check_accepts_a_valid_playbook() {
+    let out = stdout(&["check", &fixture("check_ok.yml")]);
+    assert!(out.ends_with(": ok, 1 plays, 2 tasks, 1 hosts\n"), "{out}");
+}
+
+#[test]
+fn check_reports_every_problem_before_anything_runs() {
+    let err = stderr(&["check", &fixture("check_bad.yml")]);
+    let expected = [
+        "check_bad.yml:3:11: `become` is not supported yet",
+        "check_bad.yml:6:13: `when` is not supported yet",
+        "unknown module `comand`",
+        "did you mean `command`?",
+        "check_bad.yml:9:9: module `file` is not available yet",
+        "module `mysql.user` is external",
+        "check_bad.yml:12:16: a value is undefined",
+        "not defined: `missing`",
+        "on: web1.example.com",
+        "contains a secret, and command lines are visible to other users",
+        "`command` has no argument `chdri`",
+        "`|` is shell syntax",
+        "play `Nobody` matches no hosts",
+        "10 problems found; nothing was run",
+    ];
+    let mut at = 0;
+    for text in expected {
+        let found = err[at..].find(text);
+        assert!(found.is_some(), "missing {text:?} in order in:\n{err}");
+        at += found.unwrap_or(0);
+    }
+}

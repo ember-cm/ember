@@ -1,7 +1,9 @@
 mod builtins;
 mod connection;
 mod destination;
+mod plan;
 mod render;
+mod scope;
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -35,6 +37,11 @@ enum Command {
         /// Render templates in the values; secrets stay hidden
         #[arg(long)]
         render: bool,
+    },
+    /// Check a playbook against the inventory without touching any host
+    Check {
+        /// The playbook to check
+        playbook: PathBuf,
     },
     /// Connect to hosts, start the agent on each and run a command
     Ping {
@@ -75,6 +82,7 @@ fn main() -> ExitCode {
                 }
             })
         }
+        Command::Check { playbook } => check(&cli.inventory, &playbook),
         Command::Ping { hosts } => ping(&cli.inventory, &hosts),
         Command::Explain { name, target } => host_vars(&cli.inventory, &target)
             .and_then(|(vars, _)| explain(&vars, &name, &target.host)),
@@ -139,37 +147,12 @@ fn host_vars(inventory: &Path, target: &Target) -> Result<(Map, Map), String> {
         return Err(format!("host `{host}` is not in the inventory"));
     }
     let builtins = builtins::for_host(&inventory, host, target.playbook.as_deref());
-    let inventory_layers = inventory.layers(host).map_err(|error| error.to_string())?;
     let Some(path) = &target.playbook else {
-        let vars = ember_vars::merge(inventory_layers).map_err(|error| error.to_string())?;
-        return no_builtins(vars).map(|vars| (vars, builtins));
+        return scope::inventory_vars(&inventory, host).map(|vars| (vars, builtins));
     };
     let playbook = ember_playbook::load(path).map_err(|error| error.to_string())?;
     let play = select_play(&playbook, &inventory, host, target.play.as_deref(), path)?;
-    let mut layers: Vec<Node> = play
-        .roles
-        .iter()
-        .filter_map(|role| role.defaults.clone())
-        .collect();
-    layers.extend(inventory_layers);
-    layers.extend(play.vars.iter().cloned());
-    layers.extend(play.roles.iter().filter_map(|role| role.vars.clone()));
-    layers.extend(play.roles.iter().filter_map(|role| role.params.clone()));
-    let vars = ember_vars::merge(layers).map_err(|error| error.to_string())?;
-    no_builtins(vars).map(|vars| (vars, builtins))
-}
-
-fn no_builtins(vars: Map) -> Result<Map, String> {
-    match builtins::NAMES
-        .iter()
-        .find_map(|name| vars.get(*name).map(|node| (name, node)))
-    {
-        Some((name, node)) => Err(format!(
-            "{}: `{name}` is set by Ember and cannot be defined",
-            node.origin
-        )),
-        None => Ok(vars),
-    }
+    scope::play_vars(&inventory, host, play).map(|vars| (vars, builtins))
 }
 
 fn select_play<'a>(
@@ -338,4 +321,29 @@ fn ping_host(
         connected.as_millis(),
         total.as_millis()
     ))
+}
+
+fn check(inventory: &Path, playbook: &Path) -> Result<Vec<String>, String> {
+    let inventory = Inventory::load(inventory).map_err(|error| error.to_string())?;
+    match plan::build(&inventory, playbook) {
+        Ok(plan) => {
+            let hosts: usize = plan.plays.iter().map(|play| play.hosts.len()).sum();
+            Ok(vec![format!(
+                "{}: ok, {} plays, {} tasks, {} hosts",
+                playbook.display(),
+                plan.plays.len(),
+                plan.tasks(),
+                hosts
+            )])
+        }
+        Err(problems) => {
+            let messages = problems.messages();
+            let count = messages.len();
+            Err(format!(
+                "{}\n{count} problem{} found; nothing was run",
+                messages.join("\nerror: "),
+                if count == 1 { "" } else { "s" }
+            ))
+        }
+    }
 }

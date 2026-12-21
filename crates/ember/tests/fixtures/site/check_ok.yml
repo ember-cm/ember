@@ -1,0 +1,11 @@
+- name: Commands
+  hosts: web
+  vars:
+    greeting: hello
+  tasks:
+    - name: "Greet {{ inventory_hostname_short }}"
+      command: echo {{ greeting }}
+    - command:
+        argv: [ls, "{{ app.port }}"]
+        chdir: /tmp
+      secret: true

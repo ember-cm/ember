@@ -1,0 +1,19 @@
+- name: Problems
+  hosts: web
+  become: true
+  tasks:
+    - command: echo hi
+      when: true
+    - comand: echo typo
+    - file:
+        path: /tmp/x
+    - mysql.user:
+        name: app
+    - command: "echo {{ missing }}"
+    - command: "echo {{ db_password }}"
+    - command:
+        cmd: ls
+        chdri: /tmp
+    - command: cat /etc/hosts | grep web
+- name: Nobody
+  hosts: nosuchgroup
