@@ -4,7 +4,7 @@ pub mod args;
 pub mod command;
 pub mod file;
 
-use ember_model::{Error, Node};
+use ember_model::{Error, Node, Shape};
 use ember_protocol::{Data, Packed, Reply, from_body, to_body};
 
 pub const AVAILABLE: &[&str] = &[command::NAME, file::NAME];
@@ -39,6 +39,59 @@ pub const PLANNED: &[&str] = &[
     "reboot",
     "uri",
 ];
+
+pub fn shape(name: &str) -> Shape {
+    if !AVAILABLE.contains(&name) {
+        return Shape::Unknown;
+    }
+    let mut fields = vec![
+        ("changed", Shape::Unknown),
+        ("failed", Shape::Unknown),
+        ("skipped", Shape::Unknown),
+        ("skip_reason", Shape::Unknown),
+        ("msg", Shape::Unknown),
+    ];
+    let lines = || Shape::List(Box::new(Shape::Unknown));
+    match name {
+        command::NAME => fields.extend([
+            ("rc", Shape::Unknown),
+            ("stdout", Shape::Unknown),
+            ("stderr", Shape::Unknown),
+            ("stdout_lines", lines()),
+            ("stderr_lines", lines()),
+            ("stdout_truncated", Shape::Unknown),
+            ("stderr_truncated", Shape::Unknown),
+        ]),
+        file::NAME => fields.extend([("path", Shape::Unknown), ("state", Shape::Unknown)]),
+        _ => {}
+    }
+    Shape::map(fields)
+}
+
+pub fn registered(name: &str, data: Data) -> Data {
+    let Data::Map(mut entries) = data else {
+        return data;
+    };
+    if name == command::NAME {
+        for stream in ["stdout", "stderr"] {
+            let lines = entries
+                .iter()
+                .find(|(key, _)| key == stream)
+                .and_then(|(_, value)| match value {
+                    Data::Str(text) => Some(
+                        text.lines()
+                            .map(|line| Data::Str(line.to_owned()))
+                            .collect(),
+                    ),
+                    _ => None,
+                });
+            if let Some(lines) = lines {
+                entries.push((format!("{stream}_lines"), Data::List(lines)));
+            }
+        }
+    }
+    Data::Map(entries)
+}
 
 pub fn prepare(name: &str, args: &Node) -> Result<Vec<u8>, Error> {
     let encoded = match name {
