@@ -1765,3 +1765,100 @@ fn apt_installs_and_removes_packages_in_the_lab() {
     let (_, out, _) = lab.run(&[]);
     assert!(out.contains("task apt  (site.yml:3:7)\n  lab  ok"), "{out}");
 }
+
+#[test]
+fn assert_debug_and_fail_run_on_the_controller() {
+    let site = Site::new(
+        "- hosts: all
+  tasks:
+    - command: echo {{ inventory_hostname }}
+      register: said
+      changed_when: false
+    - debug:
+        msg: said {{ said.stdout }}
+    - debug:
+        var: said.rc + 1
+    - debug:
+        msg: \"{{ env('HOME') }}\"
+    - assert:
+        that:
+          - said.rc == 0
+          - said.stdout == inventory_hostname
+        fail_msg: never shown
+    - assert:
+        that: said.stdout == 'one'
+        fail_msg: only one passes, not {{ inventory_hostname }}
+    - fail:
+        msg: stop {{ inventory_hostname }}
+      when: said.stdout == 'one'
+",
+    );
+    let (ok, out, _) = site.run();
+    assert!(!ok);
+    for line in [
+        "  one  ok: said one\n",
+        "  two  ok: said two\n",
+        "  one  ok: 1\n",
+        "  one  ok: hidden\n",
+        "  two  failed: only one passes, not two (`said.stdout == 'one'` is false)\n",
+        "  one  failed: stop one\n",
+    ] {
+        assert!(out.contains(line), "missing {line:?} in {out}");
+    }
+    assert!(!out.contains("never shown"), "{out}");
+}
+
+#[test]
+fn check_evaluates_assertions_that_are_known_before_the_run() {
+    let site = Site::new(
+        "- hosts: one
+  vars:
+    key: short
+  tasks:
+    - assert:
+        that:
+          - key | length > 0
+          - key | length >= 16
+        fail_msg: the key needs 16 characters
+    - command: 'true'
+      register: done
+    - assert:
+        that: done.rc == 0
+    - fail:
+        msg: not on {{ inventory_hostname }}
+      when: inventory_hostname == 'one'
+    - fail:
+      when: done.rc == 1
+    - debug:
+        msg: x
+        var: y
+    - assert:
+        fail_msg: x
+    - assert:
+        that: x
+        quiet: maybe
+",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+        .arg("-i")
+        .arg(site.dir.path().join("hosts.yml"))
+        .arg("check")
+        .arg(site.dir.path().join("site.yml"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    let expected = [
+        "site.yml:8:13: this assertion would fail: the key needs 16 characters (`key | length >= 16` is false)",
+        "site.yml:14:7: this host would fail here: not on one",
+        "site.yml:21:14: `debug` takes `msg` or `var`, not both",
+        "site.yml:23:9: `assert` needs `that`",
+        "site.yml:26:16: `quiet` must be true or false",
+        "5 problems found",
+    ];
+    let mut at = 0;
+    for text in expected {
+        let found = err[at..].find(text);
+        assert!(found.is_some(), "missing {text:?} in order in:\n{err}");
+        at += found.unwrap_or(0);
+    }
+}

@@ -541,6 +541,11 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
             )),
         }
     }
+    if [ASSERT, DEBUG, FAIL].contains(&task.module.as_str()) {
+        if let Err(error) = action_args(&task.module, &task.args) {
+            errors.push(error);
+        }
+    }
     if task.module == META {
         match &task.args.value {
             Value::Str(action) if action == "flush_handlers" => step.flush = true,
@@ -834,11 +839,12 @@ fn check_item(
     deferred: &std::cell::Cell<bool>,
     report: &mut impl FnMut(Error),
 ) {
+    let mut unknown_when = false;
     for condition in &step.when {
         templar.forget_shapes();
         match templar.condition(condition) {
             Ok((false, _)) if !templar.used_shapes() => return,
-            Ok(_) => {}
+            Ok(_) => unknown_when |= templar.used_shapes(),
             Err(error) => return report(error),
         }
     }
@@ -849,6 +855,10 @@ fn check_item(
     }
     if step.module == SET_FACT {
         bind_facts(templar, step, report);
+        return;
+    }
+    if [ASSERT, DEBUG, FAIL].contains(&step.module.as_str()) {
+        check_action(templar, step, unknown_when, report);
         return;
     }
     templar.forget_shapes();
@@ -903,7 +913,10 @@ pub fn empty(origin: &Origin) -> Node {
 
 const META: &str = "meta";
 pub const SET_FACT: &str = "set_fact";
-const CONTROLLER: &[&str] = &[META, SET_FACT];
+pub const ASSERT: &str = "assert";
+pub const DEBUG: &str = "debug";
+pub const FAIL: &str = "fail";
+const CONTROLLER: &[&str] = &[META, SET_FACT, ASSERT, DEBUG, FAIL];
 
 fn role_of(origin: &Origin) -> Option<String> {
     let parts: Vec<&str> = Path::new(&*origin.file)
@@ -1224,4 +1237,155 @@ fn host_table(inventory: &Inventory, path: &Path) -> ember_template::Hosts {
             Some((host.to_owned(), std::sync::Arc::new(vars)))
         })
         .collect()
+}
+
+pub fn action_args(module: &str, args: &Node) -> Result<(), Error> {
+    let allowed: &[&str] = match module {
+        ASSERT => &["that", "fail_msg", "msg", "success_msg", "quiet"],
+        DEBUG => &["msg", "var"],
+        _ => &["msg"],
+    };
+    let empty = match &args.value {
+        Value::Null => true,
+        Value::Map(entries) => entries.is_empty(),
+        _ => false,
+    };
+    if module == FAIL && empty {
+        return Ok(());
+    }
+    let entries = ember_modules::args::fields(module, args, allowed)?;
+    match module {
+        ASSERT => {
+            let that = entries
+                .get("that")
+                .ok_or_else(|| Error::new(args.origin.clone(), "`assert` needs `that`"))?;
+            conditions(that)?;
+            if entries.contains_key("fail_msg") && entries.contains_key("msg") {
+                return Err(Error::new(
+                    args.origin.clone(),
+                    "`assert` takes `fail_msg` or `msg`, not both",
+                ));
+            }
+            if let Some(quiet) = entries.get("quiet") {
+                flag(quiet, "quiet")?;
+            }
+        }
+        DEBUG => match (entries.get("msg"), entries.get("var")) {
+            (Some(_), Some(var)) => {
+                return Err(Error::new(
+                    var.origin.clone(),
+                    "`debug` takes `msg` or `var`, not both",
+                ));
+            }
+            (None, None) => {
+                return Err(Error::new(
+                    args.origin.clone(),
+                    "`debug` needs `msg` or `var`",
+                ));
+            }
+            (None, Some(var)) => {
+                if !matches!(&var.value, Value::Str(text) if !text.is_empty() && !ember_template::has_template(text))
+                {
+                    return Err(Error::new(
+                        var.origin.clone(),
+                        "`var` names a variable or an expression without {{ }}",
+                    ));
+                }
+            }
+            (Some(_), None) => {}
+        },
+        _ => {}
+    }
+    Ok(())
+}
+
+pub fn action_field<'a>(step: &'a Step, key: &str) -> Option<&'a Node> {
+    match &step.args.value {
+        Value::Map(entries) => entries.get(key),
+        _ => None,
+    }
+}
+
+pub fn expression(node: &Node) -> Node {
+    let text = match &node.value {
+        Value::Str(text) => text.clone(),
+        _ => String::new(),
+    };
+    Node {
+        value: Value::Str(format!("{{{{ {text} }}}}")),
+        tag: None,
+        origin: node.origin.clone(),
+    }
+}
+
+fn check_action(
+    templar: &Templar<'_>,
+    step: &Step,
+    unknown_when: bool,
+    report: &mut impl FnMut(Error),
+) {
+    for key in ["msg", "fail_msg", "success_msg"] {
+        if let Some(node) = action_field(step, key) {
+            if let Err(error) = templar.render(node) {
+                report(error);
+            }
+        }
+    }
+    if let Some(var) = action_field(step, "var") {
+        if let Err(error) = templar.render(&expression(var)) {
+            report(error);
+        }
+    }
+    let message = |templar: &Templar<'_>, key: &str| {
+        action_field(step, key).and_then(|node| match templar.render(node) {
+            Ok(Some(Node {
+                value: Value::Str(text),
+                tag: None,
+                ..
+            })) if !templar.used_shapes() => Some(text),
+            _ => None,
+        })
+    };
+    if step.module == FAIL && !unknown_when {
+        let text =
+            message(templar, "msg").unwrap_or_else(|| "the task fails on purpose".to_owned());
+        report(Error::new(
+            step.origin.clone(),
+            format!("this host would fail here: {text}"),
+        ));
+        return;
+    }
+    if step.module != ASSERT {
+        return;
+    }
+    let Some(that) = action_field(step, "that") else {
+        return;
+    };
+    let Ok(list) = conditions(that) else {
+        return;
+    };
+    for condition in &list {
+        templar.forget_shapes();
+        match templar.condition(condition) {
+            Ok((false, _)) if !templar.used_shapes() && !unknown_when => {
+                let shown = match &condition.value {
+                    Value::Str(text) => format!("`{text}` is false"),
+                    _ => "the condition is false".to_owned(),
+                };
+                let text = message(templar, "fail_msg")
+                    .or_else(|| message(templar, "msg"))
+                    .map_or(shown.clone(), |text| format!("{text} ({shown})"));
+                report(Error::new(
+                    condition.origin.clone(),
+                    format!("this assertion would fail: {text}"),
+                ));
+                return;
+            }
+            Ok(_) => {}
+            Err(error) => {
+                report(error);
+                return;
+            }
+        }
+    }
 }

@@ -689,7 +689,8 @@ fn perform(
             .map(|label| format!("  ({label})"))
             .unwrap_or_default();
         let text = match (item.status, &item.reason) {
-            (Status::Ok, _) => "ok".to_owned(),
+            (Status::Ok, Some(message)) => format!("ok: {}", message.replace('\n', "\n      ")),
+            (Status::Ok, None) => "ok".to_owned(),
             (Status::Changed, _) => "changed".to_owned(),
             (Status::Skipped, reason) => {
                 format!("skipped: {}", reason.as_deref().unwrap_or("nothing to do"))
@@ -783,6 +784,9 @@ fn run_item(
     }
     if step.module == plan::SET_FACT {
         return Ok(set_facts(templar, step));
+    }
+    if [plan::ASSERT, plan::DEBUG, plan::FAIL].contains(&step.module.as_str()) {
+        return Ok(action(templar, step));
     }
     let args = match templar.render(&step.args) {
         Ok(rendered) => rendered.unwrap_or_else(|| plan::empty(&step.args.origin)),
@@ -925,6 +929,120 @@ fn run_item(
         label: None,
         facts: Vec::new(),
     })
+}
+
+fn action(templar: &Templar<'_>, step: &Step) -> Item {
+    let text = |key: &str| -> Result<Option<(String, bool)>, String> {
+        let Some(node) = plan::action_field(step, key) else {
+            return Ok(None);
+        };
+        match templar.render(node) {
+            Ok(Some(rendered)) => {
+                let secret = rendered.tag.is_some();
+                let shown = match rendered.value {
+                    Value::Str(text) => text,
+                    other => compact(&other),
+                };
+                Ok(Some((shown, secret)))
+            }
+            Ok(None) => Ok(None),
+            Err(error) => Err(error.to_string()),
+        }
+    };
+    let hidden = |found: Option<(String, bool)>| {
+        found.map(|(text, secret)| {
+            if secret || step.secret {
+                "the message is hidden because it contains secrets".to_owned()
+            } else {
+                text
+            }
+        })
+    };
+    match step.module.as_str() {
+        plan::FAIL => match text("msg") {
+            Ok(found) => Item::failed(
+                hidden(found).unwrap_or_else(|| "the task fails on purpose".to_owned()),
+                &step.origin,
+            ),
+            Err(message) => Item::failed(message, &step.origin),
+        },
+        plan::DEBUG => {
+            let rendered = match plan::action_field(step, "var") {
+                Some(var) => templar.render(&plan::expression(var)),
+                None => {
+                    plan::action_field(step, "msg").map_or(Ok(None), |node| templar.render(node))
+                }
+            };
+            match rendered {
+                Ok(value) => {
+                    let value = value.unwrap_or_else(|| node(Value::Null, &step.origin));
+                    let secret = step.secret || value.tag.is_some();
+                    let shown = if secret {
+                        "hidden".to_owned()
+                    } else {
+                        match &value.value {
+                            Value::Str(text) => text.clone(),
+                            other => compact(other),
+                        }
+                    };
+                    let mut item = ok_item(step);
+                    insert(&mut item.result, "msg", value);
+                    item.reason = Some(shown);
+                    item
+                }
+                Err(error) => Item::failed(error.to_string(), &step.origin),
+            }
+        }
+        _ => {
+            let list = plan::action_field(step, "that")
+                .map(|that| match &that.value {
+                    Value::List(items) => items.clone(),
+                    _ => vec![that.clone()],
+                })
+                .unwrap_or_default();
+            for condition in &list {
+                match templar.condition(condition) {
+                    Ok((true, _)) => {}
+                    Ok((false, _)) => {
+                        let shown = match &condition.value {
+                            Value::Str(text) => format!("`{text}` is false"),
+                            _ => "the condition is false".to_owned(),
+                        };
+                        let message = text("fail_msg")
+                            .and_then(|found| match found {
+                                Some(found) => Ok(Some(found)),
+                                None => text("msg"),
+                            })
+                            .map(hidden);
+                        let message = match message {
+                            Ok(Some(message)) => format!("{message} ({shown})"),
+                            Ok(None) => format!("assertion failed: {shown}"),
+                            Err(error) => error,
+                        };
+                        return Item::failed(message, &step.origin);
+                    }
+                    Err(error) => return Item::failed(error.to_string(), &step.origin),
+                }
+            }
+            ok_item(step)
+        }
+    }
+}
+
+fn ok_item(step: &Step) -> Item {
+    let mut result = plan::empty(&step.origin);
+    insert(&mut result, "changed", boolean(false, &step.origin));
+    insert(&mut result, "failed", boolean(false, &step.origin));
+    insert(&mut result, "skipped", boolean(false, &step.origin));
+    Item {
+        status: Status::Ok,
+        reason: None,
+        result,
+        changes: Vec::new(),
+        diff: Vec::new(),
+        label: None,
+        facts: Vec::new(),
+    }
 }
 
 fn set_facts(templar: &Templar<'_>, step: &Step) -> Item {

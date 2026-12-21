@@ -24,9 +24,6 @@ pub const AVAILABLE: &[&str] = &[
 pub const PLANNED: &[&str] = &[
     "stat",
     "shell",
-    "assert",
-    "debug",
-    "fail",
     "deb822_repository",
     "apt_repository",
     "unarchive",
