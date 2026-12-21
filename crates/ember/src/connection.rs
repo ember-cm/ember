@@ -206,6 +206,17 @@ fn upload_script(hash: &str, user: Option<&str>) -> String {
     }
 }
 
+fn file_upload_script(hash: &str, user: Option<&str>) -> String {
+    let store = format!(
+        "umask 077; d={CACHE}/files; mkdir -p \"$d\" && t=$(mktemp \"$d/.upload.XXXXXX\") && \
+         {{ cat > \"$t\" && mv -f \"$t\" \"$d/{hash}\" || {{ rm -f \"$t\"; exit 1; }}; }}"
+    );
+    match user {
+        None => format!("sh -c '{store}'"),
+        Some(user) => format!("sudo -n -H -u {user} -- sh -c '{store}'"),
+    }
+}
+
 fn hash(bytes: &[u8]) -> String {
     Sha256::digest(bytes)
         .iter()
@@ -223,10 +234,12 @@ pub struct Connection {
     next: u32,
     pub hello: Hello,
     pub uploaded: bool,
+    transport: Transport,
+    user: Option<String>,
 }
 
 enum Start {
-    Ready(Connection),
+    Ready(Box<Connection>),
     Need(String),
 }
 
@@ -245,7 +258,7 @@ impl Connection {
             return Err(format!("{host}: `{user}` is not a user name"));
         }
         match start(transport, agents, user)? {
-            Start::Ready(connection) => Ok(connection),
+            Start::Ready(connection) => Ok(*connection),
             Start::Need(arch) => {
                 let binary = agents.for_arch(&arch).ok_or_else(|| {
                     format!(
@@ -257,7 +270,7 @@ impl Connection {
                 match start(transport, agents, user)? {
                     Start::Ready(mut connection) => {
                         connection.uploaded = true;
-                        Ok(connection)
+                        Ok(*connection)
                     }
                     Start::Need(_) => Err(format!(
                         "{host}: the agent was uploaded but cannot be started from {}",
@@ -265,6 +278,42 @@ impl Connection {
                     )),
                 }
             }
+        }
+    }
+
+    pub fn upload_file(&self, hash: &str, path: &std::path::Path) -> Result<(), String> {
+        let host = self.transport.name();
+        let mut file = std::fs::File::open(path)
+            .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
+        let script = file_upload_script(hash, self.user.as_deref());
+        let mut child = self
+            .transport
+            .command(&script)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| format!("{host}: cannot start ssh: {error}"))?;
+        let errors = child.stderr.take().map(collect);
+        let sent = child
+            .stdin
+            .take()
+            .map(|mut input| std::io::copy(&mut file, &mut input));
+        let status = child
+            .wait()
+            .map_err(|error| format!("{host}: cannot wait for the upload: {error}"))?;
+        let errors = errors
+            .and_then(|handle| handle.join().ok())
+            .unwrap_or_default();
+        match (status.success(), sent) {
+            (true, Some(Err(error))) => {
+                Err(format!("{host}: cannot send `{}`: {error}", path.display()))
+            }
+            (true, _) => Ok(()),
+            (false, _) => Err(failure_message(
+                &format!("{host}: cannot store `{}` in {CACHE}/files", path.display()),
+                &errors,
+            )),
         }
     }
 
@@ -421,6 +470,8 @@ fn start(transport: &Transport, agents: &Agents, user: Option<&str>) -> Result<S
             build: String::new(),
         },
         uploaded: false,
+        transport: transport.clone(),
+        user: user.map(str::to_owned),
     };
     connection.decoder.push(&first);
     let frame = connection
@@ -455,7 +506,7 @@ fn start(transport: &Transport, agents: &Agents, user: Option<&str>) -> Result<S
         ));
     }
     connection.hello = hello;
-    Ok(Start::Ready(connection))
+    Ok(Start::Ready(Box::new(connection)))
 }
 
 fn become_failure(host: &str, user: &str, errors: &str) -> String {

@@ -926,6 +926,10 @@ fn check_item(
                 } else if ember_modules::AVAILABLE.contains(&step.module.as_str()) {
                     if let Err(error) = ember_modules::prepare(&step.module, &args) {
                         report(error);
+                    } else if step.module == ember_modules::unpack::NAME {
+                        if let Err(error) = crate::transfer::locate_archive(step, &args) {
+                            report(error);
+                        }
                     }
                 }
             }

@@ -873,12 +873,21 @@ fn attempt(
     } else {
         None
     };
-    let (name, bytes) = match &transfer {
-        Some(prepared) => (
+    let archive = if step.module == ember_modules::unpack::NAME {
+        match crate::transfer::archive(step, &args) {
+            Ok(archive) => archive,
+            Err(message) => return Ok(Item::failed(message, &step.origin)),
+        }
+    } else {
+        None
+    };
+    let (name, bytes) = match (&transfer, &archive) {
+        (Some(prepared), _) => (
             ember_modules::copy::NAME,
             ember_protocol::to_body(&prepared.args).map_err(|error| error.to_string()),
         ),
-        None => (
+        (None, Some(archive)) => (step.module.as_str(), Ok(archive.args.clone())),
+        (None, None) => (
             step.module.as_str(),
             ember_modules::prepare(&step.module, &args).map_err(|error| error.to_string()),
         ),
@@ -892,6 +901,7 @@ fn attempt(
         args: bytes,
         check: options.check,
     };
+    let mut uploaded = false;
     let (reply, mut data) = loop {
         let reply = match connection.call(&request)? {
             Ok(reply) => reply,
@@ -902,6 +912,18 @@ fn attempt(
             .clone()
             .unpack()
             .map_err(|error| format!("the agent sent broken data: {error}"))?;
+        if matches!(data_field(&data, "need_upload"), Some(Data::Bool(true))) {
+            match &archive {
+                Some(archive) if !uploaded => {
+                    if let Err(message) = connection.upload_file(&archive.sha256, &archive.path) {
+                        return Ok(Item::failed(message, &step.origin));
+                    }
+                    uploaded = true;
+                    continue;
+                }
+                _ => return Err("the agent asked for the archive twice".to_owned()),
+            }
+        }
         let wants = matches!(data_field(&data, "need_content"), Some(Data::Bool(true)));
         match (&transfer, wants) {
             (Some(prepared), true) if prepared.args.content.is_none() => {

@@ -41,6 +41,61 @@ pub enum Source {
     },
     Host(String),
     Controller(String),
+    Cached {
+        sha256: String,
+        name: String,
+    },
+}
+
+const KEEP_CACHED: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
+
+fn cache_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CACHE_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
+    Some(base.join("ember/files"))
+}
+
+enum Opened {
+    Ready(Archive),
+    Skip(String),
+    Upload,
+}
+
+fn cached(sha256: &str, name: &str) -> Result<Opened, String> {
+    let dir = cache_dir().ok_or("the agent has no HOME for its cache")?;
+    let path = dir.join(sha256);
+    let mut file = match fs::File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Opened::Upload),
+        Err(error) => return Err(format!("cannot read `{}`: {error}", path.display())),
+    };
+    if crate::copy::hash_file(&path)? != sha256 {
+        let _ = fs::remove_file(&path);
+        return Ok(Opened::Upload);
+    }
+    let _ = file.set_modified(std::time::SystemTime::now());
+    if let Ok(entries) = fs::read_dir(&dir) {
+        for entry in entries.flatten() {
+            let old = entry
+                .metadata()
+                .ok()
+                .and_then(|meta| meta.modified().ok())
+                .and_then(|time| time.elapsed().ok())
+                .is_some_and(|age| age > KEEP_CACHED);
+            if old {
+                let _ = fs::remove_file(entry.path());
+            }
+        }
+    }
+    file.seek(SeekFrom::Start(0))
+        .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
+    Ok(Opened::Ready(Archive {
+        file,
+        shown: format!("`{name}`"),
+        _download: None,
+    }))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -236,17 +291,20 @@ impl Archive {
     }
 }
 
-fn open(args: &Args, view: Option<&Overlay>) -> Result<Result<Archive, String>, String> {
+fn open(args: &Args, view: Option<&Overlay>) -> Result<Opened, String> {
     match &args.source {
+        Source::Cached { sha256, name } => cached(sha256, name),
         Source::Host(path) => {
             let file = match fs::File::open(path) {
                 Ok(file) => file,
                 Err(_) if !matches!(follow(Path::new(path), view)?, Found::Missing) => {
-                    return Ok(Err(format!("`{path}` would be written by an earlier task")));
+                    return Ok(Opened::Skip(format!(
+                        "`{path}` would be written by an earlier task"
+                    )));
                 }
                 Err(error) => return Err(format!("cannot read `{path}`: {error}")),
             };
-            Ok(Ok(Archive {
+            Ok(Opened::Ready(Archive {
                 file,
                 shown: format!("`{path}`"),
                 _download: None,
@@ -295,7 +353,7 @@ fn open(args: &Args, view: Option<&Overlay>) -> Result<Result<Archive, String>, 
                     ));
                 }
             }
-            Ok(Ok(Archive {
+            Ok(Opened::Ready(Archive {
                 file,
                 shown,
                 _download: Some(removed),
@@ -390,8 +448,17 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
         }
     }
     let mut archive = match open(args, view)? {
-        Ok(archive) => archive,
-        Err(reason) => return Ok(Outcome::skipped(reason)),
+        Opened::Ready(archive) => archive,
+        Opened::Skip(reason) => return Ok(Outcome::skipped(reason)),
+        Opened::Upload => {
+            return Ok(Outcome {
+                changed: false,
+                failed: false,
+                skipped: None,
+                changes: Vec::new(),
+                data: map(vec![("need_upload", Data::Bool(true))]),
+            });
+        }
     };
     let wanted = Wanted::from_parts(args.owner.as_deref(), args.group.as_deref(), None)?;
     let ids = wanted.over(Meta {
@@ -562,7 +629,9 @@ fn archive_name(source: &Source) -> String {
     match source {
         Source::Url { secret: true, .. } => "the secret URL".to_owned(),
         Source::Url { url, .. } => url.clone(),
-        Source::Host(path) | Source::Controller(path) => format!("`{path}`"),
+        Source::Host(path) | Source::Controller(path) | Source::Cached { name: path, .. } => {
+            format!("`{path}`")
+        }
     }
 }
 

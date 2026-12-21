@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use ember_model::{Error, Node, Origin};
 use ember_modules::copy::{self, Source};
+use ember_modules::unpack;
 use ember_template::Templar;
+use sha2::{Digest, Sha256};
 
 use crate::plan::Step;
 
@@ -150,4 +152,50 @@ pub fn diff(before: &str, after: &[u8], dest: &str) -> Vec<String> {
         out.push(format!("    … {} more lines", lines.len() - DIFF_LINES));
     }
     out
+}
+
+pub struct Archive {
+    pub path: PathBuf,
+    pub sha256: String,
+    pub args: Vec<u8>,
+}
+
+pub fn locate_archive(step: &Step, rendered: &Node) -> Result<Option<PathBuf>, Error> {
+    let args = unpack::from_node(rendered)?;
+    let unpack::Source::Controller(src) = &args.source else {
+        return Ok(None);
+    };
+    find(src, step, "files")
+        .map(Some)
+        .map_err(|message| Error::new(rendered.origin.clone(), message))
+}
+
+pub fn archive(step: &Step, rendered: &Node) -> Result<Option<Archive>, String> {
+    let Some(path) = locate_archive(step, rendered).map_err(|error| error.to_string())? else {
+        return Ok(None);
+    };
+    let mut args = unpack::from_node(rendered).map_err(|error| error.to_string())?;
+    let mut file = fs::File::open(&path)
+        .map_err(|error| format!("cannot read `{}`: {error}", shown(&path, &step.root)))?;
+    let mut hasher = Sha256::new();
+    let mut buffer = vec![0u8; 64 * 1024];
+    loop {
+        let read = std::io::Read::read(&mut file, &mut buffer)
+            .map_err(|error| format!("cannot read `{}`: {error}", shown(&path, &step.root)))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(buffer.get(..read).unwrap_or_default());
+    }
+    let sha256: String = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect();
+    args.source = unpack::Source::Cached {
+        sha256: sha256.clone(),
+        name: shown(&path, &step.root),
+    };
+    let args = ember_protocol::to_body(&args).map_err(|error| error.to_string())?;
+    Ok(Some(Archive { path, sha256, args }))
 }

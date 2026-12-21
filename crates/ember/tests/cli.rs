@@ -2248,3 +2248,60 @@ fn unarchive_unpacks_a_downloaded_archive() {
     assert!(ok, "{out}{err}");
     assert!(out.contains("  one  ok 4  changed 0  skipped 0"), "{out}");
 }
+
+#[test]
+fn unarchive_uploads_controller_archives_once() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - file:
+        path: '{{ out }}/release'
+        state: directory
+    - unarchive:
+        src: release.tar.gz
+        dest: '{{ out }}/release'
+",
+    );
+    let work = tempfile::tempdir().unwrap();
+    std::fs::write(work.path().join("VERSION"), "2.0\n").unwrap();
+    std::fs::create_dir(site.dir.path().join("files")).unwrap();
+    let archive = site.dir.path().join("files/release.tar.gz");
+    let made = Command::new("tar")
+        .arg("-czf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(work.path())
+        .arg("VERSION")
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let (ok, out, err) = site.run_with(&["--check", "--diff"]);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("    ~ unpack 1 of 1 entries from `files/release.tar.gz` into "),
+        "{out}"
+    );
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("  one  ok 0  changed 2  skipped 0"), "{out}");
+    let cached: Vec<_> = std::fs::read_dir(site.cache.path().join("ember/files"))
+        .unwrap()
+        .collect();
+    assert_eq!(cached.len(), 1);
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("  one  ok 2  changed 0  skipped 0"), "{out}");
+    std::fs::remove_file(&archive).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+        .arg("-i")
+        .arg(site.dir.path().join("hosts.yml"))
+        .arg("check")
+        .arg(site.dir.path().join("site.yml"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        err.contains("site.yml:7:9: cannot find `release.tar.gz`; looked for files/release.tar.gz, release.tar.gz"),
+        "{err}"
+    );
+}
