@@ -1,5 +1,6 @@
 mod builtins;
 mod connection;
+mod destination;
 mod render;
 
 use std::io::Write;
@@ -256,13 +257,24 @@ fn ping(inventory: &Path, patterns: &[String]) -> Result<Vec<String>, String> {
     if hosts.is_empty() {
         return Err(format!("no hosts match {}", patterns.join(" ")));
     }
+    let mut destinations = Vec::new();
+    let mut problems = Vec::new();
+    for host in &hosts {
+        match destination::for_host(&inventory, host) {
+            Ok(destination) => destinations.push((*host, destination)),
+            Err(message) => problems.push(message),
+        }
+    }
+    if !problems.is_empty() {
+        return Err(problems.join("\nerror: "));
+    }
     let agents = agents()?;
     let results: Vec<Result<String, String>> = std::thread::scope(|scope| {
-        let handles: Vec<_> = hosts
-            .iter()
-            .map(|host| {
+        let handles: Vec<_> = destinations
+            .into_iter()
+            .map(|(host, destination)| {
                 let agents = &agents;
-                scope.spawn(move || ping_host(host, agents))
+                scope.spawn(move || ping_host(host, destination, agents))
             })
             .collect();
         handles
@@ -292,12 +304,13 @@ fn ping(inventory: &Path, patterns: &[String]) -> Result<Vec<String>, String> {
     Err(failed.join("\nerror: "))
 }
 
-fn ping_host(host: &str, agents: &connection::Agents) -> Result<String, String> {
+fn ping_host(
+    host: &str,
+    destination: connection::Destination,
+    agents: &connection::Agents,
+) -> Result<String, String> {
     let started = std::time::Instant::now();
-    let transport = connection::Transport::Ssh(connection::Destination {
-        host: host.to_owned(),
-        ..connection::Destination::default()
-    });
+    let transport = connection::Transport::Ssh(destination);
     let mut agent = connection::Connection::open(&transport, agents)?;
     let connected = started.elapsed();
     let args = ember_modules::command::Args {

@@ -70,6 +70,7 @@ impl Agents {
 
 #[derive(Clone, Debug, Default)]
 pub struct Destination {
+    pub name: String,
     pub host: String,
     pub user: Option<String>,
     pub port: Option<u16>,
@@ -126,7 +127,8 @@ impl Transport {
 
     fn name(&self) -> &str {
         match self {
-            Self::Ssh(destination) => &destination.host,
+            Self::Ssh(destination) if destination.name.is_empty() => &destination.host,
+            Self::Ssh(destination) => &destination.name,
             #[cfg(test)]
             Self::Local { .. } => "localhost",
         }

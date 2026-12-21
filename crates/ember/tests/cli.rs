@@ -259,3 +259,65 @@ fn playbook_dir_works_for_a_relative_playbook_path() {
         "{out}"
     );
 }
+
+#[test]
+fn ping_reports_every_wrong_connection_setting_before_connecting() {
+    let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+        .args(["-i", &fixture("../conn/hosts.yml"), "ping", "all"])
+        .env("EMBER_AGENT_DIR", "/nonexistent")
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let err = String::from_utf8(output.stderr).unwrap();
+    assert!(err.contains("a.example.com.yml:2:9"), "{err}");
+    assert!(err.contains("write 22 without quotes"), "{err}");
+    assert!(
+        err.contains("b.example.com.yml:2:9: unknown connection setting `hots`"),
+        "{err}"
+    );
+    assert!(!err.contains("agent"), "{err}");
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn ping_reaches_the_lab_through_the_inventory() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let agent = root.join("target/x86_64-unknown-linux-musl/debug/ember-agent");
+    assert!(
+        agent.is_file(),
+        "build it first: cargo build -p ember-agent --target x86_64-unknown-linux-musl"
+    );
+    let agents = tempfile::tempdir().unwrap();
+    std::fs::copy(&agent, agents.path().join("ember-agent-x86_64")).unwrap();
+    let site = tempfile::tempdir().unwrap();
+    std::fs::create_dir(site.path().join("host_vars")).unwrap();
+    std::fs::write(site.path().join("hosts.yml"), "all:\n  hosts:\n    lab:\n").unwrap();
+    let config = root.join("lab/.state/ssh_config").canonicalize().unwrap();
+    std::fs::write(
+        site.path().join("host_vars/lab.yml"),
+        format!(
+            "lab_name: ember-target\nconnection:\n  host: '{{{{ lab_name }}}}'\n  ssh_options: [-F, '{}']\n",
+            config.display()
+        ),
+    )
+    .unwrap();
+    let ping = || {
+        let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+            .arg("-i")
+            .arg(site.path().join("hosts.yml"))
+            .args(["ping", "lab"])
+            .env("EMBER_AGENT_DIR", agents.path())
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).unwrap()
+    };
+    let first = ping();
+    assert!(first.starts_with("lab: ok, agent "), "{first}");
+    let second = ping();
+    assert!(!second.contains("(uploaded)"), "{second}");
+}
