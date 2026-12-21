@@ -416,14 +416,39 @@ pub(crate) fn replace_with(
         if let Some(command) = validate {
             check(command, &temporary)?;
         }
-        fs::rename(&temporary, path)
-            .map(|()| true)
-            .map_err(|error| failed("replace", error))
+        match fs::rename(&temporary, path) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == std::io::ErrorKind::ResourceBusy => {
+                in_place(&temporary, path, target).map_err(|error| failed("write", error))?;
+                Ok(true)
+            }
+            Err(error) => Err(failed("replace", error)),
+        }
     })();
     if !matches!(result, Ok(true)) {
         let _ = fs::remove_file(&temporary);
     }
     result
+}
+
+fn in_place(source: &Path, path: &Path, target: Meta) -> std::io::Result<()> {
+    let content = fs::read(source)?;
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .truncate(true)
+        .open(path)?;
+    file.write_all(&content)?;
+    file.sync_all()?;
+    let own = file.metadata()?;
+    let uid = target.uid.filter(|uid| *uid != own.uid());
+    let gid = target.gid.filter(|gid| *gid != own.gid());
+    if uid.is_some() || gid.is_some() {
+        chown(path, uid, gid)?;
+    }
+    if let Some(mode) = target.mode {
+        fs::set_permissions(path, fs::Permissions::from_mode(mode))?;
+    }
+    fs::remove_file(source)
 }
 
 fn check(command: &[String], file: &Path) -> Result<(), String> {
