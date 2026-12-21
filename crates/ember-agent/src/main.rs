@@ -95,10 +95,12 @@ fn send(output: &mut impl Write, kind: Kind, request: u32, body: &[u8]) -> Resul
 }
 
 fn build() -> Result<String, String> {
-    let path =
-        std::env::current_exe().map_err(|error| format!("cannot find own executable: {error}"))?;
-    let bytes =
-        std::fs::read(&path).map_err(|error| format!("cannot read own executable: {error}"))?;
+    let bytes = match std::fs::read("/proc/self/exe") {
+        Ok(bytes) => bytes,
+        Err(_) => std::env::current_exe()
+            .and_then(std::fs::read)
+            .map_err(|error| format!("cannot read own executable: {error}"))?,
+    };
     Ok(Sha256::digest(&bytes)
         .iter()
         .map(|byte| format!("{byte:02x}"))
