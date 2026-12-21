@@ -30,8 +30,27 @@ CONF
   down)
     docker compose down --volumes
     ;;
+  agent)
+    profile=${2:-debug}
+    case $profile in
+      debug) flags= ;;
+      release) flags=--release ;;
+      *) echo "usage: lab/lab.sh agent [debug|release]" >&2; exit 2 ;;
+    esac
+    mkdir -p "$state/cargo"
+    docker build -q -t ember-agent-build ./agent >/dev/null
+    docker run --rm -u "$(id -u):$(id -g)" \
+      -e CARGO_HOME=/state/cargo -e CARGO_TARGET_DIR=/src/target/container \
+      -v "$PWD/..:/src" -v "$state/cargo:/state/cargo" -w /src \
+      ember-agent-build cargo build --locked $flags -p ember-agent --target x86_64-unknown-linux-musl
+    out=../target/x86_64-unknown-linux-musl/$profile
+    mkdir -p "$out"
+    cp "../target/container/x86_64-unknown-linux-musl/$profile/ember-agent" "$out/ember-agent.new"
+    mv -f "$out/ember-agent.new" "$out/ember-agent"
+    echo "agent: target/x86_64-unknown-linux-musl/$profile/ember-agent"
+    ;;
   *)
-    echo "usage: lab/lab.sh up|down" >&2
+    echo "usage: lab/lab.sh up|down|agent [debug|release]" >&2
     exit 2
     ;;
 esac

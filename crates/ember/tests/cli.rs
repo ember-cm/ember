@@ -1,6 +1,6 @@
 #![cfg(test)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use ember_model::Value;
@@ -1562,10 +1562,7 @@ impl LabSite {
     fn new(playbook: &str) -> Self {
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
         let agent = root.join("target/x86_64-unknown-linux-musl/debug/ember-agent");
-        assert!(
-            agent.is_file(),
-            "build it first: cargo build -p ember-agent --target x86_64-unknown-linux-musl"
-        );
+        assert!(agent.is_file(), "build it first: lab/lab.sh agent");
         let agents = tempfile::tempdir().unwrap();
         std::fs::copy(&agent, agents.path().join("ember-agent-x86_64")).unwrap();
         let site = tempfile::tempdir().unwrap();
@@ -1702,6 +1699,129 @@ fn check_reports_become_mistakes() {
         assert!(found.is_some(), "missing {text:?} in order in:\n{err}");
         at += found.unwrap_or(0);
     }
+}
+
+fn tarball(dir: &Path, name: &str, files: &[(&str, &str)]) -> &'static [u8] {
+    let work = tempfile::tempdir().unwrap();
+    for (path, content) in files {
+        write(work.path(), path, content);
+    }
+    let archive = dir.join(name);
+    let made = Command::new("tar")
+        .arg("--mode=go-w")
+        .arg("-czf")
+        .arg(&archive)
+        .arg("-C")
+        .arg(work.path())
+        .args(files.iter().map(|(path, _)| *path))
+        .status()
+        .unwrap();
+    assert!(made.success());
+    Box::leak(std::fs::read(&archive).unwrap().into_boxed_slice())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::Digest;
+    sha2::Sha256::digest(bytes)
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn downloads_and_archives_reach_the_lab() {
+    let gateway = Command::new("docker")
+        .args([
+            "network",
+            "inspect",
+            "ember-lab_default",
+            "--format",
+            "{{range .IPAM.Config}}{{.Gateway}}{{end}}",
+        ])
+        .output()
+        .unwrap();
+    let gateway = String::from_utf8(gateway.stdout).unwrap().trim().to_owned();
+    let work = tempfile::tempdir().unwrap();
+    let tool = tarball(
+        work.path(),
+        "tool.tar.gz",
+        &[
+            ("tool-1.0/bin/tool", "#!/bin/sh\necho tool\n"),
+            ("tool-1.0/VERSION", "1.0\n"),
+        ],
+    );
+    let (base, hits) = http_server_on(&gateway, tool);
+    let lab = LabSite::new(&format!(
+        "- hosts: lab
+  become: true
+  tasks:
+    - file:
+        path: /opt/ember-test/tool
+        state: directory
+    - file:
+        path: /opt/ember-test/release
+        state: directory
+    - get_url:
+        url: {base}/tool.tar.gz
+        dest: /opt/ember-test/tool.tar.gz
+        checksum: sha256:{}
+    - unarchive:
+        src: /opt/ember-test/tool.tar.gz
+        dest: /opt/ember-test/tool
+        remote_src: true
+        strip_components: 1
+        owner: ops
+    - unarchive:
+        src: release.tar.gz
+        dest: /opt/ember-test/release
+",
+        sha256_hex(tool)
+    ));
+    std::fs::create_dir(lab.site.path().join("files")).unwrap();
+    tarball(
+        &lab.site.path().join("files"),
+        "release.tar.gz",
+        &[("VERSION", "2.0\n")],
+    );
+    let (ok, out, err) = lab.run(&["--check"]);
+    assert!(ok, "{out}{err}");
+    let (ok, out, err) = lab.run(&["--diff"]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("  lab  ok 0  changed 5  skipped 0"), "{out}");
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("  lab  ok 5  changed 0  skipped 0"), "{out}");
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+    let owner = Command::new("docker")
+        .args([
+            "exec",
+            "ember-lab-target-1",
+            "stat",
+            "-c",
+            "%U %a",
+            "/opt/ember-test/tool/bin/tool",
+            "/root/.cache/ember/files",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(
+        String::from_utf8_lossy(&owner.stdout),
+        "ops 644\nroot 700\n"
+    );
+    write(
+        lab.site.path(),
+        "site.yml",
+        "- hosts: lab
+  become: true
+  tasks:
+    - file:
+        path: /opt/ember-test
+        state: absent
+",
+    );
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok, "{out}{err}");
 }
 
 #[test]
@@ -2084,8 +2204,15 @@ fn check_requires_register_for_until_and_until_for_retries() {
 }
 
 fn http_server(body: &'static [u8]) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    http_server_on("127.0.0.1", body)
+}
+
+fn http_server_on(
+    address: &str,
+    body: &'static [u8],
+) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
     use std::io::{BufRead, BufReader, Write};
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let listener = std::net::TcpListener::bind((address, 0)).unwrap();
     let port = listener.local_addr().unwrap().port();
     let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counted = std::sync::Arc::clone(&hits);
@@ -2108,7 +2235,7 @@ fn http_server(body: &'static [u8]) -> (String, std::sync::Arc<std::sync::atomic
             let _ = stream.write_all(body);
         }
     });
-    (format!("http://127.0.0.1:{port}"), hits)
+    (format!("http://{address}:{port}"), hits)
 }
 
 #[test]
