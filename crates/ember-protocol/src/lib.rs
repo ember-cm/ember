@@ -42,6 +42,10 @@ pub enum Request {
         args: Vec<u8>,
         check: bool,
     },
+    Pending {
+        add: Vec<String>,
+        clear: Vec<String>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

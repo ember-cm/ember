@@ -4,6 +4,7 @@ pub mod args;
 pub mod command;
 pub mod copy;
 pub mod file;
+pub mod pending;
 
 use ember_model::{Error, Node, Shape};
 use ember_protocol::{Data, Packed, Reply, from_body, to_body};
