@@ -2082,3 +2082,100 @@ fn check_requires_register_for_until_and_until_for_retries() {
         at += found.unwrap_or(0);
     }
 }
+
+fn http_server(body: &'static [u8]) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
+    use std::io::{BufRead, BufReader, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let counted = std::sync::Arc::clone(&hits);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut reader = BufReader::new(&mut stream);
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).unwrap_or(0) <= 2 {
+                    break;
+                }
+            }
+            counted.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = stream.write_all(head.as_bytes());
+            let _ = stream.write_all(body);
+        }
+    });
+    (format!("http://127.0.0.1:{port}"), hits)
+}
+
+#[test]
+fn get_url_downloads_a_file_once() {
+    let (base, hits) = http_server(b"hello");
+    let site = Site::new(&format!(
+        "- hosts: one
+  tasks:
+    - get_url:
+        url: {base}/hello.txt
+        dest: '{{{{ out }}}}/hello.txt'
+        checksum: sha256:2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824
+        mode: '0600'
+      register: got
+    - assert:
+        that: got.checksum == '2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824'
+"
+    ));
+    let (ok, out, err) = site.run_with(&["--check", "--diff"]);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains(&format!("    ~ download {base}/hello.txt to ")),
+        "{out}"
+    );
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("  one  ok 1  changed 1  skipped 0"), "{out}");
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("  one  ok 2  changed 0  skipped 0"), "{out}");
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 1);
+}
+
+#[test]
+fn check_refuses_unsafe_downloads() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - get_url:
+        url: http://example.com/tool
+        dest: /usr/local/bin/tool
+    - get_url:
+        url: https://example.com/tool
+        dest: /usr/local/bin/tool
+        validate_certs: false
+",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+        .arg("-i")
+        .arg(site.dir.path().join("hosts.yml"))
+        .arg("check")
+        .arg(site.dir.path().join("site.yml"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    let expected = [
+        "site.yml:4:14: a plain http download needs `checksum`",
+        "hint: use https, or add `checksum: sha256:<hex>`",
+        "site.yml:9:25: `get_url` has no argument `validate_certs`",
+        "hint: certificates are always checked; trust another CA with `ca_path`",
+        "2 problems found",
+    ];
+    let mut at = 0;
+    for text in expected {
+        let found = err[at..].find(text);
+        assert!(found.is_some(), "missing {text:?} in order in:\n{err}");
+        at += found.unwrap_or(0);
+    }
+}

@@ -1,0 +1,127 @@
+use std::io::Read;
+use std::sync::Arc;
+use std::time::Duration;
+
+use ureq::tls::{Certificate, PemItem, RootCerts, TlsConfig, TlsProvider};
+
+const BUNDLES: &[&str] = &[
+    "/etc/ssl/certs/ca-certificates.crt",
+    "/etc/pki/tls/certs/ca-bundle.crt",
+    "/etc/ssl/ca-bundle.pem",
+    "/etc/ssl/cert.pem",
+];
+const BODY_TIMEOUT: Duration = Duration::from_secs(3600);
+pub const SMALL: u64 = 1024 * 1024;
+
+pub(crate) struct Client {
+    agent: ureq::Agent,
+}
+
+pub(crate) struct Response {
+    pub body: ureq::BodyReader<'static>,
+    pub length: Option<u64>,
+}
+
+pub(crate) fn https(url: &str) -> bool {
+    url.starts_with("https://")
+}
+
+impl Client {
+    pub(crate) fn new(
+        timeout: u64,
+        ca_path: Option<&str>,
+        https_only: bool,
+    ) -> Result<Self, String> {
+        let certs = roots(ca_path)?;
+        let tls = TlsConfig::builder()
+            .provider(TlsProvider::Rustls)
+            .root_certs(RootCerts::Specific(Arc::new(certs)))
+            .unversioned_rustls_crypto_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .build();
+        let timeout = Some(Duration::from_secs(timeout));
+        let agent = ureq::Agent::config_builder()
+            .tls_config(tls)
+            .https_only(https_only)
+            .user_agent(concat!("ember/", env!("CARGO_PKG_VERSION")))
+            .timeout_resolve(timeout)
+            .timeout_connect(timeout)
+            .timeout_send_request(timeout)
+            .timeout_recv_response(timeout)
+            .timeout_recv_body(Some(BODY_TIMEOUT))
+            .build()
+            .new_agent();
+        Ok(Self { agent })
+    }
+
+    pub(crate) fn get(&self, url: &str, shown: &str) -> Result<Response, String> {
+        let response = self.agent.get(url).call().map_err(|error| match error {
+            ureq::Error::StatusCode(code) => format!("{shown} answered with HTTP status {code}"),
+            ureq::Error::RequireHttpsOnly(_) => {
+                format!("{shown} redirected to a plain http address, which is refused")
+            }
+            other => format!("cannot download {shown}: {other}"),
+        })?;
+        let length = response
+            .headers()
+            .get("content-length")
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.parse().ok());
+        Ok(Response {
+            body: response.into_body().into_reader(),
+            length,
+        })
+    }
+
+    pub(crate) fn text(&self, url: &str, shown: &str) -> Result<String, String> {
+        let response = self.get(url, shown)?;
+        let mut bytes = Vec::new();
+        response
+            .body
+            .take(SMALL + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("cannot download {shown}: {error}"))?;
+        if bytes.len() as u64 > SMALL {
+            return Err(format!("{shown} is larger than 1 MiB"));
+        }
+        String::from_utf8(bytes).map_err(|_| format!("{shown} is not text"))
+    }
+}
+
+fn roots(ca_path: Option<&str>) -> Result<Vec<Certificate<'static>>, String> {
+    let candidates: Vec<&str> = match ca_path {
+        Some(path) => vec![path],
+        None => BUNDLES.to_vec(),
+    };
+    for path in &candidates {
+        let Ok(pem) = std::fs::read(path) else {
+            continue;
+        };
+        let certs: Vec<Certificate<'static>> = ureq::tls::parse_pem(&pem)
+            .filter_map(|item| match item {
+                Ok(PemItem::Certificate(cert)) => Some(cert.to_owned()),
+                _ => None,
+            })
+            .collect();
+        if certs.is_empty() {
+            return Err(format!("`{path}` holds no certificates"));
+        }
+        return Ok(certs);
+    }
+    Ok(Vec::new())
+}
+
+pub(crate) fn no_roots_hint(message: &str, ca_path: Option<&str>) -> String {
+    if ca_path.is_none()
+        && BUNDLES
+            .iter()
+            .all(|path| !std::path::Path::new(path).exists())
+    {
+        format!(
+            "{message} (the host has no CA certificates: install the ca-certificates package or set `ca_path`)"
+        )
+    } else {
+        message.to_owned()
+    }
+}

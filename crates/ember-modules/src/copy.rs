@@ -159,26 +159,7 @@ pub fn spec(module: &str, node: &Node) -> Result<Spec, Error> {
             ));
         }
     };
-    let as_file = Node {
-        value: Value::Map(
-            entries
-                .iter()
-                .filter(|(key, _)| matches!(key.as_str(), "mode" | "owner" | "group"))
-                .map(|(key, value)| (key.clone(), value.clone()))
-                .chain(std::iter::once((
-                    "path".to_owned(),
-                    Node {
-                        value: Value::Str(dest.clone()),
-                        tag: None,
-                        origin: dest_node.origin.clone(),
-                    },
-                )))
-                .collect(),
-        ),
-        tag: None,
-        origin: node.origin.clone(),
-    };
-    let attributes = crate::file::from_node(&as_file)?;
+    let attributes = ownership(entries, &dest, dest_node, node)?;
     let force = match entries.get("force") {
         None => true,
         Some(Node {
@@ -222,6 +203,34 @@ pub fn spec(module: &str, node: &Node) -> Result<Spec, Error> {
         force,
         validate,
     })
+}
+
+pub(crate) fn ownership(
+    entries: &ember_model::Map,
+    dest: &str,
+    dest_node: &Node,
+    node: &Node,
+) -> Result<crate::file::Args, Error> {
+    let as_file = Node {
+        value: Value::Map(
+            entries
+                .iter()
+                .filter(|(key, _)| matches!(key.as_str(), "mode" | "owner" | "group"))
+                .map(|(key, value)| (key.clone(), value.clone()))
+                .chain(std::iter::once((
+                    "path".to_owned(),
+                    Node {
+                        value: Value::Str(dest.to_owned()),
+                        tag: None,
+                        origin: dest_node.origin.clone(),
+                    },
+                )))
+                .collect(),
+        ),
+        tag: None,
+        origin: node.origin.clone(),
+    };
+    crate::file::from_node(&as_file)
 }
 
 pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String> {
@@ -325,7 +334,7 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
     })
 }
 
-fn hash_file(path: &Path) -> Result<String, String> {
+pub(crate) fn hash_file(path: &Path) -> Result<String, String> {
     let mut file = fs::File::open(path)
         .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
     let mut hasher = Sha256::new();
@@ -360,6 +369,20 @@ pub(crate) fn replace(
     target: Meta,
     validate: Option<&[String]>,
 ) -> Result<(), String> {
+    replace_with(path, target, validate, |file| {
+        file.write_all(content)
+            .map(|()| true)
+            .map_err(|error| format!("cannot write next to `{}`: {error}", path.display()))
+    })
+    .map(|_| ())
+}
+
+pub(crate) fn replace_with(
+    path: &Path,
+    target: Meta,
+    validate: Option<&[String]>,
+    fill: impl FnOnce(&mut fs::File) -> Result<bool, String>,
+) -> Result<bool, String> {
     let failed =
         |what: &str, error: std::io::Error| format!("cannot {what} `{}`: {error}", path.display());
     let name = path
@@ -375,8 +398,10 @@ pub(crate) fn replace(
             .mode(0o600)
             .open(&temporary)
             .map_err(|error| failed("write next to", error))?;
-        file.write_all(content)
-            .and_then(|()| file.sync_all())
+        if !fill(&mut file)? {
+            return Ok(false);
+        }
+        file.sync_all()
             .map_err(|error| failed("write next to", error))?;
         let own = fs::metadata(&temporary).map_err(|error| failed("write next to", error))?;
         let uid = target.uid.filter(|uid| *uid != own.uid());
@@ -391,9 +416,11 @@ pub(crate) fn replace(
         if let Some(command) = validate {
             check(command, &temporary)?;
         }
-        fs::rename(&temporary, path).map_err(|error| failed("replace", error))
+        fs::rename(&temporary, path)
+            .map(|()| true)
+            .map_err(|error| failed("replace", error))
     })();
-    if result.is_err() {
+    if !matches!(result, Ok(true)) {
         let _ = fs::remove_file(&temporary);
     }
     result

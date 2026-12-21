@@ -5,7 +5,9 @@ pub mod args;
 pub mod command;
 pub mod copy;
 pub mod facts;
+pub mod fetch;
 pub mod file;
+mod http;
 pub mod inspect;
 pub mod pending;
 pub mod system;
@@ -26,6 +28,7 @@ pub const AVAILABLE: &[&str] = &[
     inspect::FIND,
     system::SYSCTL,
     system::TIMEZONE,
+    fetch::NAME,
 ];
 
 pub const PLANNED: &[&str] = &[
@@ -33,7 +36,6 @@ pub const PLANNED: &[&str] = &[
     "deb822_repository",
     "apt_repository",
     "unarchive",
-    "get_url",
     "blockinfile",
     "lineinfile",
     "user",
@@ -89,6 +91,12 @@ pub fn shape(name: &str) -> Shape {
                 ("checksum", Shape::Unknown),
             ]),
         )),
+        fetch::NAME => fields.extend([
+            ("dest", Shape::Unknown),
+            ("url", Shape::Unknown),
+            ("checksum", Shape::Unknown),
+            ("size", Shape::Unknown),
+        ]),
         inspect::SLURP => fields.extend([
             ("content", Shape::Unknown),
             ("encoding", Shape::Unknown),
@@ -159,6 +167,7 @@ pub fn prepare(name: &str, args: &Node) -> Result<Vec<u8>, Error> {
         systemd::NAME => to_body(&systemd::from_node(args)?),
         apt::NAME => to_body(&apt::from_node(args)?),
         system::SYSCTL => to_body(&system::sysctl_args(args)?),
+        fetch::NAME => to_body(&fetch::from_node(args)?),
         system::TIMEZONE => to_body(&system::timezone_args(args)?),
         inspect::STAT => to_body(&inspect::stat_args(args)?),
         inspect::SLURP => to_body(&inspect::slurp_args(args)?),
@@ -228,6 +237,7 @@ fn run(name: &str, args: &[u8], overlay: Option<&mut file::Overlay>) -> Result<O
         system::SYSCTL => system::sysctl(&decode(args)?, overlay.is_some()),
         system::TIMEZONE => system::timezone(&decode(args)?, overlay.is_some()),
         inspect::STAT => inspect::stat(&decode(args)?, overlay.as_deref()),
+        fetch::NAME => fetch::run(&decode(args)?, overlay),
         inspect::SLURP => inspect::slurp(&decode(args)?, overlay.as_deref()),
         inspect::FIND => inspect::find(&decode(args)?, overlay.as_deref()),
         other => Err(format!("unknown module `{other}`")),
