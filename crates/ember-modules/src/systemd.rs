@@ -1,3 +1,4 @@
+use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
 use ember_model::{Error, Node, Value};
@@ -108,18 +109,61 @@ fn flag(node: &Node, path: &str) -> Result<bool, Error> {
     }
 }
 
+const DROP_IN_DIRS: &[&str] = &[
+    "/etc/systemd/system",
+    "/run/systemd/system",
+    "/usr/local/lib/systemd/system",
+    "/usr/lib/systemd/system",
+    "/lib/systemd/system",
+];
+
 pub fn run(args: &Args, check: bool) -> Result<Outcome, String> {
-    run_with(args, check, &["systemctl"])
+    let dirs: Vec<PathBuf> = DROP_IN_DIRS.iter().map(PathBuf::from).collect();
+    run_in(args, check, &["systemctl"], &dirs)
 }
 
 struct Unit {
+    id: String,
     load: String,
     active: String,
     file: String,
     stale: bool,
+    drop_ins: Vec<String>,
 }
 
+fn unloaded_drop_in(unit: &Unit, dirs: &[PathBuf]) -> bool {
+    if unit.id.is_empty() {
+        return false;
+    }
+    let mut found = Vec::new();
+    for dir in dirs {
+        let Ok(entries) = std::fs::read_dir(dir.join(format!("{}.d", unit.id))) else {
+            continue;
+        };
+        for entry in entries.filter_map(Result::ok) {
+            let path = entry.path();
+            if path
+                .extension()
+                .is_some_and(|extension| extension == "conf")
+            {
+                found.push(path.display().to_string());
+            }
+        }
+    }
+    let loaded = |path: &String| {
+        unit.drop_ins.iter().any(|known| {
+            known == path || std::fs::canonicalize(known).ok() == std::fs::canonicalize(path).ok()
+        })
+    };
+    found.iter().any(|path| !loaded(path))
+}
+
+#[cfg(test)]
 fn run_with(args: &Args, check: bool, program: &[&str]) -> Result<Outcome, String> {
+    run_in(args, check, program, &[])
+}
+
+fn run_in(args: &Args, check: bool, program: &[&str], dirs: &[PathBuf]) -> Result<Outcome, String> {
     let systemctl = Systemctl(program.iter().map(|part| (*part).to_owned()).collect());
     let mut changes = Vec::new();
     let mut changed = false;
@@ -141,7 +185,7 @@ fn run_with(args: &Args, check: bool, program: &[&str]) -> Result<Outcome, Strin
         }
         return Err(format!("unit `{name}` does not exist"));
     }
-    if unit.stale && !args.daemon_reload {
+    if (unit.stale || unloaded_drop_in(&unit, dirs)) && !args.daemon_reload {
         if !check {
             systemctl.call(&["daemon-reload"], None)?;
         }
@@ -223,7 +267,7 @@ impl Systemctl {
         let text = self.call(
             &[
                 "show",
-                "--property=LoadState,ActiveState,UnitFileState,NeedDaemonReload",
+                "--property=Id,LoadState,ActiveState,UnitFileState,NeedDaemonReload,DropInPaths",
             ],
             Some(name),
         )?;
@@ -234,6 +278,11 @@ impl Systemctl {
                 .to_owned()
         };
         Ok(Unit {
+            id: field("Id"),
+            drop_ins: field("DropInPaths")
+                .split_whitespace()
+                .map(str::to_owned)
+                .collect(),
             load: field("LoadState"),
             active: field("ActiveState"),
             file: field("UnitFileState"),
@@ -365,6 +414,34 @@ mod tests {
         .unwrap();
         assert!(!outcome.changed);
         assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn a_new_drop_in_reloads_systemd_first() {
+        let fake = Fake::new(&format!(
+            "Id=otelcol.service\nDropInPaths=\n{}",
+            unit("loaded", "active", "enabled", "no")
+        ));
+        let dirs = tempfile::tempdir().unwrap();
+        let program = fake.program();
+        let program = program.each_ref().map(String::as_str);
+        let roots = [dirs.path().to_path_buf()];
+        let unchanged =
+            super::run_in(&args(Some(State::Started), None), false, &program, &roots).unwrap();
+        assert!(!unchanged.changed);
+        std::fs::create_dir(dirs.path().join("otelcol.service.d")).unwrap();
+        std::fs::write(
+            dirs.path().join("otelcol.service.d/10-root.conf"),
+            "[Service]\nUser=root\n",
+        )
+        .unwrap();
+        let reloaded =
+            super::run_in(&args(Some(State::Started), None), false, &program, &roots).unwrap();
+        assert_eq!(
+            reloaded.changes,
+            ["reload systemd's unit files, `nginx` changed"]
+        );
+        assert_eq!(fake.calls(), ["daemon-reload"]);
     }
 
     #[test]
