@@ -12,6 +12,7 @@ ember-model.workspace = true
 ember-protocol.workspace = true
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"
+base64 = "0.22"
 shlex = "2"
 
 [dev-dependencies]

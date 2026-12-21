@@ -1862,3 +1862,88 @@ fn check_evaluates_assertions_that_are_known_before_the_run() {
         at += found.unwrap_or(0);
     }
 }
+
+#[test]
+fn stat_slurp_and_find_read_the_host() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - file:
+        path: '{{ out }}/rel/r1'
+        state: directory
+    - file:
+        path: '{{ out }}/rel/r2'
+        state: directory
+    - copy:
+        content: \"1.2.3\\n\"
+        dest: '{{ out }}/VERSION'
+    - stat:
+        path: '{{ out }}/rel/r1'
+      register: r1
+    - assert:
+        that: r1.stat.isdir
+    - slurp:
+        src: '{{ out }}/VERSION'
+      register: raw
+    - set_fact:
+        version: \"{{ (raw.content | b64decode).split() | first }}\"
+      when: raw is not skipped
+    - find:
+        paths: '{{ out }}/rel'
+        file_type: directory
+        excludes: [r2]
+      register: releases
+    - assert:
+        that:
+          - version == '1.2.3'
+          - releases.files | map(attribute='path') | map('basename') | list == ['r1']
+      when: raw is not skipped and releases is not skipped
+",
+    );
+    let (ok, out, err) = site.run_with(&["--check"]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("would be written by an earlier task"), "{out}");
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("  one  ok 6  changed 3  skipped 0"), "{out}");
+}
+
+#[test]
+fn check_knows_the_results_of_read_modules() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - stat:
+        path: relative
+    - slurp:
+        src: /etc/hostname
+      register: raw
+    - debug:
+        msg: '{{ raw.contnt }}'
+    - find:
+        paths: /etc
+        file_type: socket
+",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+        .arg("-i")
+        .arg(site.dir.path().join("hosts.yml"))
+        .arg("check")
+        .arg(site.dir.path().join("site.yml"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    let expected = [
+        "site.yml:4:15: `path` must be absolute, not `relative`",
+        "site.yml:9:14: a value is undefined",
+        "`raw` has no `contnt`; it has changed, failed, skipped, skip_reason, msg, content, encoding, source",
+        "site.yml:12:20: `file_type` cannot be `socket`",
+        "3 problems found",
+    ];
+    let mut at = 0;
+    for text in expected {
+        let found = err[at..].find(text);
+        assert!(found.is_some(), "missing {text:?} in order in:\n{err}");
+        at += found.unwrap_or(0);
+    }
+}

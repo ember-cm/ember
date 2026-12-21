@@ -267,6 +267,7 @@ dependencies = [
 name = "ember-modules"
 version = "0.0.0"
 dependencies = [
+ "base64",
  "ember-model",
  "ember-protocol",
  "ember-yaml",

@@ -452,7 +452,7 @@ pub(crate) struct Accounts {
 }
 
 impl Accounts {
-    fn read() -> Self {
+    pub(crate) fn read() -> Self {
         let parse = |file: &str| -> Vec<(String, u32)> {
             fs::read_to_string(file)
                 .unwrap_or_default()
@@ -489,11 +489,11 @@ impl Accounts {
         })
     }
 
-    fn user_name(&self, uid: u32) -> String {
+    pub(crate) fn user_name(&self, uid: u32) -> String {
         Self::name(&self.users, uid)
     }
 
-    fn group_name(&self, gid: u32) -> String {
+    pub(crate) fn group_name(&self, gid: u32) -> String {
         Self::name(&self.groups, gid)
     }
 

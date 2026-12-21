@@ -6,6 +6,7 @@ pub mod command;
 pub mod copy;
 pub mod facts;
 pub mod file;
+pub mod inspect;
 pub mod pending;
 pub mod systemd;
 
@@ -19,17 +20,17 @@ pub const AVAILABLE: &[&str] = &[
     copy::TEMPLATE,
     systemd::NAME,
     apt::NAME,
+    inspect::STAT,
+    inspect::SLURP,
+    inspect::FIND,
 ];
 
 pub const PLANNED: &[&str] = &[
-    "stat",
     "shell",
     "deb822_repository",
     "apt_repository",
     "unarchive",
     "get_url",
-    "slurp",
-    "find",
     "blockinfile",
     "lineinfile",
     "user",
@@ -67,6 +68,49 @@ pub fn shape(name: &str) -> Shape {
         ]),
         file::NAME => fields.extend([("path", Shape::Unknown), ("state", Shape::Unknown)]),
         apt::NAME => fields.push(("cache_updated", Shape::Unknown)),
+        inspect::STAT => fields.push((
+            "stat",
+            Shape::map([
+                ("exists", Shape::Unknown),
+                ("path", Shape::Unknown),
+                ("isdir", Shape::Unknown),
+                ("isreg", Shape::Unknown),
+                ("islnk", Shape::Unknown),
+                ("mode", Shape::Unknown),
+                ("uid", Shape::Unknown),
+                ("gid", Shape::Unknown),
+                ("owner", Shape::Unknown),
+                ("group", Shape::Unknown),
+                ("size", Shape::Unknown),
+                ("mtime", Shape::Unknown),
+                ("lnk_target", Shape::Unknown),
+                ("lnk_source", Shape::Unknown),
+                ("checksum", Shape::Unknown),
+            ]),
+        )),
+        inspect::SLURP => fields.extend([
+            ("content", Shape::Unknown),
+            ("encoding", Shape::Unknown),
+            ("source", Shape::Unknown),
+        ]),
+        inspect::FIND => fields.extend([
+            (
+                "files",
+                Shape::List(Box::new(Shape::map([
+                    ("path", Shape::Unknown),
+                    ("mode", Shape::Unknown),
+                    ("isdir", Shape::Unknown),
+                    ("isreg", Shape::Unknown),
+                    ("islnk", Shape::Unknown),
+                    ("size", Shape::Unknown),
+                    ("mtime", Shape::Unknown),
+                    ("uid", Shape::Unknown),
+                    ("gid", Shape::Unknown),
+                ]))),
+            ),
+            ("matched", Shape::Unknown),
+            ("examined", Shape::Unknown),
+        ]),
         systemd::NAME => fields.extend([
             ("name", Shape::Unknown),
             ("active", Shape::Unknown),
@@ -113,6 +157,9 @@ pub fn prepare(name: &str, args: &Node) -> Result<Vec<u8>, Error> {
         file::NAME => to_body(&file::from_node(args)?),
         systemd::NAME => to_body(&systemd::from_node(args)?),
         apt::NAME => to_body(&apt::from_node(args)?),
+        inspect::STAT => to_body(&inspect::stat_args(args)?),
+        inspect::SLURP => to_body(&inspect::slurp_args(args)?),
+        inspect::FIND => to_body(&inspect::find_args(args)?),
         other => {
             return Err(Error::new(
                 args.origin.clone(),
@@ -175,6 +222,9 @@ fn run(name: &str, args: &[u8], overlay: Option<&mut file::Overlay>) -> Result<O
         copy::NAME => copy::run(&decode(args)?, overlay),
         systemd::NAME => systemd::run(&decode(args)?, overlay.is_some()),
         apt::NAME => apt::run(&decode(args)?, overlay.is_some()),
+        inspect::STAT => inspect::stat(&decode(args)?, overlay.as_deref()),
+        inspect::SLURP => inspect::slurp(&decode(args)?, overlay.as_deref()),
+        inspect::FIND => inspect::find(&decode(args)?, overlay.as_deref()),
         other => Err(format!("unknown module `{other}`")),
     }
 }
