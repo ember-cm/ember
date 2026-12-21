@@ -43,9 +43,16 @@ pub enum Request {
         check: bool,
     },
     Pending {
-        add: Vec<String>,
-        clear: Vec<String>,
+        project: String,
+        add: Vec<Notice>,
+        clear: Vec<Notice>,
     },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Notice {
+    pub scope: String,
+    pub name: String,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

@@ -78,19 +78,19 @@ fn handle(
 fn answer(session: &mut ember_modules::Session, request: Request) -> Result<Reply, String> {
     match request {
         Request::Module { name, args, check } => session.run(&name, &args, check).map(Reply::from),
-        Request::Pending { add, clear } => {
-            ember_modules::pending::update(&add, &clear).map(|keys| {
-                Reply::from(ember_modules::Outcome {
-                    changed: false,
-                    failed: false,
-                    skipped: None,
-                    changes: Vec::new(),
-                    data: ember_protocol::Data::List(
-                        keys.into_iter().map(ember_protocol::Data::Str).collect(),
-                    ),
-                })
+        Request::Pending {
+            project,
+            add,
+            clear,
+        } => ember_modules::pending::update(&project, &add, &clear).map(|entries| {
+            Reply::from(ember_modules::Outcome {
+                changed: false,
+                failed: false,
+                skipped: None,
+                changes: Vec::new(),
+                data: ember_protocol::Data::List(entries),
             })
-        }
+        }),
     }
 }
 
