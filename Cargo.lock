@@ -27,6 +27,7 @@ name = "ember-vars"
 version = "0.0.0"
 dependencies = [
  "ember-model",
+ "ember-yaml",
 ]
 
 [[package]]

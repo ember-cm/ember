@@ -4,48 +4,14 @@ mod scalar;
 mod tag;
 
 use std::collections::HashMap;
-use std::fmt;
 use std::sync::Arc;
 
+pub use ember_model::Error;
 use ember_model::{Map, Node, Origin, Value};
 use saphyr_parser::{Event, Marker, Parser, ScalarStyle, Span, StrInput};
 
 pub const MAX_DEPTH: usize = 128;
 pub const MAX_ALIAS_NODES: usize = 100_000;
-
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Error {
-    pub origin: Origin,
-    pub message: String,
-    pub hint: Option<String>,
-}
-
-impl Error {
-    fn new(origin: Origin, message: impl Into<String>) -> Self {
-        Self {
-            origin,
-            message: message.into(),
-            hint: None,
-        }
-    }
-
-    fn hint(mut self, hint: impl Into<String>) -> Self {
-        self.hint = Some(hint.into());
-        self
-    }
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}: {}", self.origin, self.message)?;
-        if let Some(hint) = &self.hint {
-            write!(f, "\n  hint: {hint}")?;
-        }
-        Ok(())
-    }
-}
-
-impl std::error::Error for Error {}
 
 pub fn load(source: &str, file: &str) -> Result<Node, Error> {
     Loader {

@@ -12,3 +12,6 @@ ember-model.workspace = true
 
 [lints]
 workspace = true
+
+[dev-dependencies]
+ember-yaml.workspace = true
