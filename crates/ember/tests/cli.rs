@@ -333,7 +333,7 @@ fn check_reports_every_problem_before_anything_runs() {
     let err = stderr(&["check", &fixture("check_bad.yml")]);
     let expected = [
         "check_bad.yml:3:11: `become` is not supported yet",
-        "check_bad.yml:6:13: `when` is not supported yet",
+        "check_bad.yml:6:15: `notify` is not supported yet",
         "unknown module `comand`",
         "did you mean `command`?",
         "check_bad.yml:9:9: module `copy` is not available yet",
@@ -680,4 +680,165 @@ fn files_are_checked_then_changed_once() {
         "{out}"
     );
     assert!(!out.contains("~"), "{out}");
+}
+
+#[test]
+fn check_follows_registered_results_and_loop_items() {
+    let site = Site::new(
+        "- hosts: all
+  vars:
+    users:
+      - {name: ana, shell: /bin/sh}
+      - {name: bo, shell: /bin/zsh}
+  tasks:
+    - command: id -u
+      register: uid
+      changed_when: false
+    - command: echo {{ uid.stdout_lines | first }} {{ uid.stdotu }}
+    - command: echo {{ item.nmae }}
+      loop: '{{ users }}'
+    - command: echo {{ only_on_one }}
+      when: inventory_hostname == 'one'
+    - command: echo {{ row.name }} {{ i }}
+      loop: '{{ uid.stdout_lines }}'
+      loop_control:
+        loop_var: row
+        index_var: i
+      register: rows
+    - command: echo {{ rows.results[0].row }} {{ rows.results[0].rc }} {{ rows.resluts }}
+    - command: 'true'
+      register: inventory_hostname
+    - command: 'true'
+      loop: '{{ users[0] }}'
+    - command: 'true'
+      changed_when: done.rc == 0
+",
+    );
+    std::fs::create_dir(site.dir.path().join("host_vars")).unwrap();
+    std::fs::write(
+        site.dir.path().join("host_vars/one.yml"),
+        "only_on_one: hi\n",
+    )
+    .unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+        .arg("-i")
+        .arg(site.dir.path().join("hosts.yml"))
+        .arg("check")
+        .arg(site.dir.path().join("site.yml"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    let expected = [
+        "site.yml:10:16: a value is undefined",
+        "`uid` has no `stdotu`; it has changed, failed, skipped",
+        "site.yml:11:16: a value is undefined: `item.nmae` is undefined",
+        "site.yml:21:16: a value is undefined: `rows.resluts`",
+        "`rows` has no `resluts`; it has changed, failed, skipped, msg, results",
+        "site.yml:23:17: `inventory_hostname` cannot be registered",
+        "site.yml:25:13: `loop` must be a list",
+        "site.yml:27:21: a value is undefined",
+        "not defined: `done`",
+        "6 problems found; nothing was run",
+    ];
+    let mut at = 0;
+    for text in expected {
+        let found = err[at..].find(text);
+        assert!(found.is_some(), "missing {text:?} in order in:\n{err}");
+        at += found.unwrap_or(0);
+    }
+    assert!(!err.contains("only_on_one"), "{err}");
+    assert!(!err.contains("site.yml:16"), "{err}");
+}
+
+#[test]
+fn run_uses_when_loop_and_registered_results() {
+    let site = Site::new(
+        "- hosts: all
+  tasks:
+    - command: echo '{{ inventory_hostname }} {{ \"{{ not_a_template }}\" }}'
+      register: greeting
+      changed_when: false
+    - command:
+        argv: [touch, '{{ out }}/{{ greeting.stdout_lines[0].split()[1] | length }}-{{ inventory_hostname }}']
+      when: greeting.stdout is search('not_a_template')
+    - command:
+        argv: [touch, '{{ out }}/{{ item.name }}-{{ i }}-{{ inventory_hostname }}']
+      loop:
+        - {name: a, wanted: true}
+        - {name: b, wanted: false}
+        - {name: c, wanted: true}
+      loop_control:
+        index_var: i
+        label: '{{ item.name }}'
+      when: item.wanted
+      register: touched
+    - command: echo {{ touched.results | selectattr('changed') | length }}
+      register: count
+      changed_when: false
+      failed_when: count.stdout != '2'
+    - command: 'false'
+      when: inventory_hostname == 'two'
+      ignore_errors: true
+    - command:
+        argv: [touch, '{{ out }}/end-{{ inventory_hostname }}']
+",
+    );
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("  one  ok\n  two  ok\n"), "{out}");
+    assert!(
+        out.contains(
+            "  one  changed  (a)\n  one  skipped: `item.wanted` is false  (b)\n  one  changed  (c)"
+        ),
+        "{out}"
+    );
+    assert!(out.contains("  one  skipped: `inventory_hostname == 'two'` is false\n  two  failed (ignored) with exit code 1"), "{out}");
+    assert!(
+        out.contains("  one  ok 2  changed 3  skipped 1  failed 0\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("  two  ok 2  changed 3  skipped 0  failed 0  ignored 1\n"),
+        "{out}"
+    );
+    assert_eq!(
+        site.made(),
+        [
+            "2-one", "2-two", "a-0-one", "a-0-two", "c-2-one", "c-2-two", "end-one", "end-two"
+        ]
+    );
+}
+
+#[test]
+fn failed_when_and_loop_failures_stop_the_host() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - command: sh -c 'echo broken; exit 0'
+      register: probe
+      failed_when: \"'broken' in probe.stdout\"
+    - command: 'true'
+",
+    );
+    let (ok, out, _) = site.run();
+    assert!(!ok);
+    assert!(
+        out.contains("  one  failed with exit code 0\n    | broken"),
+        "{out}"
+    );
+    assert!(
+        out.contains("  one  ok 0  changed 0  skipped 0  failed 1"),
+        "{out}"
+    );
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - command: test {{ item }} -lt 2
+      loop: [1, 2, 3]
+    - command: 'true'
+",
+    );
+    let (ok, out, _) = site.run();
+    assert!(!ok);
+    assert!(out.contains("  one  changed  (1)\n  one  failed with exit code 1  (2)\n  one  failed with exit code 1  (3)"), "{out}");
 }

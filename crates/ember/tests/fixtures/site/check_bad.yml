@@ -3,7 +3,7 @@
   become: true
   tasks:
     - command: echo hi
-      when: true
+      notify: restart
     - comand: echo typo
     - copy:
         dest: /tmp/x
