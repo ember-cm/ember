@@ -99,3 +99,34 @@ impl fmt::Display for Error {
 }
 
 impl std::error::Error for Error {}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shape {
+    Unknown,
+    List(Box<Shape>),
+    Map(Vec<(String, Shape)>),
+}
+
+impl Shape {
+    pub fn map<'a>(fields: impl IntoIterator<Item = (&'a str, Shape)>) -> Self {
+        Self::Map(
+            fields
+                .into_iter()
+                .map(|(name, shape)| (name.to_owned(), shape))
+                .collect(),
+        )
+    }
+
+    pub fn with(self, extra: impl IntoIterator<Item = (String, Shape)>) -> Self {
+        match self {
+            Self::Map(mut fields) => {
+                for (name, shape) in extra {
+                    fields.retain(|(known, _)| *known != name);
+                    fields.push((name, shape));
+                }
+                Self::Map(fields)
+            }
+            other => other,
+        }
+    }
+}

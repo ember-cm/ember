@@ -3,6 +3,7 @@
 mod crypt;
 mod filters;
 mod pyrandom;
+mod shape;
 
 use std::borrow::Cow;
 use std::cell::RefCell;
@@ -11,7 +12,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use ember_model::Error;
-use ember_model::{Map, Node, Origin, Tag, Value};
+use ember_model::{Map, Node, Origin, Shape, Tag, Value};
 use minijinja::syntax::SyntaxConfig;
 use minijinja::value::{Value as Jinja, ValueKind};
 use minijinja::{Environment, UndefinedBehavior};
@@ -29,6 +30,8 @@ struct Resolved {
 pub struct Templar<'a> {
     vars: &'a Map,
     env: Environment<'static>,
+    bound: RefCell<HashMap<String, Resolved>>,
+    probe: Arc<shape::Probe>,
     cache: RefCell<HashMap<String, Resolved>>,
     stack: RefCell<Vec<String>>,
     read_environment: Arc<AtomicBool>,
@@ -54,9 +57,73 @@ impl<'a> Templar<'a> {
             vars,
             env,
             read_environment,
+            bound: RefCell::new(HashMap::new()),
+            probe: Arc::new(shape::Probe::default()),
             cache: RefCell::new(HashMap::new()),
             stack: RefCell::new(Vec::new()),
         }
+    }
+
+    pub fn bind(&self, name: &str, node: &Node, secret: bool) {
+        let resolved = Resolved {
+            value: to_jinja(&node.value),
+            secret: secret || matches!(node.tag, Some(Tag::Secret | Tag::Encrypted)),
+        };
+        self.bound.borrow_mut().insert(name.to_owned(), resolved);
+        self.cache.borrow_mut().clear();
+    }
+
+    pub fn bind_shape(&self, name: &str, shape: Shape) {
+        let resolved = Resolved {
+            value: shape::Placeholder::value(shape, name.to_owned(), &self.probe),
+            secret: false,
+        };
+        self.bound.borrow_mut().insert(name.to_owned(), resolved);
+        self.cache.borrow_mut().clear();
+    }
+
+    pub fn unbind(&self, name: &str) {
+        self.bound.borrow_mut().remove(name);
+        self.cache.borrow_mut().clear();
+    }
+
+    pub fn used_shapes(&self) -> bool {
+        self.probe.touched.load(Ordering::Relaxed)
+    }
+
+    pub fn forget_shapes(&self) {
+        self.probe.touched.store(false, Ordering::Relaxed);
+    }
+
+    fn watch<T>(
+        &self,
+        origin: &Origin,
+        missing: &[String],
+        run: impl FnOnce() -> Result<T, minijinja::Error>,
+    ) -> Result<Option<T>, Error> {
+        let before = self.probe.touched.swap(false, Ordering::Relaxed);
+        let _ = self.probe.take_missed();
+        let result = run();
+        let here = self.probe.touched.load(Ordering::Relaxed);
+        self.probe.touched.store(before || here, Ordering::Relaxed);
+        match result {
+            Ok(value) => Ok(Some(value)),
+            Err(error) if here && error.kind() != minijinja::ErrorKind::UndefinedError => Ok(None),
+            Err(error) => {
+                let mut out = convert_error(&error, origin, missing);
+                if error.kind() == minijinja::ErrorKind::UndefinedError {
+                    if let Some(missed) = self.probe.take_missed() {
+                        out.hint = Some(missed);
+                    }
+                }
+                Err(out)
+            }
+        }
+    }
+
+    fn unknown(&self, origin: &Origin) -> Jinja {
+        self.probe.touched.store(true, Ordering::Relaxed);
+        shape::Placeholder::value(Shape::Unknown, format!("value at {origin}"), &self.probe)
     }
 
     pub fn render(&self, node: &Node) -> Result<Option<Node>, Error> {
@@ -129,9 +196,11 @@ impl<'a> Templar<'a> {
         let names = template.undeclared_variables(false);
         let (context, mut secret, missing) = self.context(&names, origin)?;
         self.read_environment.store(false, Ordering::Relaxed);
-        let rendered = template.render(context);
+        let rendered = self.watch(origin, &missing, || template.render(context));
         secret |= self.read_environment.swap(false, Ordering::Relaxed);
-        let mut out = rendered.map_err(|error| convert_error(&error, origin, &missing))?;
+        let Some(mut out) = rendered? else {
+            return Ok((self.unknown(origin).to_string(), secret));
+        };
         let wanted = trailing_newlines(text);
         let have = trailing_newlines(&out);
         if wanted > have {
@@ -189,11 +258,17 @@ impl<'a> Templar<'a> {
         let names = compiled.undeclared_variables(false);
         let (context, mut secret, missing) = self.context(&names, origin)?;
         self.read_environment.store(false, Ordering::Relaxed);
-        let evaluated = compiled.eval(context);
+        let evaluated = self.watch(origin, &missing, || compiled.eval(context));
         secret |= self.read_environment.swap(false, Ordering::Relaxed);
-        let value = evaluated.map_err(|error| convert_error(&error, origin, &missing))?;
+        let Some(value) = evaluated? else {
+            return Ok((self.unknown(origin), secret));
+        };
         if value.is_undefined() {
-            return Err(undefined(origin, &missing));
+            let mut error = undefined(origin, &missing);
+            if let Some(missed) = self.probe.take_missed() {
+                error.hint = Some(missed);
+            }
+            return Err(error);
         }
         Ok((value, secret))
     }
@@ -229,6 +304,9 @@ impl<'a> Templar<'a> {
     }
 
     fn resolve(&self, name: &str, origin: &Origin) -> Result<Option<Resolved>, Error> {
+        if let Some(found) = self.bound.borrow().get(name) {
+            return Ok(Some(found.clone()));
+        }
         if let Some(found) = self.cache.borrow().get(name) {
             return Ok(Some(found.clone()));
         }

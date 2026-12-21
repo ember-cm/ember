@@ -439,3 +439,88 @@ fn managed_notice_and_hints_for_other_names() {
     let message = error("", "'{{ lookup(\"env\", \"HOME\") }}'");
     assert!(message.contains("env('NAME')"), "{message}");
 }
+
+fn string(text: &str) -> Node {
+    let mut out = node("x");
+    out.value = Value::Str(text.to_owned());
+    out
+}
+
+fn registered() -> ember_model::Shape {
+    use ember_model::Shape;
+    Shape::map([
+        ("rc", Shape::Unknown),
+        ("stdout", Shape::Unknown),
+        ("stdout_lines", Shape::List(Box::new(Shape::Unknown))),
+        ("changed", Shape::Unknown),
+    ])
+}
+
+#[test]
+fn shapes_catch_misspelled_fields_before_the_run() {
+    let vars = vars("x: 1");
+    let templar = Templar::new(&vars);
+    templar.bind_shape("result", registered());
+    let ok = [
+        "{{ result.stdout }}",
+        "{{ result.stdout | from_json }}",
+        "{{ result.stdout_lines[3].split()[1] | int + 1 }}",
+        "{% for line in result.stdout_lines %}{{ line.anything }}{% endfor %}",
+        "{{ (result.rc == 0) | ternary('a', 'b') }}",
+        "{{ result is changed }}",
+        "{{ result.stdout if result.rc else x }}",
+    ];
+    for template in ok {
+        templar.forget_shapes();
+        let rendered = templar.render(&string(template));
+        assert!(rendered.is_ok(), "{template}: {:?}", rendered.err());
+        assert!(templar.used_shapes(), "{template}");
+    }
+    let message = templar
+        .render(&node("'{{ result.stdotu }}'"))
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains("`result` has no `stdotu`; it has rc, stdout"),
+        "{message}"
+    );
+    let message = templar
+        .render(&node("'{{ result.stdout ~ missing }}'"))
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("`missing`"), "{message}");
+    let condition = node("result.rc == 0 and result.stdout_lines | length > 0");
+    assert!(templar.condition(&condition).is_ok());
+    let message = templar
+        .condition(&node("result.rcc == 0"))
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("has no `rcc`"), "{message}");
+    templar.forget_shapes();
+    assert!(templar.render(&node("'{{ x | int }}'")).is_ok());
+    assert!(!templar.used_shapes());
+    assert!(templar.render(&string("{{ 'a' | int }}")).is_err());
+}
+
+#[test]
+fn bound_values_are_never_templated_again() {
+    let vars = vars("shown: '{{ result.stdout }}'\nsecret: !encrypted x");
+    let templar = Templar::new(&vars);
+    templar.bind("result", &node("{stdout: '{{ secret }}', rc: 0}"), false);
+    let rendered = templar.render(&node("'{{ shown }}'")).unwrap().unwrap();
+    assert_eq!(rendered.value, Value::Str("{{ secret }}".to_owned()));
+    assert_eq!(rendered.tag, None);
+    templar.bind("item", &node("first"), false);
+    assert_eq!(
+        templar
+            .render(&node("'{{ item }}'"))
+            .unwrap()
+            .unwrap()
+            .value,
+        Value::Str("first".to_owned())
+    );
+    templar.bind("item", &node("second"), true);
+    let rendered = templar.render(&node("'{{ item }}'")).unwrap().unwrap();
+    assert_eq!(rendered.value, Value::Str("second".to_owned()));
+    assert_eq!(rendered.tag, Some(Tag::Secret));
+}
