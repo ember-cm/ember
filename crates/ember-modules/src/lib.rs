@@ -8,6 +8,7 @@ pub mod facts;
 pub mod file;
 pub mod inspect;
 pub mod pending;
+pub mod system;
 pub mod systemd;
 
 use ember_model::{Error, Node, Shape};
@@ -23,6 +24,8 @@ pub const AVAILABLE: &[&str] = &[
     inspect::STAT,
     inspect::SLURP,
     inspect::FIND,
+    system::SYSCTL,
+    system::TIMEZONE,
 ];
 
 pub const PLANNED: &[&str] = &[
@@ -35,11 +38,9 @@ pub const PLANNED: &[&str] = &[
     "lineinfile",
     "user",
     "group",
-    "sysctl",
     "mount",
     "authorized_key",
     "hostname",
-    "timezone",
     "reboot",
     "uri",
 ];
@@ -157,6 +158,8 @@ pub fn prepare(name: &str, args: &Node) -> Result<Vec<u8>, Error> {
         file::NAME => to_body(&file::from_node(args)?),
         systemd::NAME => to_body(&systemd::from_node(args)?),
         apt::NAME => to_body(&apt::from_node(args)?),
+        system::SYSCTL => to_body(&system::sysctl_args(args)?),
+        system::TIMEZONE => to_body(&system::timezone_args(args)?),
         inspect::STAT => to_body(&inspect::stat_args(args)?),
         inspect::SLURP => to_body(&inspect::slurp_args(args)?),
         inspect::FIND => to_body(&inspect::find_args(args)?),
@@ -222,6 +225,8 @@ fn run(name: &str, args: &[u8], overlay: Option<&mut file::Overlay>) -> Result<O
         copy::NAME => copy::run(&decode(args)?, overlay),
         systemd::NAME => systemd::run(&decode(args)?, overlay.is_some()),
         apt::NAME => apt::run(&decode(args)?, overlay.is_some()),
+        system::SYSCTL => system::sysctl(&decode(args)?, overlay.is_some()),
+        system::TIMEZONE => system::timezone(&decode(args)?, overlay.is_some()),
         inspect::STAT => inspect::stat(&decode(args)?, overlay.as_deref()),
         inspect::SLURP => inspect::slurp(&decode(args)?, overlay.as_deref()),
         inspect::FIND => inspect::find(&decode(args)?, overlay.as_deref()),

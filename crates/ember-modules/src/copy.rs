@@ -354,7 +354,7 @@ fn before(path: &Path) -> Option<String> {
     String::from_utf8(fs::read(path).ok()?).ok()
 }
 
-fn replace(
+pub(crate) fn replace(
     path: &Path,
     content: &[u8],
     target: Meta,

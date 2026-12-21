@@ -1706,6 +1706,60 @@ fn check_reports_become_mistakes() {
 
 #[test]
 #[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn sysctl_and_timezone_change_the_lab() {
+    let lab = LabSite::new(
+        "- hosts: lab
+  become: true
+  tasks:
+    - sysctl:
+        name: vm.swappiness
+        value: 10
+        sysctl_file: /etc/sysctl.d/90-ember-test.conf
+        reload: false
+    - timezone:
+        name: Europe/Berlin
+",
+    );
+    let (ok, out, err) = lab.run(&["--check", "--diff"]);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("    ~ set the timezone to Europe/Berlin (was Etc/UTC)\n"),
+        "{out}"
+    );
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("  lab  ok 0  changed 2  skipped 0"), "{out}");
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("  lab  ok 2  changed 0  skipped 0"), "{out}");
+    write(
+        lab.site.path(),
+        "site.yml",
+        "- hosts: lab
+  tasks:
+    - timezone:
+        name: Etc/UTC
+      become: true
+    - sysctl:
+        name: vm.swappiness
+        state: absent
+        sysctl_file: /etc/sysctl.d/90-ember-test.conf
+      become: true
+    - sysctl:
+        name: vm.swappiness
+        value: 1
+        sysctl_set: true
+        sysctl_file: /etc/sysctl.d/90-ember-test.conf
+",
+    );
+    let (ok, out, _) = lab.run(&[]);
+    assert!(!ok);
+    assert!(out.contains("  lab  changed\n"), "{out}");
+    assert!(out.contains("(run the task with `become: true`)"), "{out}");
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
 fn apt_installs_and_removes_packages_in_the_lab() {
     let lab = LabSite::new(
         "- hosts: lab
