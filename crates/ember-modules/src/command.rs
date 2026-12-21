@@ -3,9 +3,11 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
+use ember_model::{Error, Node, Value};
 use ember_protocol::Data;
 use serde::{Deserialize, Serialize};
 
+use crate::args::{fields, secret, text, texts};
 use crate::{Outcome, map};
 
 pub const NAME: &str = "command";
@@ -18,6 +20,96 @@ pub struct Args {
     pub creates: Option<String>,
     pub removes: Option<String>,
     pub stdin: Option<String>,
+}
+
+const ARGUMENTS: &[&str] = &["cmd", "argv", "chdir", "creates", "removes", "stdin"];
+
+pub fn from_node(node: &Node) -> Result<Args, Error> {
+    if let Value::Str(_) = &node.value {
+        return Ok(Args {
+            argv: split(node)?,
+            ..Args::default()
+        });
+    }
+    let entries = fields(NAME, node, ARGUMENTS)?;
+    let mut args = Args::default();
+    match (entries.get("cmd"), entries.get("argv")) {
+        (Some(cmd), None) => args.argv = split(cmd)?,
+        (None, Some(argv)) => {
+            refuse_secret(argv, "argv")?;
+            args.argv = texts(argv, "argv")?;
+            if args.argv.is_empty() {
+                return Err(Error::new(argv.origin.clone(), "`argv` is empty"));
+            }
+        }
+        (Some(_), Some(argv)) => {
+            return Err(Error::new(
+                argv.origin.clone(),
+                "`command` takes either `cmd` or `argv`, not both",
+            ));
+        }
+        (None, None) => {
+            return Err(Error::new(
+                node.origin.clone(),
+                "`command` needs `cmd` or `argv`",
+            ));
+        }
+    }
+    let optional = |key: &str| entries.get(key).map(|value| text(value, key)).transpose();
+    args.chdir = optional("chdir")?;
+    args.creates = optional("creates")?;
+    args.removes = optional("removes")?;
+    args.stdin = optional("stdin")?;
+    Ok(args)
+}
+
+fn refuse_secret(node: &Node, path: &str) -> Result<(), Error> {
+    if secret(node) {
+        return Err(Error::new(
+            node.origin.clone(),
+            format!("`{path}` contains a secret, and command lines are visible to other users"),
+        )
+        .hint("pass the secret on `stdin` instead"));
+    }
+    Ok(())
+}
+
+fn split(node: &Node) -> Result<Vec<String>, Error> {
+    refuse_secret(node, "cmd")?;
+    let line = text(node, "cmd")?;
+    let words = shlex::split(&line)
+        .ok_or_else(|| Error::new(node.origin.clone(), "the command has an unclosed quote"))?;
+    if words.is_empty() {
+        return Err(Error::new(node.origin.clone(), "the command is empty"));
+    }
+    if let Some(operator) = unquoted_operator(&line) {
+        return Err(Error::new(
+            node.origin.clone(),
+            format!("`{operator}` is shell syntax, but `command` runs the program without a shell"),
+        )
+        .hint("quote it if the program should get it as an argument"));
+    }
+    Ok(words)
+}
+
+fn unquoted_operator(line: &str) -> Option<char> {
+    let mut quote: Option<char> = None;
+    let mut escaped = false;
+    for c in line.chars() {
+        if escaped {
+            escaped = false;
+            continue;
+        }
+        match (quote, c) {
+            (Some('\''), '\'') | (Some('"'), '"') => quote = None,
+            (Some('"'), '\\') | (None, '\\') => escaped = true,
+            (Some(_), _) => {}
+            (None, '\'' | '"') => quote = Some(c),
+            (None, '|' | ';' | '&' | '<' | '>' | '`') => return Some(c),
+            (None, _) => {}
+        }
+    }
+    None
 }
 
 pub fn run(args: Args) -> Result<Outcome, String> {
@@ -72,8 +164,8 @@ pub fn run(args: Args) -> Result<Outcome, String> {
         (None, Some(signal)) => -i64::from(signal),
         (None, None) => -1,
     };
-    let (stdout, stdout_truncated) = text(&output.stdout);
-    let (stderr, stderr_truncated) = text(&output.stderr);
+    let (stdout, stdout_truncated) = output_text(&output.stdout);
+    let (stderr, stderr_truncated) = output_text(&output.stderr);
     let mut entries = vec![
         ("rc", Data::Int(rc)),
         ("stdout", Data::Str(stdout)),
@@ -105,7 +197,7 @@ fn skipped(reason: String) -> Outcome {
     }
 }
 
-fn text(bytes: &[u8]) -> (String, bool) {
+fn output_text(bytes: &[u8]) -> (String, bool) {
     let truncated = bytes.len() > MAX_OUTPUT;
     let kept = bytes.get(..MAX_OUTPUT).unwrap_or(bytes);
     let text = String::from_utf8_lossy(kept);
@@ -119,8 +211,68 @@ fn text(bytes: &[u8]) -> (String, bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, MAX_OUTPUT, run};
+    use super::{Args, MAX_OUTPUT, from_node, run};
+    use ember_model::{Node, Tag, Value};
     use ember_protocol::Data;
+
+    fn node(source: &str) -> Node {
+        ember_yaml::load(source, "tasks.yml").unwrap()
+    }
+
+    fn parse_error(source: &str) -> String {
+        from_node(&node(source)).unwrap_err().to_string()
+    }
+
+    #[test]
+    fn reads_free_form_and_argument_maps() {
+        let args = from_node(&node("echo 'two words' x")).unwrap();
+        assert_eq!(args.argv, ["echo", "two words", "x"]);
+        let args = from_node(&node("{cmd: ls -l, chdir: /tmp, creates: /x, stdin: hi}")).unwrap();
+        assert_eq!(args.argv, ["ls", "-l"]);
+        assert_eq!(args.chdir.as_deref(), Some("/tmp"));
+        assert_eq!(args.creates.as_deref(), Some("/x"));
+        assert_eq!(args.stdin.as_deref(), Some("hi"));
+        let args = from_node(&node("{argv: [a, 'b c', 8080]}")).unwrap();
+        assert_eq!(args.argv, ["a", "b c", "8080"]);
+        assert!(from_node(&node("{argv: [a, true]}")).is_err());
+    }
+
+    #[test]
+    fn wrong_arguments_are_explained() {
+        let message = parse_error("{cmd: ls, chdri: /tmp}");
+        assert!(
+            message.contains("tasks.yml:1:18: `command` has no argument `chdri`"),
+            "{message}"
+        );
+        assert!(message.contains("did you mean `chdir`?"), "{message}");
+        assert!(parse_error("{cmd: ls, argv: [ls]}").contains("not both"));
+        assert!(parse_error("{chdir: /tmp}").contains("needs `cmd` or `argv`"));
+        assert!(parse_error("\"echo 'open\"").contains("unclosed quote"));
+        assert!(parse_error("''").contains("is empty"));
+        assert!(parse_error("{cmd: ls, creates: 1}").contains("must be text"));
+        let message = parse_error("cat /etc/hosts | grep x");
+        assert!(message.contains("`|` is shell syntax"), "{message}");
+        assert!(from_node(&node("echo '|' \\; \"a>b\"")).is_ok());
+        assert!(parse_error("run 2>&1").contains("`>` is shell syntax"));
+    }
+
+    #[test]
+    fn secrets_stay_out_of_command_lines() {
+        let mut task = node("{cmd: mysql -p, stdin: pw}");
+        if let Value::Map(entries) = &mut task.value {
+            entries.get_mut("stdin").unwrap().tag = Some(Tag::Secret);
+        }
+        assert!(from_node(&task).is_ok());
+        let mut task = node("{argv: [mysql, pw]}");
+        if let Value::Map(entries) = &mut task.value {
+            if let Some(Value::List(items)) = entries.get_mut("argv").map(|n| &mut n.value) {
+                items[1].tag = Some(Tag::Secret);
+            }
+        }
+        let message = from_node(&task).unwrap_err().to_string();
+        assert!(message.contains("visible to other users"), "{message}");
+        assert!(message.contains("on `stdin`"), "{message}");
+    }
 
     fn argv(items: &[&str]) -> Args {
         Args {

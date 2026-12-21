@@ -1,8 +1,57 @@
 //! Modules that Ember's agent runs on hosts.
 
+pub mod args;
 pub mod command;
 
-use ember_protocol::{Data, Packed, Reply, from_body};
+use ember_model::{Error, Node};
+use ember_protocol::{Data, Packed, Reply, from_body, to_body};
+
+pub const AVAILABLE: &[&str] = &[command::NAME];
+
+pub const PLANNED: &[&str] = &[
+    "file",
+    "template",
+    "copy",
+    "stat",
+    "shell",
+    "systemd",
+    "apt",
+    "set_fact",
+    "assert",
+    "debug",
+    "fail",
+    "meta",
+    "deb822_repository",
+    "apt_repository",
+    "unarchive",
+    "get_url",
+    "slurp",
+    "find",
+    "blockinfile",
+    "lineinfile",
+    "user",
+    "group",
+    "sysctl",
+    "mount",
+    "authorized_key",
+    "hostname",
+    "timezone",
+    "reboot",
+    "uri",
+];
+
+pub fn prepare(name: &str, args: &Node) -> Result<Vec<u8>, Error> {
+    let encoded = match name {
+        command::NAME => to_body(&command::from_node(args)?),
+        other => {
+            return Err(Error::new(
+                args.origin.clone(),
+                format!("module `{other}` is not available"),
+            ));
+        }
+    };
+    encoded.map_err(|error| Error::new(args.origin.clone(), error.to_string()))
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Outcome {
