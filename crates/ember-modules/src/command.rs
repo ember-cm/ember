@@ -144,9 +144,29 @@ pub fn run(args: Args) -> Result<Outcome, String> {
     if let Some(dir) = &args.chdir {
         command.current_dir(dir);
     }
-    let mut child = command
-        .spawn()
-        .map_err(|error| format!("cannot run `{program}`: {error}"))?;
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            let rc = if error.kind() == std::io::ErrorKind::NotFound {
+                127
+            } else {
+                126
+            };
+            let message = format!("cannot run `{program}`: {error}");
+            return Ok(Outcome {
+                changed: false,
+                failed: true,
+                skipped: None,
+                changes: Vec::new(),
+                data: map(vec![
+                    ("rc", Data::Int(rc)),
+                    ("stdout", Data::Str(String::new())),
+                    ("stderr", Data::Str(message.clone())),
+                    ("msg", Data::Str(message)),
+                ]),
+            });
+        }
+    };
     let writer = match (args.stdin, child.stdin.take()) {
         (Some(input), Some(mut pipe)) => Some(std::thread::spawn(move || {
             let _ = pipe.write_all(input.as_bytes());
@@ -322,11 +342,13 @@ mod tests {
     #[test]
     fn errors_and_large_output() {
         assert!(run(argv(&[])).unwrap_err().contains("needs a program"));
-        let message = run(argv(&["/nonexistent/program"])).unwrap_err();
-        assert!(
-            message.contains("cannot run `/nonexistent/program`"),
-            "{message}"
-        );
+        let missing = run(argv(&["/nonexistent/program"])).unwrap();
+        assert!(missing.failed && !missing.changed);
+        assert_eq!(field(&missing.data, "rc"), &Data::Int(127));
+        assert!(matches!(
+            field(&missing.data, "msg"),
+            Data::Str(message) if message.contains("cannot run `/nonexistent/program`")
+        ));
         let out = run(argv(&["head", "-c", "500000", "/dev/zero"])).unwrap();
         assert_eq!(field(&out.data, "stdout_truncated"), &Data::Bool(true));
         let Data::Str(text) = field(&out.data, "stdout") else {

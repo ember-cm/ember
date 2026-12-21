@@ -699,7 +699,12 @@ fn perform(
                 let ignored = if step.ignore_errors { " (ignored)" } else { "" };
                 match field(&item.result, "rc") {
                     Some(Value::Int(rc)) if *rc != 0 || reason.is_none() => {
-                        format!("failed{ignored} with exit code {rc}")
+                        match field(&item.result, "msg") {
+                            Some(Value::Str(message)) if !step.secret => {
+                                format!("failed{ignored} with exit code {rc}: {message}")
+                            }
+                            _ => format!("failed{ignored} with exit code {rc}"),
+                        }
                     }
                     _ if step.secret => {
                         format!("failed{ignored}: the reason is hidden because the task is secret")

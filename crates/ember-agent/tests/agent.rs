@@ -113,14 +113,16 @@ fn greets_with_its_build_hash_and_runs_commands() {
     };
     assert!(entries.contains(&("stdout".to_owned(), Data::Str("hi".to_owned()))));
 
-    let failure = agent.call(8, &["/nonexistent/program"]);
-    assert_eq!((failure.kind, failure.request), (Kind::Failure, 8));
-    let failure: Failure = from_body(&failure.body).unwrap();
-    assert!(
-        failure.message.contains("cannot run"),
-        "{}",
-        failure.message
-    );
+    let missing = agent.call(8, &["/nonexistent/program"]);
+    assert_eq!((missing.kind, missing.request), (Kind::Reply, 8));
+    let missing: Reply = from_body(&missing.body).unwrap();
+    assert!(missing.failed && !missing.changed);
+    let Data::Map(entries) = missing.data.unpack().unwrap() else {
+        panic!("not a map")
+    };
+    assert!(entries.contains(&("rc".to_owned(), Data::Int(127))));
+    assert!(entries.iter().any(|(key, value)| key == "msg"
+        && matches!(value, Data::Str(text) if text.contains("cannot run"))));
 
     let (ok, stderr) = agent.finish();
     assert!(ok, "{stderr}");
