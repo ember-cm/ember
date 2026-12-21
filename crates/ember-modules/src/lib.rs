@@ -2,14 +2,14 @@
 
 pub mod args;
 pub mod command;
+pub mod file;
 
 use ember_model::{Error, Node};
 use ember_protocol::{Data, Packed, Reply, from_body, to_body};
 
-pub const AVAILABLE: &[&str] = &[command::NAME];
+pub const AVAILABLE: &[&str] = &[command::NAME, file::NAME];
 
 pub const PLANNED: &[&str] = &[
-    "file",
     "template",
     "copy",
     "stat",
@@ -43,6 +43,7 @@ pub const PLANNED: &[&str] = &[
 pub fn prepare(name: &str, args: &Node) -> Result<Vec<u8>, Error> {
     let encoded = match name {
         command::NAME => to_body(&command::from_node(args)?),
+        file::NAME => to_body(&file::from_node(args)?),
         other => {
             return Err(Error::new(
                 args.origin.clone(),
@@ -57,7 +58,21 @@ pub fn prepare(name: &str, args: &Node) -> Result<Vec<u8>, Error> {
 pub struct Outcome {
     pub changed: bool,
     pub failed: bool,
+    pub skipped: Option<String>,
+    pub changes: Vec<String>,
     pub data: Data,
+}
+
+impl Outcome {
+    pub fn skipped(reason: impl Into<String>) -> Self {
+        Self {
+            changed: false,
+            failed: false,
+            skipped: Some(reason.into()),
+            changes: Vec::new(),
+            data: Data::Map(Vec::new()),
+        }
+    }
 }
 
 impl From<Outcome> for Reply {
@@ -65,16 +80,35 @@ impl From<Outcome> for Reply {
         Self {
             changed: outcome.changed,
             failed: outcome.failed,
+            skipped: outcome.skipped,
+            changes: outcome.changes,
             data: Packed::from(outcome.data),
         }
     }
 }
 
-pub fn run(name: &str, args: &[u8]) -> Result<Outcome, String> {
+#[derive(Debug, Default)]
+pub struct Session {
+    overlay: file::Overlay,
+}
+
+impl Session {
+    pub fn run(&mut self, name: &str, args: &[u8], check: bool) -> Result<Outcome, String> {
+        run(name, args, check.then_some(&mut self.overlay))
+    }
+}
+
+fn run(name: &str, args: &[u8], overlay: Option<&mut file::Overlay>) -> Result<Outcome, String> {
     match name {
-        command::NAME => command::run(from_body(args).map_err(|error| error.to_string())?),
+        command::NAME if overlay.is_some() => Ok(Outcome::skipped("check mode")),
+        command::NAME => command::run(decode(args)?),
+        file::NAME => file::run(&decode(args)?, overlay),
         other => Err(format!("unknown module `{other}`")),
     }
+}
+
+fn decode<T: serde::de::DeserializeOwned>(args: &[u8]) -> Result<T, String> {
+    from_body(args).map_err(|error| error.to_string())
 }
 
 pub(crate) fn map(entries: Vec<(&str, Data)>) -> Data {

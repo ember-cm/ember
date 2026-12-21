@@ -37,13 +37,19 @@ pub struct Hello {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Request {
-    Module { name: String, args: Vec<u8> },
+    Module {
+        name: String,
+        args: Vec<u8>,
+        check: bool,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Reply {
     pub changed: bool,
     pub failed: bool,
+    pub skipped: Option<String>,
+    pub changes: Vec<String>,
     pub data: Packed,
 }
 

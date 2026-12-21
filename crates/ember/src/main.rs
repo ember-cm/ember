@@ -48,6 +48,12 @@ enum Command {
     Run {
         /// The playbook to run
         playbook: PathBuf,
+        /// Read the hosts and report what would change, without changing anything
+        #[arg(long)]
+        check: bool,
+        /// Show each change
+        #[arg(long)]
+        diff: bool,
     },
     /// Connect to hosts, start the agent on each and run a command
     Ping {
@@ -89,9 +95,12 @@ fn main() -> ExitCode {
             })
         }
         Command::Check { playbook } => check(&cli.inventory, &playbook),
-        Command::Run { playbook } => {
-            planned(&cli.inventory, &playbook).and_then(|plan| run::run(&plan, &agents()?))
-        }
+        Command::Run {
+            playbook,
+            check,
+            diff,
+        } => planned(&cli.inventory, &playbook)
+            .and_then(|plan| run::run(&plan, &agents()?, run::Options { check, diff })),
         Command::Ping { hosts } => ping(&cli.inventory, &hosts),
         Command::Explain { name, target } => host_vars(&cli.inventory, &target)
             .and_then(|(vars, _)| explain(&vars, &name, &target.host)),
@@ -312,6 +321,7 @@ fn ping_host(
     let request = ember_protocol::Request::Module {
         name: ember_modules::command::NAME.to_owned(),
         args: ember_protocol::to_body(&args).map_err(|error| error.to_string())?,
+        check: false,
     };
     let reply = agent
         .call(&request)

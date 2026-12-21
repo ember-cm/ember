@@ -336,7 +336,7 @@ fn check_reports_every_problem_before_anything_runs() {
         "check_bad.yml:6:13: `when` is not supported yet",
         "unknown module `comand`",
         "did you mean `command`?",
-        "check_bad.yml:9:9: module `file` is not available yet",
+        "check_bad.yml:9:9: module `copy` is not available yet",
         "module `mysql.user` is external",
         "check_bad.yml:12:16: a value is undefined",
         "not defined: `missing`",
@@ -344,8 +344,9 @@ fn check_reports_every_problem_before_anything_runs() {
         "contains a secret, and command lines are visible to other users",
         "`command` has no argument `chdri`",
         "`|` is shell syntax",
+        "check_bad.yml:20:15: `mode` must be quoted",
         "play `Nobody` matches no hosts",
-        "10 problems found; nothing was run",
+        "11 problems found; nothing was run",
     ];
     let mut at = 0;
     for text in expected {
@@ -387,6 +388,10 @@ impl Site {
     }
 
     fn run(&self) -> (bool, String, String) {
+        self.run_with(&[])
+    }
+
+    fn run_with(&self, flags: &[&str]) -> (bool, String, String) {
         let agents = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug");
         assert!(
             agents.join("ember-agent").is_file(),
@@ -397,6 +402,7 @@ impl Site {
             .arg(self.dir.path().join("hosts.yml"))
             .arg("run")
             .arg(self.dir.path().join("site.yml"))
+            .args(flags)
             .env("EMBER_AGENT_DIR", agents)
             .env("XDG_CACHE_HOME", self.cache.path())
             .output()
@@ -440,9 +446,15 @@ fn run_executes_every_task_on_every_host() {
         out.contains("play Local\ntask Greet {{ inventory_hostname }}"),
         "{out}"
     );
-    assert!(out.contains("  one  ok, skipped: `/` exists"), "{out}");
-    assert!(out.contains("  one  ok 1  changed 2  failed 0"), "{out}");
-    assert!(out.contains("  two  ok 1  changed 2  failed 0"), "{out}");
+    assert!(out.contains("  one  skipped: `/` exists"), "{out}");
+    assert!(
+        out.contains("  one  ok 0  changed 2  skipped 1  failed 0"),
+        "{out}"
+    );
+    assert!(
+        out.contains("  two  ok 0  changed 2  skipped 1  failed 0"),
+        "{out}"
+    );
     assert_eq!(site.made(), ["one", "two"]);
 }
 
@@ -465,7 +477,10 @@ fn a_failed_host_stops_while_the_others_go_on() {
         out.contains("  two  failed with exit code 1\n    | no two\n"),
         "{out}"
     );
-    assert!(out.contains("  two  ok 0  changed 0  failed 1"), "{out}");
+    assert!(
+        out.contains("  two  ok 0  changed 0  skipped 0  failed 1"),
+        "{out}"
+    );
     assert!(err.contains("error: 1 host did not finish"), "{err}");
     assert_eq!(site.made(), ["one"]);
 }
@@ -557,28 +572,112 @@ fn run_works_over_ssh_in_the_lab() {
         site.path().join("site.yml"),
         "- hosts: lab
   tasks:
-    - command: mkdir -p /tmp/ember-run
-    - command: hostname
+    - file:
+        path: /tmp/ember-run
+        state: absent
+    - file:
+        path: /tmp/ember-run/releases/r1
+        state: directory
+        mode: '0750'
+        owner: ops
+    - file:
+        path: /tmp/ember-run/current
+        state: link
+        src: releases/r1
     - command:
         cmd: id -un
         stdin: ignored
 ",
     )
     .unwrap();
-    let output = Command::new(env!("CARGO_BIN_EXE_ember"))
-        .arg("-i")
-        .arg(site.path().join("hosts.yml"))
-        .arg("run")
-        .arg(site.path().join("site.yml"))
-        .env("EMBER_AGENT_DIR", agents.path())
-        .output()
-        .unwrap();
-    let out = String::from_utf8(output.stdout).unwrap();
+    let run = |flags: &[&str]| {
+        let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+            .arg("-i")
+            .arg(site.path().join("hosts.yml"))
+            .arg("run")
+            .arg(site.path().join("site.yml"))
+            .args(flags)
+            .env("EMBER_AGENT_DIR", agents.path())
+            .output()
+            .unwrap();
+        let out = String::from_utf8(output.stdout).unwrap();
+        assert!(
+            output.status.success(),
+            "{out}{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        out
+    };
+    let first = run(&[]);
+    assert!(first.contains("connected to 1 of 1 hosts"), "{first}");
+    let checked = run(&["--check", "--diff"]);
     assert!(
-        output.status.success(),
-        "{out}{}",
-        String::from_utf8_lossy(&output.stderr)
+        checked.contains("  lab  ok 0  changed 3  skipped 1  failed 0"),
+        "{checked}"
     );
-    assert!(out.contains("connected to 1 of 1 hosts"), "{out}");
-    assert!(out.contains("  lab  ok 0  changed 3  failed 0"), "{out}");
+    assert!(
+        checked.contains("    ~ mode 0750 of /tmp/ember-run/releases/r1\n"),
+        "{checked}"
+    );
+    assert!(!checked.contains("owner ops"), "{checked}");
+    let again = run(&[]);
+    assert!(
+        again.contains("  lab  ok 0  changed 4  skipped 0  failed 0"),
+        "{again}"
+    );
+}
+
+#[test]
+fn files_are_checked_then_changed_once() {
+    let site = Site::new(
+        "- hosts: one
+  vars:
+    app: '{{ out }}/app'
+  tasks:
+    - file:
+        path: '{{ app }}/releases/r1'
+        state: directory
+        mode: '0750'
+    - file:
+        path: '{{ app }}/current'
+        state: link
+        src: releases/r1
+    - command: echo deployed
+",
+    );
+    let (ok, out, err) = site.run_with(&["--check", "--diff"]);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.starts_with("check mode: hosts are read, nothing is changed"),
+        "{out}"
+    );
+    assert!(out.contains("    ~ create directory "), "{out}");
+    assert!(
+        out.contains("/app/releases/r1\n    ~ mode 0750 of "),
+        "{out}"
+    );
+    assert!(out.contains("  one  skipped: check mode"), "{out}");
+    assert!(out.contains("(check mode)"), "{out}");
+    assert!(site.made().is_empty());
+
+    let (ok, out, err) = site.run_with(&["--diff"]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("/app/current -> releases/r1"), "{out}");
+    assert!(
+        out.contains("  one  ok 0  changed 3  skipped 0  failed 0"),
+        "{out}"
+    );
+    let current = site.dir.path().join("out/app/current");
+    assert_eq!(
+        std::fs::read_link(current).unwrap(),
+        PathBuf::from("releases/r1")
+    );
+
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("  one  ok 2  changed 1  skipped 0  failed 0"),
+        "{out}"
+    );
+    assert!(!out.contains("~"), "{out}");
 }

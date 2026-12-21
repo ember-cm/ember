@@ -8,12 +8,19 @@ use crate::plan::{Plan, Step};
 
 const SHOWN_LINES: usize = 20;
 
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Options {
+    pub check: bool,
+    pub diff: bool,
+}
+
 struct Host {
     name: String,
     connection: Option<Connection>,
     unreachable: Option<String>,
     ok: usize,
     changed: usize,
+    skipped: usize,
     failed: usize,
 }
 
@@ -21,14 +28,19 @@ enum Outcome {
     Done {
         changed: bool,
         failed: bool,
+        skipped: Option<String>,
+        changes: Vec<String>,
         data: Data,
     },
     Refused(String),
     Lost(String),
 }
 
-pub fn run(plan: &Plan, agents: &Agents) -> Result<Vec<String>, String> {
+pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<Vec<String>, String> {
     let started = Instant::now();
+    if options.check {
+        say("check mode: hosts are read, nothing is changed");
+    }
     let mut hosts = connect(plan, agents);
     let width = hosts
         .iter()
@@ -60,17 +72,18 @@ pub fn run(plan: &Plan, agents: &Agents) -> Result<Vec<String>, String> {
                 if same { &first.name } else { &first.title },
                 first.origin
             ));
-            let outcomes = execute(&mut active);
+            let outcomes = execute(&mut active, options.check);
             for ((host, step), outcome) in active.into_iter().zip(outcomes) {
-                for line in record(host, step, outcome, width) {
+                for line in record(host, step, outcome, width, options.diff) {
                     say(&line);
                 }
             }
         }
     }
     let mut lines = vec![format!(
-        "\nsummary after {:.1} s",
-        started.elapsed().as_secs_f64()
+        "\nsummary after {:.1} s{}",
+        started.elapsed().as_secs_f64(),
+        if options.check { " (check mode)" } else { "" }
     )];
     let mut troubled = 0;
     for host in hosts {
@@ -91,8 +104,8 @@ pub fn run(plan: &Plan, agents: &Agents) -> Result<Vec<String>, String> {
             troubled += 1;
         }
         lines.push(format!(
-            "  {name}  ok {}  changed {}  failed {}",
-            host.ok, host.changed, host.failed
+            "  {name}  ok {}  changed {}  skipped {}  failed {}",
+            host.ok, host.changed, host.skipped, host.failed
         ));
     }
     if troubled == 0 {
@@ -150,6 +163,7 @@ fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
             unreachable,
             ok: 0,
             changed: 0,
+            skipped: 0,
             failed: 0,
         });
     }
@@ -165,7 +179,7 @@ fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
     hosts
 }
 
-fn execute(active: &mut [(&mut Host, &Step)]) -> Vec<Outcome> {
+fn execute(active: &mut [(&mut Host, &Step)], check: bool) -> Vec<Outcome> {
     std::thread::scope(|scope| {
         let handles: Vec<_> = active
             .iter_mut()
@@ -173,7 +187,7 @@ fn execute(active: &mut [(&mut Host, &Step)]) -> Vec<Outcome> {
                 let connection = host.connection.as_mut();
                 let step: &Step = step;
                 scope.spawn(move || match connection {
-                    Some(connection) => call(connection, step),
+                    Some(connection) => call(connection, step, check),
                     None => Outcome::Lost("not connected".to_owned()),
                 })
             })
@@ -189,16 +203,19 @@ fn execute(active: &mut [(&mut Host, &Step)]) -> Vec<Outcome> {
     })
 }
 
-fn call(connection: &mut Connection, step: &Step) -> Outcome {
+fn call(connection: &mut Connection, step: &Step, check: bool) -> Outcome {
     let request = Request::Module {
         name: step.module.clone(),
         args: step.args.clone(),
+        check,
     };
     match connection.call(&request) {
         Ok(Ok(reply)) => match reply.data.unpack() {
             Ok(data) => Outcome::Done {
                 changed: reply.changed,
                 failed: reply.failed,
+                skipped: reply.skipped,
+                changes: reply.changes,
                 data,
             },
             Err(error) => Outcome::Lost(format!("the agent sent broken data: {error}")),
@@ -208,25 +225,34 @@ fn call(connection: &mut Connection, step: &Step) -> Outcome {
     }
 }
 
-fn record(host: &mut Host, step: &Step, outcome: Outcome, width: usize) -> Vec<String> {
+fn record(host: &mut Host, step: &Step, outcome: Outcome, width: usize, diff: bool) -> Vec<String> {
     let name = format!("{:width$}", host.name);
     match outcome {
         Outcome::Done {
             failed: false,
-            changed,
-            data,
+            skipped: Some(reason),
+            ..
         } => {
-            let status = if changed {
+            host.skipped += 1;
+            vec![format!("  {name}  skipped: {reason}")]
+        }
+        Outcome::Done {
+            failed: false,
+            changed,
+            changes,
+            ..
+        } => {
+            let mut lines = vec![if changed {
                 host.changed += 1;
-                "changed"
+                format!("  {name}  changed")
             } else {
                 host.ok += 1;
-                "ok"
-            };
-            match text(&data, "skipped_reason") {
-                Some(reason) => vec![format!("  {name}  {status}, skipped: {reason}")],
-                None => vec![format!("  {name}  {status}")],
+                format!("  {name}  ok")
+            }];
+            if diff && !step.secret {
+                lines.extend(changes.iter().map(|change| format!("    ~ {change}")));
             }
+            lines
         }
         Outcome::Done { data, .. } => {
             stop(host);

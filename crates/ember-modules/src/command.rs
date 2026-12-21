@@ -118,14 +118,14 @@ pub fn run(args: Args) -> Result<Outcome, String> {
         .as_deref()
         .filter(|path| Path::new(path).exists())
     {
-        return Ok(skipped(format!("`{path}` exists")));
+        return Ok(Outcome::skipped(format!("`{path}` exists")));
     }
     if let Some(path) = args
         .removes
         .as_deref()
         .filter(|path| !Path::new(path).exists())
     {
-        return Ok(skipped(format!("`{path}` does not exist")));
+        return Ok(Outcome::skipped(format!("`{path}` does not exist")));
     }
     let (program, rest) = args
         .argv
@@ -180,21 +180,10 @@ pub fn run(args: Args) -> Result<Outcome, String> {
     Ok(Outcome {
         changed: true,
         failed: rc != 0,
+        skipped: None,
+        changes: Vec::new(),
         data: map(entries),
     })
-}
-
-fn skipped(reason: String) -> Outcome {
-    Outcome {
-        changed: false,
-        failed: false,
-        data: map(vec![
-            ("rc", Data::Int(0)),
-            ("stdout", Data::Str(String::new())),
-            ("stderr", Data::Str(String::new())),
-            ("skipped_reason", Data::Str(reason)),
-        ]),
-    }
 }
 
 fn output_text(bytes: &[u8]) -> (String, bool) {

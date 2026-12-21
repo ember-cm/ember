@@ -31,6 +31,7 @@ fn serve(mut input: impl Read, mut output: impl Write) -> Result<(), String> {
         &to_body(&hello).map_err(|e| e.to_string())?,
     )?;
     let mut decoder = Decoder::new();
+    let mut session = ember_modules::Session::default();
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
         let read = input
@@ -45,16 +46,20 @@ fn serve(mut input: impl Read, mut output: impl Write) -> Result<(), String> {
         }
         decoder.push(buffer.get(..read).unwrap_or_default());
         while let Some(frame) = decoder.next_frame().map_err(|error| error.to_string())? {
-            handle(&mut output, frame)?;
+            handle(&mut output, &mut session, frame)?;
         }
     }
 }
 
-fn handle(output: &mut impl Write, frame: Frame) -> Result<(), String> {
+fn handle(
+    output: &mut impl Write,
+    session: &mut ember_modules::Session,
+    frame: Frame,
+) -> Result<(), String> {
     match frame.kind {
         Kind::Request => {
             let request: Request = from_body(&frame.body).map_err(|error| error.to_string())?;
-            let (kind, body) = match answer(request) {
+            let (kind, body) = match answer(session, request) {
                 Ok(reply) => (Kind::Reply, to_body(&reply)),
                 Err(message) => (Kind::Failure, to_body(&Failure { message })),
             };
@@ -70,9 +75,9 @@ fn handle(output: &mut impl Write, frame: Frame) -> Result<(), String> {
     }
 }
 
-fn answer(request: Request) -> Result<Reply, String> {
+fn answer(session: &mut ember_modules::Session, request: Request) -> Result<Reply, String> {
     match request {
-        Request::Module { name, args } => ember_modules::run(&name, &args).map(Reply::from),
+        Request::Module { name, args, check } => session.run(&name, &args, check).map(Reply::from),
     }
 }
 

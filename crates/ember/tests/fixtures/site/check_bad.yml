@@ -5,8 +5,8 @@
     - command: echo hi
       when: true
     - comand: echo typo
-    - file:
-        path: /tmp/x
+    - copy:
+        dest: /tmp/x
     - mysql.user:
         name: app
     - command: "echo {{ missing }}"
@@ -15,5 +15,8 @@
         cmd: ls
         chdri: /tmp
     - command: cat /etc/hosts | grep web
+    - file:
+        path: /srv/app
+        mode: 0o755
 - name: Nobody
   hosts: nosuchgroup

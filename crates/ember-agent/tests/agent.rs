@@ -69,6 +69,7 @@ impl Agent {
         let body = to_body(&Request::Module {
             name: "command".to_owned(),
             args: to_body(&args).unwrap(),
+            check: false,
         })
         .unwrap();
         self.send(Kind::Request, request, body);
@@ -132,6 +133,7 @@ fn unknown_modules_fail_without_ending_the_agent() {
     let body = to_body(&Request::Module {
         name: "nope".to_owned(),
         args: Vec::new(),
+        check: false,
     })
     .unwrap();
     agent.send(Kind::Request, 1, body);

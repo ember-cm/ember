@@ -533,6 +533,7 @@ mod tests {
         };
         let reply = connection
             .call(&Request::Module {
+                check: false,
                 name: command::NAME.to_owned(),
                 args: to_body(&args).unwrap(),
             })
