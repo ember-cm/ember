@@ -337,7 +337,6 @@ fn check_accepts_a_valid_playbook() {
 fn check_reports_every_problem_before_anything_runs() {
     let err = stderr(&["check", &fixture("check_bad.yml")]);
     let expected = [
-        "check_bad.yml:3:11: `become` is not supported yet",
         "check_bad.yml:6:15: no handler answers to `restart`",
         "unknown module `comand`",
         "did you mean `command`?",
@@ -351,7 +350,7 @@ fn check_reports_every_problem_before_anything_runs() {
         "`|` is shell syntax",
         "check_bad.yml:20:15: `mode` must be quoted",
         "play `Nobody` matches no hosts",
-        "11 problems found; nothing was run",
+        "10 problems found; nothing was run",
     ];
     let mut at = 0;
     for text in expected {
@@ -1545,6 +1544,157 @@ fn check_reports_missing_hostvars_and_keeps_secrets() {
         "hint: `hostvars['two']` has no `ipp`; it holds the host's inventory variables only",
         "site.yml:5:16: `cmd` contains a secret",
         "3 problems found",
+    ];
+    let mut at = 0;
+    for text in expected {
+        let found = err[at..].find(text);
+        assert!(found.is_some(), "missing {text:?} in order in:\n{err}");
+        at += found.unwrap_or(0);
+    }
+}
+
+struct LabSite {
+    agents: tempfile::TempDir,
+    site: tempfile::TempDir,
+}
+
+impl LabSite {
+    fn new(playbook: &str) -> Self {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let agent = root.join("target/x86_64-unknown-linux-musl/debug/ember-agent");
+        assert!(
+            agent.is_file(),
+            "build it first: cargo build -p ember-agent --target x86_64-unknown-linux-musl"
+        );
+        let agents = tempfile::tempdir().unwrap();
+        std::fs::copy(&agent, agents.path().join("ember-agent-x86_64")).unwrap();
+        let site = tempfile::tempdir().unwrap();
+        let config = root.join("lab/.state/ssh_config").canonicalize().unwrap();
+        write(site.path(), "hosts.yml", "all:\n  hosts:\n    lab:\n");
+        write(
+            site.path(),
+            "ember.yml",
+            "id: 00000000-0000-4000-8000-1ab000000001\n",
+        );
+        write(
+            site.path(),
+            "host_vars/lab.yml",
+            &format!(
+                "connection:\n  host: ember-target\n  ssh_options: [-F, '{}']\n",
+                config.display()
+            ),
+        );
+        write(site.path(), "site.yml", playbook);
+        Self { agents, site }
+    }
+
+    fn run(&self, flags: &[&str]) -> (bool, String, String) {
+        let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+            .arg("-i")
+            .arg(self.site.path().join("hosts.yml"))
+            .arg("run")
+            .arg(self.site.path().join("site.yml"))
+            .args(flags)
+            .env("EMBER_AGENT_DIR", self.agents.path())
+            .output()
+            .unwrap();
+        (
+            output.status.success(),
+            String::from_utf8(output.stdout).unwrap(),
+            String::from_utf8(output.stderr).unwrap(),
+        )
+    }
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn become_runs_tasks_as_other_users_in_the_lab() {
+    let lab = LabSite::new(
+        "- hosts: lab
+  become: true
+  vars:
+    someone: nobody
+  tasks:
+    - command: id -un
+      register: plain
+      changed_when: false
+    - command: id -un
+      become_user: '{{ someone }}'
+      register: other
+      changed_when: false
+    - command: id -un
+      become: false
+      register: own
+      changed_when: false
+    - block:
+        - command: id -un
+          register: inner
+          changed_when: false
+      become_user: '{{ plain.stdout | replace(\"root\", \"daemon\") }}'
+    - command:
+        argv: [test, '{{ [plain.stdout, other.stdout, own.stdout, inner.stdout] | join(\",\") }}', '=', 'root,nobody,ops,daemon']
+      changed_when: false
+",
+    );
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("  lab  ok 5  changed 0"), "{out}");
+    let listing = std::process::Command::new("ssh")
+        .arg("-F")
+        .arg(
+            PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("../../lab/.state/ssh_config")
+                .canonicalize()
+                .unwrap(),
+        )
+        .arg("ember-target")
+        .arg("stat -c '%U %a %n' /var/cache/ember /var/cache/ember/agent-*")
+        .output()
+        .unwrap();
+    let listing = String::from_utf8(listing.stdout).unwrap();
+    let lines: Vec<&str> = listing.lines().collect();
+    assert!(lines.len() >= 2, "{listing}");
+    assert_eq!(lines[0], "root 755 /var/cache/ember");
+    assert!(
+        lines[1..].iter().all(|line| line.starts_with("root 755 ")),
+        "{listing}"
+    );
+}
+
+#[test]
+fn check_reports_become_mistakes() {
+    let site = Site::new(
+        "- hosts: one
+  become: yes please
+  tasks:
+    - command: 'true'
+      become_user: -rf
+    - command: 'true'
+      become: true
+      become_method: su
+    - command: 'true'
+      become: true
+      become_user: '{{ [1] }}'
+    - command: 'true'
+      become: true
+      become_user: '{{ \"bad name\" }}'
+",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+        .arg("-i")
+        .arg(site.dir.path().join("hosts.yml"))
+        .arg("check")
+        .arg(site.dir.path().join("site.yml"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    let expected = [
+        "site.yml:2:11: `become` must be true or false",
+        "site.yml:5:20: `-rf` is not a user name",
+        "site.yml:8:22: only `sudo` is supported as `become_method` for now",
+        "site.yml:11:20: `become_user` must be a user name",
+        "site.yml:14:20: `bad name` is not a user name",
+        "5 problems found",
     ];
     let mut at = 0;
     for text in expected {

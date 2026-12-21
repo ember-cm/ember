@@ -158,8 +158,21 @@ fn control_dir() -> PathBuf {
 }
 
 const CACHE: &str = "${XDG_CACHE_HOME:-$HOME/.cache}/ember";
+const SHARED: &str = "/var/cache/ember";
 
-fn start_script(agents: &Agents) -> String {
+pub fn valid_user(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && name
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'-' | b'.'))
+}
+
+fn cache(user: Option<&str>) -> &'static str {
+    if user.is_some() { SHARED } else { CACHE }
+}
+
+fn start_script(agents: &Agents, user: Option<&str>) -> String {
     let mut cases = String::new();
     for binary in &agents.binaries {
         let pattern = match binary.arch.as_str() {
@@ -168,17 +181,29 @@ fn start_script(agents: &Agents) -> String {
         };
         let _ = write!(cases, "{pattern}) h={};; ", binary.hash);
     }
+    let dir = cache(user);
+    let run = match user {
+        Some(user) => format!("sudo -n -H -u {user} -- \"$f\""),
+        None => "\"$f\"".to_owned(),
+    };
     format!(
         "sh -c 'a=$(uname -m); case $a in {cases}*) echo {UNSUPPORTED}$a; exit 3;; esac; \
-         f={CACHE}/agent-$h; if [ -x \"$f\" ]; then exec \"$f\"; fi; echo {NEED}$a; exit 3'"
+         f={dir}/agent-$h; if [ -x \"$f\" ]; then exec {run}; fi; echo {NEED}$a; exit 3'"
     )
 }
 
-fn upload_script(hash: &str) -> String {
-    format!(
-        "sh -c 'umask 077; d={CACHE}; mkdir -p \"$d\" && t=$(mktemp \"$d/.agent.XXXXXX\") && \
-         {{ cat > \"$t\" && chmod 700 \"$t\" && mv -f \"$t\" \"$d/agent-{hash}\" || {{ rm -f \"$t\"; exit 1; }}; }}'"
-    )
+fn upload_script(hash: &str, user: Option<&str>) -> String {
+    match user {
+        None => format!(
+            "sh -c 'umask 077; d={CACHE}; mkdir -p \"$d\" && t=$(mktemp \"$d/.agent.XXXXXX\") && \
+             {{ cat > \"$t\" && chmod 700 \"$t\" && mv -f \"$t\" \"$d/agent-{hash}\" || {{ rm -f \"$t\"; exit 1; }}; }}'"
+        ),
+        Some(_) => format!(
+            "sudo -n -- sh -c 'umask 022; d={SHARED}; mkdir -p \"$d\" && chown 0:0 \"$d\" && chmod 755 \"$d\" && \
+             t=$(mktemp \"$d/.agent.XXXXXX\") && \
+             {{ cat > \"$t\" && chmod 755 \"$t\" && mv -f \"$t\" \"$d/agent-{hash}\" || {{ rm -f \"$t\"; exit 1; }}; }}'"
+        ),
+    }
 }
 
 fn hash(bytes: &[u8]) -> String {
@@ -207,8 +232,19 @@ enum Start {
 
 impl Connection {
     pub fn open(transport: &Transport, agents: &Agents) -> Result<Self, String> {
+        Self::open_as(transport, agents, None)
+    }
+
+    pub fn open_as(
+        transport: &Transport,
+        agents: &Agents,
+        user: Option<&str>,
+    ) -> Result<Self, String> {
         let host = transport.name();
-        match start(transport, agents)? {
+        if let Some(user) = user.filter(|user| !valid_user(user)) {
+            return Err(format!("{host}: `{user}` is not a user name"));
+        }
+        match start(transport, agents, user)? {
             Start::Ready(connection) => Ok(connection),
             Start::Need(arch) => {
                 let binary = agents.for_arch(&arch).ok_or_else(|| {
@@ -217,14 +253,15 @@ impl Connection {
                         agents.architectures()
                     )
                 })?;
-                upload(transport, binary)?;
-                match start(transport, agents)? {
+                upload(transport, binary, user)?;
+                match start(transport, agents, user)? {
                     Start::Ready(mut connection) => {
                         connection.uploaded = true;
                         Ok(connection)
                     }
                     Start::Need(_) => Err(format!(
-                        "{host}: the agent was uploaded but cannot be started from {CACHE}"
+                        "{host}: the agent was uploaded but cannot be started from {}",
+                        cache(user)
                     )),
                 }
             }
@@ -329,10 +366,10 @@ fn collect(mut stream: impl Read + Send + 'static) -> JoinHandle<String> {
     })
 }
 
-fn start(transport: &Transport, agents: &Agents) -> Result<Start, String> {
+fn start(transport: &Transport, agents: &Agents, user: Option<&str>) -> Result<Start, String> {
     let host = transport.name().to_owned();
     let mut child = transport
-        .command(&start_script(agents))
+        .command(&start_script(agents, user))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -362,6 +399,9 @@ fn start(transport: &Transport, agents: &Agents) -> Result<Start, String> {
                 "{host}: no agent for `{arch}`; available: {}",
                 agents.architectures()
             ));
+        }
+        if let Some(user) = user {
+            return Err(become_failure(&host, user, &errors));
         }
         return Err(failure_message(
             &format!("{host}: the agent did not start"),
@@ -408,8 +448,9 @@ fn start(transport: &Transport, agents: &Agents) -> Result<Start, String> {
             "{host}: {}",
             connection.lost(&format!(
                 "the cached agent has hash {}, which matches none of this controller's agents; \
-                 remove {CACHE}/agent-* on the host",
-                hello.build
+                 remove {}/agent-* on the host",
+                hello.build,
+                cache(user)
             ))
         ));
     }
@@ -417,7 +458,16 @@ fn start(transport: &Transport, agents: &Agents) -> Result<Start, String> {
     Ok(Start::Ready(connection))
 }
 
-fn upload(transport: &Transport, binary: &AgentBinary) -> Result<(), String> {
+fn become_failure(host: &str, user: &str, errors: &str) -> String {
+    if errors.contains("password is required") {
+        return format!(
+            "{host}: sudo asks for a password to become `{user}`\n  hint: Ember uses passwordless sudo only for now"
+        );
+    }
+    failure_message(&format!("{host}: cannot become `{user}` with sudo"), errors)
+}
+
+fn upload(transport: &Transport, binary: &AgentBinary, user: Option<&str>) -> Result<(), String> {
     let host = transport.name();
     let bytes = std::fs::read(&binary.path)
         .map_err(|error| format!("cannot read `{}`: {error}", binary.path.display()))?;
@@ -428,7 +478,7 @@ fn upload(transport: &Transport, binary: &AgentBinary) -> Result<(), String> {
         ));
     }
     let mut child = transport
-        .command(&upload_script(&binary.hash))
+        .command(&upload_script(&binary.hash, user))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
@@ -447,6 +497,8 @@ fn upload(transport: &Transport, binary: &AgentBinary) -> Result<(), String> {
             Some(Err(error)) => Err(format!("{host}: cannot send the agent: {error}")),
             _ => Ok(()),
         }
+    } else if let Some(user) = user {
+        Err(become_failure(host, user, &errors))
     } else {
         Err(failure_message(
             &format!("{host}: cannot store the agent in {CACHE}"),
@@ -552,7 +604,12 @@ mod tests {
     #[test]
     fn scripts_stay_on_one_line_without_characters_that_login_shells_treat_specially() {
         let agents = Lab::new().agents();
-        for script in [start_script(&agents), upload_script("abc")] {
+        for script in [
+            start_script(&agents, None),
+            start_script(&agents, Some("www-data")),
+            upload_script("abc", None),
+            upload_script("abc", Some("root")),
+        ] {
             assert!(!script.contains('\n'), "{script}");
             assert!(!script.contains('!'), "{script}");
             assert!(!script.contains('\\'), "{script}");

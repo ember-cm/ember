@@ -15,8 +15,6 @@ const NOT_YET: &[&str] = &[
     "until",
     "retries",
     "delay",
-    "become",
-    "become_user",
     "check_mode",
     "environment",
     "delegate_to",
@@ -24,6 +22,66 @@ const NOT_YET: &[&str] = &[
     "vars",
     "any_errors_fatal",
 ];
+
+#[derive(Clone, Debug, Default)]
+pub struct Inherited {
+    when: Vec<Node>,
+    elevate: Option<bool>,
+    user: Option<Node>,
+}
+
+impl Inherited {
+    fn keyword(&mut self, key: &str, value: &Node) -> Option<Result<(), Error>> {
+        Some(match (key, &value.value) {
+            ("become", Value::Bool(flag)) => {
+                self.elevate = Some(*flag);
+                Ok(())
+            }
+            ("become", _) => Err(Error::new(
+                value.origin.clone(),
+                "`become` must be true or false",
+            )),
+            ("become_user", Value::Str(name)) => {
+                if !ember_template::has_template(name) && !crate::connection::valid_user(name) {
+                    return Some(Err(Error::new(
+                        value.origin.clone(),
+                        format!("`{name}` is not a user name"),
+                    )));
+                }
+                self.user = Some(value.clone());
+                Ok(())
+            }
+            ("become_user", _) => Err(Error::new(
+                value.origin.clone(),
+                "`become_user` must be a user name",
+            )),
+            ("become_method", Value::Str(method)) if method == "sudo" => Ok(()),
+            ("become_method", _) => Err(Error::new(
+                value.origin.clone(),
+                "only `sudo` is supported as `become_method` for now",
+            )),
+            _ => return None,
+        })
+    }
+
+    fn user(&self, origin: &Origin) -> Option<Node> {
+        if self.elevate != Some(true) {
+            return None;
+        }
+        Some(self.user.clone().unwrap_or_else(|| Node {
+            value: Value::Str("root".to_owned()),
+            tag: None,
+            origin: origin.clone(),
+        }))
+    }
+
+    fn without_when(&self) -> Self {
+        Self {
+            when: Vec::new(),
+            ..self.clone()
+        }
+    }
+}
 
 #[derive(Debug)]
 pub struct Plan {
@@ -45,6 +103,7 @@ pub struct PlayPlan {
 pub struct HostPlan {
     pub host: String,
     pub facts: bool,
+    pub users: Vec<String>,
     pub destination: Destination,
     pub vars: Map,
 }
@@ -72,6 +131,7 @@ pub struct Step {
     pub role: Option<String>,
     pub handler: Option<Handler>,
     pub flush: bool,
+    pub run_as: Option<Node>,
     pub notify: Vec<(String, Origin)>,
     pub notifies: Vec<usize>,
     pub notices: Vec<Notice>,
@@ -223,9 +283,13 @@ fn play_plan(
     problems: &mut Problems,
 ) -> Option<PlayPlan> {
     let name = play.name.clone().unwrap_or_else(|| play.hosts.join(", "));
+    let mut inherited = Inherited::default();
     for (key, value) in &play.keywords {
-        if key != "tags" {
-            problems.error(&not_yet(key, value), None);
+        match inherited.keyword(key, value) {
+            Some(Ok(())) => {}
+            Some(Err(error)) => problems.error(&error, None),
+            None if key == "tags" => {}
+            None => problems.error(&not_yet(key, value), None),
         }
     }
     if let Some(first) = play.needs.first() {
@@ -246,23 +310,35 @@ fn play_plan(
         _ => PathBuf::from("."),
     };
     let mut steps = Vec::new();
-    collect(&root, &play.pre_tasks, &[], &mut steps, problems);
+    collect(&root, &play.pre_tasks, &inherited, &mut steps, problems);
+    let mut role_privileges: Vec<(String, Inherited)> = Vec::new();
     for role in play.roles.iter().filter(|role| !role.imported) {
-        let mut when = Vec::new();
+        let mut entry = inherited.clone();
         for (key, value) in &role.keywords {
+            match entry.keyword(key, value) {
+                Some(Ok(())) => continue,
+                Some(Err(error)) => {
+                    problems.error(&error, None);
+                    continue;
+                }
+                None => {}
+            }
             match key.as_str() {
                 "when" => match conditions(value) {
-                    Ok(found) => when.extend(found),
+                    Ok(found) => entry.when.extend(found),
                     Err(error) => problems.error(&error, None),
                 },
                 "tags" => {}
                 _ => problems.error(&not_yet(key, value), None),
             }
         }
-        collect(&root, &role.tasks, &when, &mut steps, problems);
+        collect(&root, &role.tasks, &entry, &mut steps, problems);
+        if !role_privileges.iter().any(|(name, _)| *name == role.name) {
+            role_privileges.push((role.name.clone(), entry.without_when()));
+        }
     }
-    collect(&root, &play.tasks, &[], &mut steps, problems);
-    collect(&root, &play.post_tasks, &[], &mut steps, problems);
+    collect(&root, &play.tasks, &inherited, &mut steps, problems);
+    collect(&root, &play.post_tasks, &inherited, &mut steps, problems);
     let file = root.join(&*play.origin.file);
     let file = file
         .canonicalize()
@@ -281,7 +357,14 @@ fn play_plan(
             scopes.push(scope);
         }
     }
-    let mut handlers = handlers(&root, play, &playbook, problems);
+    let mut handlers = handlers(
+        &root,
+        play,
+        &playbook,
+        &inherited.without_when(),
+        &role_privileges,
+        problems,
+    );
     notifications(&mut steps, &mut handlers, problems);
     let mut host_plans = Vec::new();
     for host in hosts {
@@ -306,7 +389,7 @@ fn play_plan(
 fn collect(
     root: &Path,
     tasks: &[Task],
-    inherited: &[Node],
+    inherited: &Inherited,
     steps: &mut Vec<Step>,
     problems: &mut Problems,
 ) {
@@ -328,19 +411,27 @@ fn collect(
                 }
             }
             Task::Block(block) => {
-                let mut when = inherited.to_vec();
-                block_checks(block, &mut when, problems);
-                collect(root, &block.block, &when, steps, problems);
+                let mut inner = inherited.clone();
+                block_checks(block, &mut inner, problems);
+                collect(root, &block.block, &inner, steps, problems);
             }
         }
     }
 }
 
-fn block_checks(block: &Block, when: &mut Vec<Node>, problems: &mut Problems) {
+fn block_checks(block: &Block, inherited: &mut Inherited, problems: &mut Problems) {
     for (key, value) in &block.keywords {
+        match inherited.keyword(key, value) {
+            Some(Ok(())) => continue,
+            Some(Err(error)) => {
+                problems.error(&error, None);
+                continue;
+            }
+            None => {}
+        }
         match key.as_str() {
             "when" => match conditions(value) {
-                Ok(found) => when.extend(found),
+                Ok(found) => inherited.when.extend(found),
                 Err(error) => problems.error(&error, None),
             },
             "tags" => {}
@@ -357,13 +448,15 @@ fn block_checks(block: &Block, when: &mut Vec<Node>, problems: &mut Problems) {
     }
 }
 
-fn step(root: &Path, task: &ModuleTask, inherited: &[Node]) -> Result<Step, Vec<Error>> {
+fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, Vec<Error>> {
     let mut errors = Vec::new();
+    let mut privilege = inherited.clone();
     let mut step = Step {
         root: root.to_path_buf(),
         role: role_of(&task.origin),
         handler: None,
         flush: false,
+        run_as: None,
         notify: Vec::new(),
         notifies: Vec::new(),
         notices: Vec::new(),
@@ -376,7 +469,7 @@ fn step(root: &Path, task: &ModuleTask, inherited: &[Node]) -> Result<Step, Vec<
         origin: task.origin.clone(),
         module: task.module.clone(),
         args: task.args.clone(),
-        when: inherited.to_vec(),
+        when: inherited.when.clone(),
         items: None,
         loop_var: "item".to_owned(),
         index_var: None,
@@ -388,6 +481,12 @@ fn step(root: &Path, task: &ModuleTask, inherited: &[Node]) -> Result<Step, Vec<
         secret: false,
     };
     for (key, value) in &task.keywords {
+        if let Some(result) = privilege.keyword(key, value) {
+            if let Err(error) = result {
+                errors.push(error);
+            }
+            continue;
+        }
         let result = match key.as_str() {
             "when" => conditions(value).map(|found| step.when.extend(found)),
             "changed_when" => conditions(value).map(|found| step.changed_when = found),
@@ -473,6 +572,7 @@ fn step(root: &Path, task: &ModuleTask, inherited: &[Node]) -> Result<Step, Vec<
             }
         }
     }
+    step.run_as = privilege.user(&task.origin);
     if errors.is_empty() {
         Ok(step)
     } else {
@@ -617,6 +717,7 @@ fn host_plan(
     let before = problems.found.len();
     let deferred = std::cell::Cell::new(false);
     let facts;
+    let mut users: Vec<String> = Vec::new();
     {
         let templar = Templar::new(&vars).with_hosts(std::sync::Arc::clone(hostvars));
         templar.bind_shape("facts", ember_modules::facts::shape());
@@ -629,6 +730,30 @@ fn host_plan(
                 continue;
             }
             check_step(&templar, step, &deferred, &mut report);
+            if let Some(node) = &step.run_as {
+                templar.forget_shapes();
+                match templar.render(node) {
+                    Ok(Some(Node {
+                        value: Value::Str(name),
+                        ..
+                    })) if !templar.used_shapes() => {
+                        if !crate::connection::valid_user(&name) {
+                            report(Error::new(
+                                node.origin.clone(),
+                                format!("`{name}` is not a user name"),
+                            ));
+                        } else if !users.contains(&name) {
+                            users.push(name);
+                        }
+                    }
+                    Ok(Some(_)) if !templar.used_shapes() => report(Error::new(
+                        node.origin.clone(),
+                        "`become_user` must be a user name",
+                    )),
+                    Ok(_) => {}
+                    Err(error) => report(error),
+                }
+            }
             for name in set_names(step) {
                 registered.retain(|(known, _)| *known != name);
                 registered.push((name, Shape::Unknown));
@@ -646,6 +771,7 @@ fn host_plan(
     (problems.found.len() == before).then(|| HostPlan {
         host: host.to_owned(),
         facts,
+        users,
         destination,
         vars,
     })
@@ -811,7 +937,14 @@ fn names(node: &Node) -> Result<Vec<(String, Origin)>, Error> {
         .collect()
 }
 
-fn handlers(root: &Path, play: &Play, playbook: &str, problems: &mut Problems) -> Vec<Step> {
+fn handlers(
+    root: &Path,
+    play: &Play,
+    playbook: &str,
+    inherited: &Inherited,
+    roles: &[(String, Inherited)],
+    problems: &mut Problems,
+) -> Vec<Step> {
     let mut seen_roles: Vec<&str> = Vec::new();
     let mut lists: Vec<(&[Task], Option<&str>)> = Vec::new();
     for role in &play.roles {
@@ -833,7 +966,10 @@ fn handlers(root: &Path, play: &Play, playbook: &str, problems: &mut Problems) -
                 }
                 continue;
             };
-            let mut step = match step(root, task, &[]) {
+            let privilege = role
+                .and_then(|role| roles.iter().find(|(name, _)| name == role))
+                .map_or(inherited, |(_, privilege)| privilege);
+            let mut step = match step(root, task, privilege) {
                 Ok(step) => step,
                 Err(errors) => {
                     for error in errors {

@@ -35,6 +35,8 @@ struct Host {
     notified: std::collections::BTreeSet<usize>,
     registered: Vec<(String, Node, bool)>,
     gathered: bool,
+    transport: Transport,
+    elevated: Vec<(String, Connection)>,
     tally: Tally,
 }
 
@@ -97,12 +99,12 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<Vec<String>
         gather(play, &mut hosts, width);
         for step in &play.steps {
             if step.flush {
-                flush(play, &mut hosts, options, width);
+                flush(play, &mut hosts, agents, options, width);
             } else {
-                execute(play, step, &mut hosts, options, width);
+                execute(play, step, &mut hosts, agents, options, width);
             }
         }
-        flush(play, &mut hosts, options, width);
+        flush(play, &mut hosts, agents, options, width);
     }
     let mut lines = vec![format!(
         "\nsummary after {:.1} s{}",
@@ -162,19 +164,53 @@ fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
         }
     }
     let started = Instant::now();
-    let opened: Vec<Result<(Connection, Vec<Pending>), String>> = std::thread::scope(|scope| {
+    type Opened = (Connection, Vec<Pending>, Vec<(String, Connection)>);
+    let opened: Vec<Result<Opened, String>> = std::thread::scope(|scope| {
         let handles: Vec<_> = destinations
             .iter()
             .map(|destination| {
                 let transport = Transport::to((*destination).clone());
                 let name = destination.name.clone();
                 let project = plan.project.id.as_str();
+                let mut users: Vec<&str> = Vec::new();
+                for planned in plan.plays.iter().flat_map(|play| &play.hosts) {
+                    if planned.host == name {
+                        for user in &planned.users {
+                            if !users.contains(&user.as_str()) {
+                                users.push(user);
+                            }
+                        }
+                    }
+                }
                 scope.spawn(move || {
                     let mut connection = Connection::open(&transport, agents)?;
                     let pending = pending(&mut connection, project, &[], &[]).map_err(|error| {
                         format!("{name}: cannot read pending handlers: {error}")
                     })?;
-                    Ok((connection, pending))
+                    let opened: Vec<Result<Connection, String>> = std::thread::scope(|inner| {
+                        let handles: Vec<_> = users
+                            .iter()
+                            .map(|user| {
+                                let transport = &transport;
+                                inner.spawn(move || {
+                                    Connection::open_as(transport, agents, Some(user))
+                                })
+                            })
+                            .collect();
+                        handles
+                            .into_iter()
+                            .map(|handle| {
+                                handle
+                                    .join()
+                                    .unwrap_or_else(|_| Err("the become thread failed".to_owned()))
+                            })
+                            .collect()
+                    });
+                    let mut elevated = Vec::new();
+                    for (user, opened) in users.iter().zip(opened) {
+                        elevated.push(((*user).to_owned(), opened?));
+                    }
+                    Ok((connection, pending, elevated))
                 })
             })
             .collect();
@@ -189,11 +225,11 @@ fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
     });
     let mut hosts = Vec::new();
     for (destination, result) in destinations.into_iter().zip(opened) {
-        let (connection, pending, unreachable) = match result {
-            Ok((connection, pending)) => (Some(connection), pending, None),
+        let (connection, pending, elevated, unreachable) = match result {
+            Ok((connection, pending, elevated)) => (Some(connection), pending, elevated, None),
             Err(error) => {
                 say(&format!("unreachable: {error}"));
-                (None, Vec::new(), Some(error))
+                (None, Vec::new(), Vec::new(), Some(error))
             }
         };
         hosts.push(Host {
@@ -202,6 +238,8 @@ fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
             unreachable,
             registered: Vec::new(),
             gathered: false,
+            transport: Transport::to(destination.clone()),
+            elevated,
             project: plan.project.id.clone(),
             pending,
             notified: std::collections::BTreeSet::new(),
@@ -292,13 +330,20 @@ fn facts(connection: &mut Connection) -> Result<Node, String> {
     Ok(to_node(&data, &origin))
 }
 
-fn flush(play: &PlayPlan, hosts: &mut [Host], options: Options, width: usize) {
+fn flush(play: &PlayPlan, hosts: &mut [Host], agents: &Agents, options: Options, width: usize) {
     for handler in &play.handlers {
-        execute(play, handler, hosts, options, width);
+        execute(play, handler, hosts, agents, options, width);
     }
 }
 
-fn execute(play: &PlayPlan, step: &Step, hosts: &mut [Host], options: Options, width: usize) {
+fn execute(
+    play: &PlayPlan,
+    step: &Step,
+    hosts: &mut [Host],
+    agents: &Agents,
+    options: Options,
+    width: usize,
+) {
     let index = step.handler.as_ref().map(|info| info.index);
     let mut active: Vec<(&mut Host, &HostPlan)> = hosts
         .iter_mut()
@@ -322,7 +367,7 @@ fn execute(play: &PlayPlan, step: &Step, hosts: &mut [Host], options: Options, w
                 let host: &mut Host = host;
                 let vars = &planned.vars;
                 let hostvars = &play.hostvars;
-                scope.spawn(move || perform(host, vars, hostvars, step, options, width))
+                scope.spawn(move || perform(host, vars, hostvars, agents, step, options, width))
             })
             .collect();
         handles
@@ -502,12 +547,13 @@ fn perform(
     host: &mut Host,
     vars: &Map,
     hostvars: &std::sync::Arc<ember_template::Hosts>,
+    agents: &Agents,
     step: &Step,
     options: Options,
     width: usize,
 ) -> Report {
     let shown = format!("{:width$}", host.name);
-    let Some(connection) = host.connection.as_mut() else {
+    if host.connection.is_none() {
         return Report {
             name: step.title.clone(),
             lines: Vec::new(),
@@ -529,42 +575,56 @@ fn perform(
         .unwrap_or_else(|| step.title.clone());
     let mut items = Vec::new();
     let mut lost = None;
-    match &step.items {
-        None => match run_item(&templar, step, connection, options) {
-            Ok(item) => items.push(item),
-            Err(message) => lost = Some(message),
-        },
-        Some(list) => match templar.render(list) {
-            Err(error) => items.push(Item::failed(error.to_string(), &step.origin)),
-            Ok(None) => {}
+    let user = match &step.run_as {
+        None => Ok(None),
+        Some(node) => match templar.render(node) {
             Ok(Some(Node {
-                value: Value::List(values),
-                tag,
+                value: Value::Str(user),
                 ..
-            })) => {
-                let secret = step.secret || tag.is_some();
-                for (index, value) in values.iter().enumerate() {
-                    templar.bind(&step.loop_var, value, secret);
-                    if let Some(index_var) = &step.index_var {
-                        templar.bind(index_var, &plan::int(index, &step.origin), false);
-                    }
-                    match run_item(&templar, step, connection, options) {
-                        Ok(mut item) => {
-                            item.label = Some(label(&templar, step, value, secret));
-                            insert(&mut item.result, &step.loop_var, value.clone());
-                            items.push(item);
+            })) => Ok(Some(user)),
+            Ok(_) => Err("`become_user` must be a user name".to_owned()),
+            Err(error) => Err(error.to_string()),
+        },
+    };
+    match user.and_then(|user| connection_for(host, user.as_deref(), agents)) {
+        Err(message) => items.push(Item::failed(message, &step.origin)),
+        Ok(connection) => match &step.items {
+            None => match run_item(&templar, step, connection, options) {
+                Ok(item) => items.push(item),
+                Err(message) => lost = Some(message),
+            },
+            Some(list) => match templar.render(list) {
+                Err(error) => items.push(Item::failed(error.to_string(), &step.origin)),
+                Ok(None) => {}
+                Ok(Some(Node {
+                    value: Value::List(values),
+                    tag,
+                    ..
+                })) => {
+                    let secret = step.secret || tag.is_some();
+                    for (index, value) in values.iter().enumerate() {
+                        templar.bind(&step.loop_var, value, secret);
+                        if let Some(index_var) = &step.index_var {
+                            templar.bind(index_var, &plan::int(index, &step.origin), false);
                         }
-                        Err(message) => {
-                            lost = Some(message);
-                            break;
+                        match run_item(&templar, step, connection, options) {
+                            Ok(mut item) => {
+                                item.label = Some(label(&templar, step, value, secret));
+                                insert(&mut item.result, &step.loop_var, value.clone());
+                                items.push(item);
+                            }
+                            Err(message) => {
+                                lost = Some(message);
+                                break;
+                            }
                         }
                     }
                 }
-            }
-            Ok(Some(other)) => items.push(Item::failed(
-                format!("`loop` must be a list, not {}", kind(&other.value)),
-                &step.origin,
-            )),
+                Ok(Some(other)) => items.push(Item::failed(
+                    format!("`loop` must be a list, not {}", kind(&other.value)),
+                    &step.origin,
+                )),
+            },
         },
     }
     if lost.is_some() {
@@ -1088,6 +1148,28 @@ fn details(result: &Node, secret: bool) -> Vec<String> {
 
 fn say(line: &str) {
     let _ = writeln!(std::io::stdout().lock(), "{line}");
+}
+
+fn connection_for<'a>(
+    host: &'a mut Host,
+    user: Option<&str>,
+    agents: &Agents,
+) -> Result<&'a mut Connection, String> {
+    let Some(user) = user else {
+        return host
+            .connection
+            .as_mut()
+            .ok_or_else(|| "not connected".to_owned());
+    };
+    if !host.elevated.iter().any(|(known, _)| known == user) {
+        let connection = Connection::open_as(&host.transport, agents, Some(user))?;
+        host.elevated.push((user.to_owned(), connection));
+    }
+    host.elevated
+        .iter_mut()
+        .find(|(known, _)| known == user)
+        .map(|(_, connection)| connection)
+        .ok_or_else(|| "the become agent is gone".to_owned())
 }
 
 #[cfg(test)]
