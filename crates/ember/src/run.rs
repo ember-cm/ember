@@ -6,7 +6,7 @@ use ember_protocol::{Data, Request};
 use ember_template::Templar;
 
 use crate::connection::{Agents, Connection, Destination, Transport};
-use crate::plan::{self, HostPlan, Plan, Step};
+use crate::plan::{self, HostPlan, Plan, PlayPlan, Step};
 
 const SHOWN_LINES: usize = 20;
 const LABEL_WIDTH: usize = 60;
@@ -30,6 +30,8 @@ struct Host {
     name: String,
     connection: Option<Connection>,
     unreachable: Option<String>,
+    pending: Vec<String>,
+    notified: std::collections::BTreeSet<usize>,
     registered: Vec<(String, Node, bool)>,
     tally: Tally,
 }
@@ -70,61 +72,28 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<Vec<String>
         .unwrap_or(0);
     for play in &plan.plays {
         say(&format!("\nplay {}", play.name));
-        for step in &play.steps {
-            let mut active: Vec<(&mut Host, &HostPlan)> = hosts
-                .iter_mut()
-                .filter(|host| host.connection.is_some())
-                .filter_map(|host| {
-                    let planned = play
-                        .hosts
-                        .iter()
-                        .find(|planned| planned.host == host.name)?;
-                    Some((host, planned))
-                })
-                .collect();
-            if active.is_empty() {
-                break;
-            }
-            let reports: Vec<Report> = std::thread::scope(|scope| {
-                let handles: Vec<_> = active
-                    .iter_mut()
-                    .map(|(host, planned)| {
-                        let host: &mut Host = host;
-                        let vars = &planned.vars;
-                        scope.spawn(move || perform(host, vars, step, options, width))
-                    })
-                    .collect();
-                handles
-                    .into_iter()
-                    .map(|handle| {
-                        handle.join().unwrap_or_else(|_| Report {
-                            name: step.title.clone(),
-                            lines: Vec::new(),
-                            lost: Some("the task thread failed".to_owned()),
-                        })
-                    })
-                    .collect()
-            });
-            let first = reports.first().map(|report| report.name.as_str());
-            let same = reports
-                .iter()
-                .all(|report| Some(report.name.as_str()) == first);
-            say(&format!(
-                "task {}  ({})",
-                first.filter(|_| same).unwrap_or(&step.title),
-                step.origin
-            ));
-            for ((host, _), report) in active.iter_mut().zip(reports) {
-                for line in &report.lines {
-                    say(line);
-                }
-                if let Some(message) = report.lost {
-                    say(&format!("  {:width$}  unreachable: {message}", host.name));
-                    host.unreachable = Some(message);
-                    host.connection = None;
+        for host in &mut hosts {
+            host.notified.clear();
+            if play.hosts.iter().any(|planned| planned.host == host.name) {
+                for info in play
+                    .handlers
+                    .iter()
+                    .filter_map(|handler| handler.handler.as_ref())
+                {
+                    if host.pending.contains(&info.key) {
+                        host.notified.insert(info.index);
+                    }
                 }
             }
         }
+        for step in &play.steps {
+            if step.flush {
+                flush(play, &mut hosts, options, width);
+            } else {
+                execute(play, step, &mut hosts, options, width);
+            }
+        }
+        flush(play, &mut hosts, options, width);
     }
     let mut lines = vec![format!(
         "\nsummary after {:.1} s{}",
@@ -184,12 +153,19 @@ fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
         }
     }
     let started = Instant::now();
-    let opened: Vec<Result<Connection, String>> = std::thread::scope(|scope| {
+    let opened: Vec<Result<(Connection, Vec<String>), String>> = std::thread::scope(|scope| {
         let handles: Vec<_> = destinations
             .iter()
             .map(|destination| {
                 let transport = Transport::to((*destination).clone());
-                scope.spawn(move || Connection::open(&transport, agents))
+                let name = destination.name.clone();
+                scope.spawn(move || {
+                    let mut connection = Connection::open(&transport, agents)?;
+                    let pending = pending(&mut connection, &[], &[]).map_err(|error| {
+                        format!("{name}: cannot read pending handlers: {error}")
+                    })?;
+                    Ok((connection, pending))
+                })
             })
             .collect();
         handles
@@ -203,11 +179,11 @@ fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
     });
     let mut hosts = Vec::new();
     for (destination, result) in destinations.into_iter().zip(opened) {
-        let (connection, unreachable) = match result {
-            Ok(connection) => (Some(connection), None),
+        let (connection, pending, unreachable) = match result {
+            Ok((connection, pending)) => (Some(connection), pending, None),
             Err(error) => {
                 say(&format!("unreachable: {error}"));
-                (None, Some(error))
+                (None, Vec::new(), Some(error))
             }
         };
         hosts.push(Host {
@@ -215,6 +191,8 @@ fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
             connection,
             unreachable,
             registered: Vec::new(),
+            pending,
+            notified: std::collections::BTreeSet::new(),
             tally: Tally::default(),
         });
     }
@@ -228,6 +206,97 @@ fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
         started.elapsed().as_millis()
     ));
     hosts
+}
+
+fn flush(play: &PlayPlan, hosts: &mut [Host], options: Options, width: usize) {
+    for handler in &play.handlers {
+        execute(play, handler, hosts, options, width);
+    }
+}
+
+fn execute(play: &PlayPlan, step: &Step, hosts: &mut [Host], options: Options, width: usize) {
+    let index = step.handler.as_ref().map(|info| info.index);
+    let mut active: Vec<(&mut Host, &HostPlan)> = hosts
+        .iter_mut()
+        .filter(|host| host.connection.is_some())
+        .filter(|host| index.is_none_or(|index| host.notified.contains(&index)))
+        .filter_map(|host| {
+            let planned = play
+                .hosts
+                .iter()
+                .find(|planned| planned.host == host.name)?;
+            Some((host, planned))
+        })
+        .collect();
+    if active.is_empty() {
+        return;
+    }
+    let reports: Vec<Report> = std::thread::scope(|scope| {
+        let handles: Vec<_> = active
+            .iter_mut()
+            .map(|(host, planned)| {
+                let host: &mut Host = host;
+                let vars = &planned.vars;
+                scope.spawn(move || perform(host, vars, step, options, width))
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle.join().unwrap_or_else(|_| Report {
+                    name: step.title.clone(),
+                    lines: Vec::new(),
+                    lost: Some("the task thread failed".to_owned()),
+                })
+            })
+            .collect()
+    });
+    let first = reports.first().map(|report| report.name.as_str());
+    let same = reports
+        .iter()
+        .all(|report| Some(report.name.as_str()) == first);
+    let shown = match &step.handler {
+        Some(info) => match &step.role {
+            Some(role) => format!("handler {role}.{}", info.name),
+            None => format!("handler {}", info.name),
+        },
+        None => format!("task {}", first.filter(|_| same).unwrap_or(&step.title)),
+    };
+    say(&format!("{shown}  ({})", step.origin));
+    for ((host, _), report) in active.iter_mut().zip(reports) {
+        for line in &report.lines {
+            say(line);
+        }
+        if let Some(message) = report.lost {
+            say(&format!("  {:width$}  unreachable: {message}", host.name));
+            host.unreachable = Some(message);
+            host.connection = None;
+        }
+    }
+}
+
+fn pending(
+    connection: &mut Connection,
+    add: &[String],
+    clear: &[String],
+) -> Result<Vec<String>, String> {
+    let request = Request::Pending {
+        add: add.to_vec(),
+        clear: clear.to_vec(),
+    };
+    let reply = connection
+        .call(&request)?
+        .map_err(|failure| failure.message)?;
+    match reply.data.unpack().map_err(|error| error.to_string())? {
+        Data::List(items) => Ok(items
+            .into_iter()
+            .filter_map(|item| match item {
+                Data::Str(key) => Some(key),
+                _ => None,
+            })
+            .collect()),
+        _ => Err("the agent sent an unexpected list of pending handlers".to_owned()),
+    }
 }
 
 fn perform(host: &mut Host, vars: &Map, step: &Step, options: Options, width: usize) -> Report {
@@ -373,6 +442,31 @@ fn perform(host: &mut Host, vars: &Map, step: &Step, options: Options, width: us
         } else if options.diff && !step.secret {
             lines.extend(item.changes.iter().map(|change| format!("    ~ {change}")));
             lines.extend(item.diff.iter().cloned());
+        }
+    }
+    if status == Status::Changed && !step.notifies.is_empty() {
+        host.notified.extend(step.notifies.iter().copied());
+        if !options.check {
+            if let Some(connection) = host.connection.as_mut() {
+                if let Err(message) = pending(connection, &step.notify_keys, &[]) {
+                    lines.push(format!(
+                        "  {shown}  could not remember the notified handlers: {message}"
+                    ));
+                }
+            }
+        }
+    }
+    if let (Some(info), false) = (&step.handler, status == Status::Failed) {
+        host.notified.remove(&info.index);
+        if !options.check {
+            host.pending.retain(|key| *key != info.key);
+            if let Some(connection) = host.connection.as_mut() {
+                if let Err(message) = pending(connection, &[], std::slice::from_ref(&info.key)) {
+                    lines.push(format!(
+                        "  {shown}  could not clear the pending handler: {message}"
+                    ));
+                }
+            }
         }
     }
     let tally = &mut host.tally;

@@ -177,11 +177,8 @@ impl Loader {
         let pre_tasks = self.tasks(map.shift_remove("pre_tasks"), dir, false)?;
         let tasks = self.tasks(map.shift_remove("tasks"), dir, false)?;
         let post_tasks = self.tasks(map.shift_remove("post_tasks"), dir, false)?;
-        let mut handlers = self.tasks(map.shift_remove("handlers"), dir, true)?;
+        let handlers = self.tasks(map.shift_remove("handlers"), dir, true)?;
         roles.append(&mut self.imported);
-        for role in &roles {
-            handlers.extend(role.handlers.iter().cloned());
-        }
         Ok(Play {
             name,
             hosts,

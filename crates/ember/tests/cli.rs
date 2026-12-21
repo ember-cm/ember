@@ -333,7 +333,7 @@ fn check_reports_every_problem_before_anything_runs() {
     let err = stderr(&["check", &fixture("check_bad.yml")]);
     let expected = [
         "check_bad.yml:3:11: `become` is not supported yet",
-        "check_bad.yml:6:15: `notify` is not supported yet",
+        "check_bad.yml:6:15: no handler answers to `restart`",
         "unknown module `comand`",
         "did you mean `command`?",
         "check_bad.yml:9:9: module `systemd` is not available yet",
@@ -405,6 +405,7 @@ impl Site {
             .args(flags)
             .env("EMBER_AGENT_DIR", agents)
             .env("XDG_CACHE_HOME", self.cache.path())
+            .env("XDG_STATE_HOME", self.cache.path().join("state"))
             .output()
             .unwrap();
         (
@@ -588,9 +589,13 @@ fn run_works_over_ssh_in_the_lab() {
         content: '{{ \"line\\n\" * 20000 }}'
         dest: /tmp/ember-run/current/big
         mode: '0600'
+      notify: big changed
     - command:
         cmd: id -un
         stdin: ignored
+  handlers:
+    - name: big changed
+      command: test -s /tmp/ember-run/current/big
 ",
     )
     .unwrap();
@@ -616,7 +621,7 @@ fn run_works_over_ssh_in_the_lab() {
     assert!(first.contains("connected to 1 of 1 hosts"), "{first}");
     let checked = run(&["--check", "--diff"]);
     assert!(
-        checked.contains("  lab  ok 0  changed 4  skipped 1  failed 0"),
+        checked.contains("  lab  ok 0  changed 4  skipped 2  failed 0"),
         "{checked}"
     );
     assert!(
@@ -626,7 +631,7 @@ fn run_works_over_ssh_in_the_lab() {
     assert!(!checked.contains("owner ops"), "{checked}");
     let again = run(&[]);
     assert!(
-        again.contains("  lab  ok 0  changed 5  skipped 0  failed 0"),
+        again.contains("  lab  ok 0  changed 6  skipped 0  failed 0"),
         "{again}"
     );
 }
@@ -987,4 +992,183 @@ fn check_finds_missing_sources_and_template_mistakes() {
     assert!(err.contains("not defined: `motd_line`"), "{err}");
     assert!(err.contains("cannot find `missing.conf`; looked for roles/motd/files/missing.conf, roles/motd/missing.conf"), "{err}");
     assert!(err.contains("2 problems found"), "{err}");
+}
+
+fn web_site(tasks: &str) -> Site {
+    let site = Site::new(
+        "- hosts: one
+  roles:
+    - web
+    - app
+",
+    );
+    let root = site.dir.path();
+    write(root, "roles/web/tasks/main.yml", tasks);
+    write(
+        root,
+        "roles/web/handlers/main.yml",
+        "- name: restart
+  command:
+    argv: [touch, '{{ out }}/web-restarted']
+  notify: report
+- name: report
+  command: 'true'
+- name: reload
+  listen: config changed
+  command:
+    argv: [touch, '{{ out }}/web-reloaded']
+",
+    );
+    write(
+        root,
+        "roles/app/tasks/main.yml",
+        "- command: 'true'\n  changed_when: false\n",
+    );
+    write(
+        root,
+        "roles/app/handlers/main.yml",
+        "- name: restart
+  command:
+    argv: [touch, '{{ out }}/app-restarted']
+",
+    );
+    site
+}
+
+#[test]
+fn handlers_run_once_at_the_end_and_only_when_notified() {
+    let site = web_site(
+        "- copy:
+    content: one
+    dest: '{{ out }}/config'
+  notify: [restart, config changed]
+- copy:
+    content: two
+    dest: '{{ out }}/other'
+  notify: [restart, app.restart]
+- command: 'true'
+  changed_when: false
+  notify: restart
+",
+    );
+    let (ok, out, err) = site.run_with(&["--check"]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("handler web.restart"), "{out}");
+    assert!(site.made().is_empty());
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    let order: Vec<&str> = out
+        .lines()
+        .filter(|line| line.starts_with("handler "))
+        .map(|line| line.split("  ").next().unwrap_or_default())
+        .collect();
+    assert_eq!(
+        order,
+        [
+            "handler web.restart",
+            "handler web.report",
+            "handler web.reload",
+            "handler app.restart"
+        ]
+    );
+    assert_eq!(
+        site.made(),
+        [
+            "app-restarted",
+            "config",
+            "other",
+            "web-reloaded",
+            "web-restarted"
+        ]
+    );
+    for marker in ["app-restarted", "web-reloaded", "web-restarted"] {
+        std::fs::remove_file(site.dir.path().join("out").join(marker)).unwrap();
+    }
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    assert!(!out.contains("handler "), "{out}");
+    assert_eq!(site.made(), ["config", "other"]);
+}
+
+#[test]
+fn notified_handlers_survive_a_failed_run() {
+    let site = web_site(
+        "- copy:
+    content: new
+    dest: '{{ out }}/config'
+  notify: restart
+- command: test -e '{{ out }}/fixed'
+- meta: flush_handlers
+- command: 'true'
+",
+    );
+    let (ok, out, _) = site.run();
+    assert!(!ok);
+    assert!(!out.contains("handler "), "{out}");
+    assert_eq!(site.made(), ["config"]);
+    std::fs::write(site.dir.path().join("out/fixed"), "").unwrap();
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("task copy  (roles/web/tasks/main.yml:1:3)\n  one  ok\n"),
+        "{out}"
+    );
+    assert!(out.contains("  one  changed\nhandler web.restart"), "{out}");
+    assert!(site.made().contains(&"web-restarted".to_owned()));
+    std::fs::remove_file(site.dir.path().join("out/web-restarted")).unwrap();
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    assert!(!out.contains("handler "), "{out}");
+}
+
+#[test]
+fn check_resolves_every_notify() {
+    let site = web_site(
+        "- command: 'true'
+  notify: handler.web.restart
+- command: 'true'
+  notify: restat
+- command: 'true'
+  notify: '{{ which }}'
+- command: 'true'
+  notify: other.restart
+- meta: end_play
+",
+    );
+    write(
+        site.dir.path(),
+        "site.yml",
+        "- hosts: one
+  roles: [web, app]
+  handlers:
+    - name: unused
+      command: 'true'
+",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+        .arg("-i")
+        .arg(site.dir.path().join("hosts.yml"))
+        .arg("check")
+        .arg(site.dir.path().join("site.yml"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    let expected = [
+        "roles/web/tasks/main.yml:2:11: no handler answers to `handler.web.restart`",
+        "did you mean `restart` or `app.restart`?",
+        "roles/web/tasks/main.yml:4:11: no handler answers to `restat`",
+        "handlers are named within their role",
+        "roles/web/tasks/main.yml:6:11: handler names cannot be templated",
+        "roles/web/tasks/main.yml:8:11: no handler answers to `other.restart`",
+        "did you mean `restart` or `app.restart`?",
+        "roles/web/tasks/main.yml:9:9: `meta: end_play` is not supported yet",
+        "site.yml:4:7: handler `unused` is never notified",
+        "6 problems found",
+    ];
+    let mut at = 0;
+    for text in expected {
+        let found = err[at..].find(text);
+        assert!(found.is_some(), "missing {text:?} in order in:\n{err}");
+        at += found.unwrap_or(0);
+    }
 }

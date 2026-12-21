@@ -10,7 +10,6 @@ use crate::connection::Destination;
 use crate::{builtins, destination, scope};
 
 const NOT_YET: &[&str] = &[
-    "notify",
     "until",
     "retries",
     "delay",
@@ -22,7 +21,6 @@ const NOT_YET: &[&str] = &[
     "run_once",
     "vars",
     "any_errors_fatal",
-    "listen",
 ];
 
 #[derive(Debug)]
@@ -34,6 +32,7 @@ pub struct Plan {
 pub struct PlayPlan {
     pub name: String,
     pub steps: Vec<Step>,
+    pub handlers: Vec<Step>,
     pub hosts: Vec<HostPlan>,
 }
 
@@ -45,8 +44,22 @@ pub struct HostPlan {
 }
 
 #[derive(Debug)]
+pub struct Handler {
+    pub index: usize,
+    pub key: String,
+    pub name: String,
+    pub listen: Vec<String>,
+}
+
+#[derive(Debug)]
 pub struct Step {
     pub root: PathBuf,
+    pub role: Option<String>,
+    pub handler: Option<Handler>,
+    pub flush: bool,
+    pub notify: Vec<(String, Origin)>,
+    pub notifies: Vec<usize>,
+    pub notify_keys: Vec<String>,
     pub title: String,
     pub name: Option<Node>,
     pub origin: Origin,
@@ -224,16 +237,24 @@ fn play_plan(
     }
     collect(&root, &play.tasks, &[], &mut steps, problems);
     collect(&root, &play.post_tasks, &[], &mut steps, problems);
+    let playbook = path.file_name().map_or_else(
+        || "playbook".to_owned(),
+        |name| name.to_string_lossy().into_owned(),
+    );
+    let mut handlers = handlers(&root, play, &playbook, problems);
+    notifications(&mut steps, &mut handlers, problems);
     let mut host_plans = Vec::new();
     for host in hosts {
         let shapes = registered.entry(host.to_owned()).or_default();
-        if let Some(plan) = host_plan(inventory, path, play, host, &steps, shapes, problems) {
+        let all: Vec<&Step> = steps.iter().chain(&handlers).collect();
+        if let Some(plan) = host_plan(inventory, path, play, host, &all, shapes, problems) {
             host_plans.push(plan);
         }
     }
     Some(PlayPlan {
         name,
         steps,
+        handlers,
         hosts: host_plans,
     })
 }
@@ -248,7 +269,8 @@ fn collect(
     for task in tasks {
         match task {
             Task::Module(task) => {
-                if !ember_modules::AVAILABLE.contains(&task.module.as_str()) {
+                if task.module != META && !ember_modules::AVAILABLE.contains(&task.module.as_str())
+                {
                     problems.error(&unavailable(task), None);
                 }
                 match step(root, task, inherited) {
@@ -294,6 +316,12 @@ fn step(root: &Path, task: &ModuleTask, inherited: &[Node]) -> Result<Step, Vec<
     let mut errors = Vec::new();
     let mut step = Step {
         root: root.to_path_buf(),
+        role: role_of(&task.origin),
+        handler: None,
+        flush: false,
+        notify: Vec::new(),
+        notifies: Vec::new(),
+        notify_keys: Vec::new(),
         title: task.name.clone().unwrap_or_else(|| task.module.clone()),
         name: task.name.as_ref().map(|name| Node {
             value: Value::Str(name.clone()),
@@ -328,10 +356,25 @@ fn step(root: &Path, task: &ModuleTask, inherited: &[Node]) -> Result<Step, Vec<
             "ignore_errors" => flag(value, "ignore_errors").map(|on| step.ignore_errors = on),
             "secret" => flag(value, "secret").map(|on| step.secret = on),
             "tags" => Ok(()),
+            "notify" => names(value).map(|found| step.notify = found),
+            "listen" => Ok(()),
             _ => Err(not_yet(key, value)),
         };
         if let Err(error) = result {
             errors.push(error);
+        }
+    }
+    if task.module == META {
+        match &task.args.value {
+            Value::Str(action) if action == "flush_handlers" => step.flush = true,
+            Value::Str(action) => errors.push(Error::new(
+                task.args.origin.clone(),
+                format!("`meta: {action}` is not supported yet"),
+            )),
+            _ => errors.push(Error::new(
+                task.args.origin.clone(),
+                "`meta` takes an action such as `flush_handlers`",
+            )),
         }
     }
     if step.items.is_none() {
@@ -471,7 +514,7 @@ fn host_plan(
     path: &Path,
     play: &Play,
     host: &str,
-    steps: &[Step],
+    steps: &[&Step],
     registered: &mut Vec<(String, Shape)>,
     problems: &mut Problems,
 ) -> Option<HostPlan> {
@@ -498,6 +541,9 @@ fn host_plan(
         }
         let mut report = |error: Error| problems.error(&error, Some(host));
         for step in steps {
+            if step.flush {
+                continue;
+            }
             check_step(&templar, step, &mut report);
             if let Some(name) = &step.register {
                 let shape = step.result_shape();
@@ -619,4 +665,277 @@ pub fn empty(origin: &Origin) -> Node {
         tag: None,
         origin: origin.clone(),
     }
+}
+
+const META: &str = "meta";
+
+fn role_of(origin: &Origin) -> Option<String> {
+    let parts: Vec<&str> = Path::new(&*origin.file)
+        .components()
+        .filter_map(|part| part.as_os_str().to_str())
+        .collect();
+    parts.windows(3).rev().find_map(|window| match window {
+        ["roles", role, "tasks" | "handlers"] => Some((*role).to_owned()),
+        _ => None,
+    })
+}
+
+fn names(node: &Node) -> Result<Vec<(String, Origin)>, Error> {
+    let items = match &node.value {
+        Value::List(items) => items.iter().collect(),
+        _ => vec![node],
+    };
+    items
+        .into_iter()
+        .map(|item| match &item.value {
+            Value::Str(name) if ember_template::has_template(name) => Err(Error::new(
+                item.origin.clone(),
+                "handler names cannot be templated",
+            )),
+            Value::Str(name) if !name.is_empty() => Ok((name.clone(), item.origin.clone())),
+            _ => Err(Error::new(
+                item.origin.clone(),
+                "`notify` takes a handler name or a list of them",
+            )),
+        })
+        .collect()
+}
+
+fn handlers(root: &Path, play: &Play, playbook: &str, problems: &mut Problems) -> Vec<Step> {
+    let mut seen_roles: Vec<&str> = Vec::new();
+    let mut lists: Vec<(&[Task], Option<&str>)> = Vec::new();
+    for role in &play.roles {
+        if !seen_roles.contains(&role.name.as_str()) {
+            seen_roles.push(&role.name);
+            lists.push((&role.handlers, Some(&role.name)));
+        }
+    }
+    lists.push((&play.handlers, None));
+    let mut out: Vec<Step> = Vec::new();
+    for (tasks, role) in lists {
+        for task in tasks {
+            let Task::Module(task) = task else {
+                if let Task::Block(block) = task {
+                    problems.add(
+                        format!("{}: blocks are not supported in handlers", block.origin),
+                        None,
+                    );
+                }
+                continue;
+            };
+            let mut step = match step(root, task, &[]) {
+                Ok(step) => step,
+                Err(errors) => {
+                    for error in errors {
+                        problems.error(&error, None);
+                    }
+                    continue;
+                }
+            };
+            if step.flush {
+                problems.add(
+                    format!("{}: a handler cannot flush handlers", task.origin),
+                    None,
+                );
+                continue;
+            }
+            step.role = role.map(str::to_owned);
+            let Some(name) = task.name.clone() else {
+                problems.add(format!("{}: a handler needs a name", task.origin), None);
+                continue;
+            };
+            if ember_template::has_template(&name) {
+                problems.add(
+                    format!("{}: handler names cannot be templated", task.origin),
+                    None,
+                );
+                continue;
+            }
+            let listen = match task.keywords.get("listen") {
+                Some(node) => match names(node) {
+                    Ok(found) => found.into_iter().map(|(name, _)| name).collect(),
+                    Err(error) => {
+                        problems.error(&error, None);
+                        continue;
+                    }
+                },
+                None => Vec::new(),
+            };
+            if out
+                .iter()
+                .any(|other| other.role == step.role && other.title == name)
+            {
+                problems.add(
+                    format!(
+                        "{}: handler `{name}` is defined twice in {}",
+                        task.origin,
+                        role.map_or_else(
+                            || "this play".to_owned(),
+                            |role| format!("role `{role}`")
+                        )
+                    ),
+                    None,
+                );
+                continue;
+            }
+            let key = match role {
+                Some(role) => format!("role/{role}/{name}"),
+                None => format!("playbook/{playbook}/{name}"),
+            };
+            step.handler = Some(Handler {
+                index: out.len(),
+                key,
+                name,
+                listen,
+            });
+            out.push(step);
+        }
+    }
+    out
+}
+
+fn answers(handler: &Step, role: Option<&str>, name: &str) -> bool {
+    handler.role.as_deref() == role
+        && handler
+            .handler
+            .as_ref()
+            .is_some_and(|info| info.name == name || info.listen.iter().any(|topic| topic == name))
+}
+
+fn resolve(handlers: &[Step], from: Option<&str>, name: &str) -> Vec<usize> {
+    let find = |role: Option<&str>, wanted: &str| -> Vec<usize> {
+        handlers
+            .iter()
+            .enumerate()
+            .filter(|(_, handler)| answers(handler, role, wanted))
+            .map(|(index, _)| index)
+            .collect()
+    };
+    if let Some(role) = from {
+        let found = find(Some(role), name);
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    if let Some((role, rest)) = name.split_once('.') {
+        let found = find(Some(role), rest);
+        if !found.is_empty() {
+            return found;
+        }
+    }
+    find(None, name)
+}
+
+fn missing(handlers: &[Step], from: Option<&str>, name: &str, origin: &Origin) -> Error {
+    let error = Error::new(origin.clone(), format!("no handler answers to `{name}`"));
+    let last = name.rsplit('.').next().unwrap_or(name);
+    let mut near: Vec<String> = Vec::new();
+    for wanted in [name, last] {
+        for handler in handlers {
+            let Some(info) = handler.handler.as_ref() else {
+                continue;
+            };
+            if info.name != wanted && !info.listen.iter().any(|topic| topic == wanted) {
+                continue;
+            }
+            let shown = match handler.role.as_deref() {
+                Some(role) if Some(role) != from => format!("{role}.{wanted}"),
+                _ => wanted.to_owned(),
+            };
+            if shown != name && !near.contains(&shown) {
+                near.push(shown);
+            }
+        }
+        if !near.is_empty() {
+            break;
+        }
+    }
+    match near.as_slice() {
+        [] => error.hint(
+            "handlers are named within their role: `restart` inside the role, `nginx.restart` from elsewhere",
+        ),
+        found => error.hint(format!("did you mean `{}`?", found.join("` or `"))),
+    }
+}
+
+fn notifications(steps: &mut [Step], handlers: &mut [Step], problems: &mut Problems) {
+    let mut used = vec![false; handlers.len()];
+    let keys: Vec<String> = handlers
+        .iter()
+        .map(|handler| {
+            handler
+                .handler
+                .as_ref()
+                .map(|info| info.key.clone())
+                .unwrap_or_default()
+        })
+        .collect();
+    let found: Vec<Vec<usize>> = steps
+        .iter()
+        .map(|step| links(step, None, handlers, &mut used, problems))
+        .collect();
+    for (step, found) in steps.iter_mut().zip(found) {
+        apply(step, found, &keys);
+    }
+    let found: Vec<Vec<usize>> = handlers
+        .iter()
+        .enumerate()
+        .map(|(index, handler)| links(handler, Some(index), handlers, &mut used, problems))
+        .collect();
+    for (handler, found) in handlers.iter_mut().zip(found) {
+        apply(handler, found, &keys);
+    }
+    for (index, handler) in handlers.iter().enumerate() {
+        let notified = used.get(index).copied().unwrap_or(true);
+        if !notified && handler.role.is_none() {
+            problems.add(
+                format!(
+                    "{}: handler `{}` is never notified",
+                    handler.origin, handler.title
+                ),
+                None,
+            );
+        }
+    }
+}
+
+fn links(
+    step: &Step,
+    me: Option<usize>,
+    handlers: &[Step],
+    used: &mut [bool],
+    problems: &mut Problems,
+) -> Vec<usize> {
+    let mut out = Vec::new();
+    for (name, origin) in &step.notify {
+        let found = resolve(handlers, step.role.as_deref(), name);
+        if found.is_empty() {
+            problems.error(&missing(handlers, step.role.as_deref(), name, origin), None);
+            continue;
+        }
+        for index in found {
+            if me.is_some_and(|me| index <= me) {
+                problems.add(
+                    format!("{origin}: a handler can only notify handlers defined after it"),
+                    None,
+                );
+                continue;
+            }
+            if let Some(slot) = used.get_mut(index) {
+                *slot = true;
+            }
+            if !out.contains(&index) {
+                out.push(index);
+            }
+        }
+    }
+    out
+}
+
+fn apply(step: &mut Step, found: Vec<usize>, keys: &[String]) {
+    step.notify_keys = found
+        .iter()
+        .filter_map(|index| keys.get(*index).cloned())
+        .collect();
+    step.notifies = found;
 }

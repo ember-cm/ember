@@ -88,7 +88,8 @@ fn plays_roles_and_tasks_are_loaded() {
     );
     assert_eq!(modules(&role.tasks), ["apt", "template"]);
     assert_eq!(modules(&play.tasks), ["ping", "command", "debug"]);
-    assert_eq!(modules(&play.handlers), ["systemd"]);
+    assert_eq!(modules(&role.handlers), ["systemd"]);
+    assert!(play.handlers.is_empty());
 }
 
 #[test]
@@ -103,7 +104,7 @@ fn imported_roles_join_the_play() {
     assert_eq!(play.roles.len(), 1);
     assert!(play.roles[0].imported);
     assert_eq!(modules(&play.tasks), ["apt", "template"]);
-    assert_eq!(modules(&play.handlers), ["systemd"]);
+    assert_eq!(modules(&play.roles[0].handlers), ["systemd"]);
 }
 
 #[test]
