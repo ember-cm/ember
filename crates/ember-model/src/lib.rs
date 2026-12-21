@@ -29,6 +29,7 @@ pub enum Tag {
     Delete,
     MergeBy(String),
     Encrypted,
+    Secret,
 }
 
 impl fmt::Display for Tag {
@@ -41,6 +42,7 @@ impl fmt::Display for Tag {
             Self::Delete => f.write_str("!delete"),
             Self::MergeBy(key) => write!(f, "!merge_by:{key}"),
             Self::Encrypted => f.write_str("!encrypted"),
+            Self::Secret => f.write_str("!secret"),
         }
     }
 }

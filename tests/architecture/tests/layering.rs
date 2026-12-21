@@ -11,7 +11,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("ember-vars", &["ember-model", "ember-yaml"]),
     ("ember-inventory", &["ember-model", "ember-yaml"]),
     ("ember-playbook", &["ember-model", "ember-yaml"]),
-    ("ember-template", &["ember-model"]),
+    ("ember-template", &["ember-model", "ember-yaml"]),
     ("ember-protocol", &["ember-model"]),
     ("ember-modules", &["ember-model", "ember-protocol"]),
     (

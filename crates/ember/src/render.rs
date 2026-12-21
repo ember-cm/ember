@@ -65,7 +65,7 @@ fn indent<'a>(lines: Vec<Line<'a>>, first: &str, rest: &str) -> Vec<Line<'a>> {
 }
 
 fn inline(node: &Node) -> Option<String> {
-    if node.tag == Some(Tag::Encrypted) {
+    if matches!(node.tag, Some(Tag::Encrypted | Tag::Secret)) {
         return Some("<secret>".to_owned());
     }
     match &node.value {

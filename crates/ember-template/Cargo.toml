@@ -1,0 +1,24 @@
+[package]
+name = "ember-template"
+description = "Template rendering with variables, filters and secret tracking"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+base64 = "0.22"
+ember-model.workspace = true
+minijinja = { version = "3.1", features = ["preserve_order", "json", "builtins", "macros", "multi_template", "adjacent_loop_items", "std_collections", "debug"], default-features = false }
+minijinja-contrib = { version = "3.1", default-features = false, features = ["pycompat"] }
+regex = "1"
+serde_json = { version = "1", features = ["preserve_order"] }
+sha-crypt = { version = "0.6.0", default-features = false }
+sha2 = "0.11"
+
+[dev-dependencies]
+ember-yaml.workspace = true
+
+[lints]
+workspace = true

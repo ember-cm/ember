@@ -1,0 +1,402 @@
+#![cfg(test)]
+
+use ember_model::{Map, Node, Tag, Value};
+use ember_template::Templar;
+
+fn vars(source: &str) -> Map {
+    match ember_yaml::load(source, "vars.yml").unwrap().value {
+        Value::Map(map) => map,
+        Value::Null => Map::new(),
+        other => panic!("not a map: {other:?}"),
+    }
+}
+
+fn node(source: &str) -> Node {
+    ember_yaml::load(source, "task.yml").unwrap()
+}
+
+fn render(vars_source: &str, value: &str) -> Node {
+    let vars = vars(vars_source);
+    let templar = Templar::new(&vars);
+    templar.render(&node(value)).unwrap().unwrap()
+}
+
+fn text(vars_source: &str, value: &str) -> String {
+    match render(vars_source, value).value {
+        Value::Str(text) => text,
+        other => panic!("not text: {other:?}"),
+    }
+}
+
+fn error(vars_source: &str, value: &str) -> String {
+    let vars = vars(vars_source);
+    let templar = Templar::new(&vars);
+    templar.render(&node(value)).unwrap_err().to_string()
+}
+
+#[test]
+fn a_single_expression_keeps_its_type() {
+    let out = render("ports: [80, 443]\n", "'{{ ports }}'");
+    let Value::List(items) = out.value else {
+        panic!("not a list")
+    };
+    assert_eq!(items.len(), 2);
+    assert_eq!(render("n: 3\n", "'{{ n + 1 }}'").value, Value::Int(4));
+    assert_eq!(render("", "'{{ true }}'").value, Value::Bool(true));
+}
+
+#[test]
+fn mixed_text_renders_to_a_string() {
+    assert_eq!(text("n: 3\n", "'port {{ n }}'"), "port 3");
+    assert_eq!(text("n: 3\n", "'{{ n }}{{ n }}'"), "33");
+}
+
+#[test]
+fn variables_resolve_through_other_variables() {
+    let source = "base: /srv\napp: '{{ base }}/app'\nlogs: '{{ app }}/logs'\n";
+    assert_eq!(text(source, "'{{ logs }}'"), "/srv/app/logs");
+}
+
+#[test]
+fn only_referenced_variables_are_rendered() {
+    let source = "broken: '{{ nope }}'\nfine: ok\n";
+    assert_eq!(text(source, "'{{ fine }}'"), "ok");
+}
+
+#[test]
+fn a_variable_that_refers_to_itself_is_an_error() {
+    let message = error("a: '{{ b }}'\nb: '{{ a }}'\n", "'{{ a }}'");
+    assert!(message.contains("refers to itself"), "{message}");
+    assert!(message.contains("a -> b -> a"), "{message}");
+}
+
+#[test]
+fn undefined_names_are_errors_with_the_name() {
+    let message = error("", "'{{ missing }}'");
+    assert!(message.contains("undefined"), "{message}");
+    assert!(message.contains("`missing`"), "{message}");
+    let message = error("a: {}\n", "'{{ a.b }}'");
+    assert!(message.contains("undefined"), "{message}");
+}
+
+#[test]
+fn default_covers_undefined_values() {
+    assert_eq!(text("", "'{{ missing | default(\"x\") }}'"), "x");
+    assert_eq!(text("a: {}\n", "'{{ a.b | default(\"y\") }}'"), "y");
+    assert_eq!(text("e: ''\n", "'{{ e | default(\"z\", true) }}'"), "z");
+}
+
+#[test]
+fn omit_removes_the_key() {
+    let out = render("", "{a: 1, b: '{{ omit }}', c: [1, '{{ omit }}']}");
+    let Value::Map(map) = out.value else {
+        panic!("not a map")
+    };
+    assert!(!map.contains_key("b"));
+    let Some(Value::List(items)) = map.get("c").map(|node| &node.value) else {
+        panic!("no list")
+    };
+    assert_eq!(items.len(), 1);
+    let out = render("", "{a: \"{{ x | default(omit) }}\"}");
+    let Value::Map(map) = out.value else {
+        panic!("not a map")
+    };
+    assert!(map.is_empty());
+}
+
+#[test]
+fn secrets_spread_to_what_uses_them() {
+    let source = "password: !encrypted hunter2\nurl: 'mysql://root:{{ password }}@db'\nname: db\n";
+    assert_eq!(render(source, "'{{ url }}'").tag, Some(Tag::Secret));
+    assert_eq!(
+        render(source, "'{{ password | length }}'").tag,
+        Some(Tag::Secret)
+    );
+    assert_eq!(render(source, "'{{ name }}'").tag, None);
+    let source = "users: {alice: {password: !encrypted x}}\n";
+    assert_eq!(render(source, "'{{ users }}'").tag, Some(Tag::Secret));
+}
+
+#[test]
+fn conditions_are_bare_expressions() {
+    let vars = vars("env: prod\nlist: [1]\n");
+    let templar = Templar::new(&vars);
+    assert!(templar.condition(&node("env == 'prod'")).unwrap().0);
+    assert!(
+        !templar
+            .condition(&node("[env == 'prod', list | length > 1]"))
+            .unwrap()
+            .0
+    );
+    assert!(templar.condition(&node("true")).unwrap().0);
+    let message = templar
+        .condition(&node("'{{ env }}'"))
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("without {{ }}"), "{message}");
+}
+
+#[test]
+fn templates_keep_the_trailing_newline_and_trim_blocks() {
+    let vars = vars("items: [a, b]\n");
+    let templar = Templar::new(&vars);
+    let origin = node("x").origin;
+    let (out, _) = templar
+        .template("{% for i in items %}\n{{ i }}\n{% endfor %}\n", &origin)
+        .unwrap();
+    assert_eq!(out, "a\nb\n");
+}
+
+#[test]
+fn template_errors_point_at_the_line() {
+    let vars = vars("");
+    let templar = Templar::new(&vars);
+    let origin = node("x").origin;
+    let message = templar
+        .template("one\ntwo\n{{ missing }}\n", &origin)
+        .unwrap_err()
+        .to_string();
+    assert!(message.starts_with("task.yml:3:"), "{message}");
+}
+
+#[test]
+fn bool_reads_words() {
+    for (input, expected) in [
+        ("yes", true),
+        ("On", true),
+        ("1", true),
+        ("no", false),
+        ("", false),
+    ] {
+        let vars = vars(&format!("v: '{input}'\n"));
+        let templar = Templar::new(&vars);
+        let out = templar.render(&node("'{{ v | bool }}'")).unwrap().unwrap();
+        assert_eq!(out.value, Value::Bool(expected), "{input}");
+    }
+}
+
+#[test]
+fn comment_styles() {
+    assert_eq!(
+        text("m: \"a\\nb\"\n", "'{{ m | comment }}'"),
+        "#\n# a\n# b\n#"
+    );
+    assert_eq!(
+        text("", "'{{ \"managed\" | comment(\"xml\") }}'"),
+        "<!--\n -\n - managed\n -\n-->"
+    );
+    assert_eq!(text("", "'{{ \"x\" | comment(\"c\") }}'"), "//\n// x\n//");
+    assert_eq!(
+        text("", "'{{ \"x\" | comment(\"cblock\") }}'"),
+        "/*\n *\n * x\n *\n */"
+    );
+}
+
+#[test]
+fn json_matches_python_defaults() {
+    let source = "v: {b: 1, a: [true, null, 'é'], f: 1.5}\n";
+    assert_eq!(
+        text(source, "'{{ v | to_json }}'"),
+        r#"{"b": 1, "a": [true, null, "\u00e9"], "f": 1.5}"#
+    );
+    assert_eq!(
+        text(source, "'{{ v | to_nice_json }}'"),
+        "{\n    \"a\": [\n        true,\n        null,\n        \"\\u00e9\"\n    ],\n    \"b\": 1,\n    \"f\": 1.5\n}"
+    );
+    assert_eq!(
+        render("j: '{\"k\": [1]}'\n", "'{{ (j | from_json).k[0] }}'").value,
+        Value::Int(1)
+    );
+}
+
+#[test]
+fn base64_and_items() {
+    assert_eq!(text("", "'{{ \"aGk=\" | b64decode }}'"), "hi");
+    assert_eq!(text("", "'{{ \"hi\" | b64encode }}'"), "aGk=");
+    assert_eq!(
+        text(
+            "m: {a: 1, b: 2}\n",
+            "'{{ m | dict2items | map(attribute=\"key\") | join(\",\") }}'"
+        ),
+        "a,b"
+    );
+    assert_eq!(
+        render("l: [{key: a, value: 1}]\n", "'{{ (l | items2dict).a }}'").value,
+        Value::Int(1)
+    );
+}
+
+fn raw(vars_source: &str, jinja: &str) -> Value {
+    let vars = vars(vars_source);
+    let templar = Templar::new(&vars);
+    let mut input = node("x");
+    input.value = Value::Str(jinja.to_owned());
+    templar.render(&input).unwrap().unwrap().value
+}
+
+#[test]
+fn regex_filters_and_tests() {
+    let text = |jinja: &str| raw("", jinja);
+    assert_eq!(
+        text(r#"{{ "ab12" | regex_replace("([a-z]+)(\d+)", "\2-\1") }}"#),
+        Value::Str("12-ab".to_owned())
+    );
+    assert_eq!(
+        text(r#"{{ "user=bob" | regex_replace("=(?P<v>\w+)", ":\g<v>") }}"#),
+        Value::Str("user:bob".to_owned())
+    );
+    assert_eq!(
+        text(r#"{{ "a$b" | regex_replace("b", "$1") }}"#),
+        Value::Str("a$$1".to_owned())
+    );
+    assert_eq!(
+        text(r#"{{ "key=val" | regex_search("=(\w+)", "\1") | first }}"#),
+        Value::Str("val".to_owned())
+    );
+    assert_eq!(text(r#"{{ "hello" is search("ll") }}"#), Value::Bool(true));
+    assert_eq!(text(r#"{{ "hello" is match("ll") }}"#), Value::Bool(false));
+}
+
+#[test]
+fn result_tests() {
+    let source = "r: {changed: true, failed: false}\ns: {skipped: true}\n";
+    assert_eq!(
+        render(source, "'{{ r is changed }}'").value,
+        Value::Bool(true)
+    );
+    assert_eq!(
+        render(source, "'{{ r is succeeded }}'").value,
+        Value::Bool(true)
+    );
+    assert_eq!(
+        render(source, "'{{ s is skipped }}'").value,
+        Value::Bool(true)
+    );
+    assert_eq!(
+        render(source, "'{{ s is changed }}'").value,
+        Value::Bool(false)
+    );
+}
+
+#[test]
+fn subelements_and_flatten() {
+    let source = "users:\n  a: {keys: [k1, k2]}\n  b: {}\n";
+    assert_eq!(
+        text(
+            source,
+            "'{{ users | subelements(\"keys\", skip_missing=true) | map(\"last\") | join(\",\") }}'"
+        ),
+        "k1,k2"
+    );
+    assert!(error(source, "'{{ users | subelements(\"keys\") }}'").contains("keys"));
+    assert_eq!(
+        text(
+            "l: [1, [2, [3, null]]]\n",
+            "'{{ l | flatten | join(\",\") }}'"
+        ),
+        "1,2,3"
+    );
+    assert_eq!(
+        render("l: [1, [2, [3]]]\n", "'{{ l | flatten(1) | length }}'").value,
+        Value::Int(3)
+    );
+}
+
+#[test]
+fn paths() {
+    assert_eq!(
+        text("", "'{{ \"/etc/nginx/nginx.conf\" | basename }}'"),
+        "nginx.conf"
+    );
+    assert_eq!(
+        text("", "'{{ \"/etc/nginx/nginx.conf\" | dirname }}'"),
+        "/etc/nginx"
+    );
+    assert_eq!(text("", "'{{ \"/etc\" | dirname }}'"), "/");
+}
+
+#[test]
+fn seeded_random_and_password_hash() {
+    let source = "inventory_hostname: web1.example.com\n";
+    assert_eq!(
+        render(source, "'{{ 65534 | random(seed=inventory_hostname) }}'").value,
+        Value::Int(32220)
+    );
+    assert_eq!(
+        text(
+            "",
+            "'{{ \"secret\" | password_hash(\"sha512\", \"1234\") }}'"
+        ),
+        "$6$1234$BOQxvdWQLiwqeprXopN3zwgtru88iFri8OqnE4rZ5mFJvVNoLRye.w8ZXS/seM0vL4vsZ9IlyVxasvGWD77DS."
+    );
+    let hashed = text("", "'{{ \"secret\" | password_hash(\"sha512\") }}'");
+    assert!(
+        hashed.starts_with("$6$") && hashed.len() == 3 + 16 + 1 + 86,
+        "{hashed}"
+    );
+}
+
+#[test]
+fn ternary_combine_mandatory() {
+    assert_eq!(
+        text("f: true\n", "'{{ f | ternary(\"on\", \"off\") }}'"),
+        "on"
+    );
+    let out = text(
+        "a: {x: {y: 1}, l: [1]}\nb: {x: {z: 2}, l: [2]}\n",
+        "'{{ a | combine(b, recursive=true, list_merge=\"append\") | to_json }}'",
+    );
+    assert_eq!(out, r#"{"x": {"y": 1, "z": 2}, "l": [1, 2]}"#);
+    assert!(error("", "'{{ nope | mandatory }}'").contains("undefined"));
+}
+
+#[test]
+fn encrypted_values_are_secret_and_not_rendered() {
+    let vars = vars("k: !encrypted 'age1{{ x }}'\n");
+    let templar = Templar::new(&vars);
+    let out = templar.render(&node("'{{ k }}'")).unwrap().unwrap();
+    assert_eq!(out.tag, Some(Tag::Secret));
+    assert_eq!(out.value, Value::Str("age1{{ x }}".to_owned()));
+}
+
+#[test]
+fn python_methods_work_and_mutation_explains_the_alternative() {
+    assert_eq!(text("s: a-b\n", "'{{ s.split(\"-\") | last }}'"), "b");
+    assert_eq!(
+        text(
+            "m: {a: 1}\n",
+            "'{% for k, v in m.items() %}{{ k }}{{ v }}{% endfor %}'"
+        ),
+        "a1"
+    );
+    let message = error("l: []\n", "'{% set _ = l.append(1) %}'");
+    assert!(message.contains("namespace"), "{message}");
+}
+
+#[test]
+fn backslashes_in_expression_strings_are_literal() {
+    assert_eq!(
+        raw(
+            "f: a.tar.gz\n",
+            r"{{ f | regex_replace('\.tar\.gz$', '') }}"
+        ),
+        Value::Str("a".to_owned())
+    );
+    assert_eq!(
+        raw("", r"x\y {{ 'a\b' }}"),
+        Value::Str(r"x\y a\b".to_owned())
+    );
+}
+
+#[test]
+fn int_needs_a_number_or_a_default() {
+    assert_eq!(render("", "'{{ \" 12 \" | int }}'").value, Value::Int(12));
+    assert_eq!(render("", "'{{ \"x\" | int(5) }}'").value, Value::Int(5));
+    assert!(error("", "'{{ \"x\" | int }}'").contains("cannot convert"));
+}
+
+#[test]
+fn urlencode_like_query_strings() {
+    assert_eq!(text("", "'{{ \"/a b/\" | urlencode }}'"), "/a%20b/");
+    assert_eq!(text("", "'{{ {\"b\": \"x y\"} | urlencode }}'"), "b=x+y");
+}

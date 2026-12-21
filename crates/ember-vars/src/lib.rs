@@ -285,7 +285,7 @@ fn rule_of(tag: Option<&Tag>) -> Option<Tag> {
 }
 
 fn keep(tag: Option<Tag>) -> Option<Tag> {
-    tag.filter(|tag| *tag == Tag::Encrypted)
+    tag.filter(|tag| matches!(tag, Tag::Encrypted | Tag::Secret))
 }
 
 fn entry_id(node: &Node, key: &str) -> Result<String, Error> {

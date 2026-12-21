@@ -59,7 +59,7 @@ pub(crate) fn parse(
     };
     let fits = match parsed {
         Tag::Append | Tag::Prepend | Tag::Unique | Tag::MergeBy(_) => kind == Kind::List,
-        Tag::Encrypted => kind == Kind::Scalar,
+        Tag::Encrypted | Tag::Secret => kind == Kind::Scalar,
         Tag::Replace | Tag::Delete => true,
     };
     if !fits {
