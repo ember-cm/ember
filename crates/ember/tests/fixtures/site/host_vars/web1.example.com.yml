@@ -1,0 +1,6 @@
+app:
+  port: 8080
+users:
+  - {name: alice, groups: [web]}
+  - !delete {name: bob}
+quirks: ['yes', '0644', 'a: b', '', ' x', "two\nlines", 'it''s', '1e3', '-1', '#tag']

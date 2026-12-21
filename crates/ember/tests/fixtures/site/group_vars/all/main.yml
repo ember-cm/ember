@@ -1,0 +1,9 @@
+app:
+  port: 80
+  user: www
+  tls: {enabled: false}
+ssh_keys: !append [ops]
+users: !merge_by:name
+  - {name: alice, groups: !append [sudo]}
+  - {name: bob, groups: [dev]}
+db_password: !encrypted age1qyqszqgpqyqszqgpqyqszqgpqyqszqgp

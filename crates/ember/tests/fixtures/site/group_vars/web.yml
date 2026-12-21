@@ -1,0 +1,4 @@
+app:
+  tls: {enabled: true}
+ssh_keys: [deploy]
+motd: "Welcome to {{ inventory_hostname }}"

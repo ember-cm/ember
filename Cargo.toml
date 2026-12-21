@@ -13,6 +13,7 @@ publish = false
 ember-model = { path = "crates/ember-model" }
 ember-yaml = { path = "crates/ember-yaml" }
 ember-inventory = { path = "crates/ember-inventory" }
+ember-vars = { path = "crates/ember-vars" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"
