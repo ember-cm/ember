@@ -12,9 +12,6 @@ use crate::project::Project;
 use crate::{builtins, destination, scope};
 
 const NOT_YET: &[&str] = &[
-    "until",
-    "retries",
-    "delay",
     "check_mode",
     "environment",
     "delegate_to",
@@ -148,13 +145,25 @@ pub struct Step {
     pub register: Option<String>,
     pub changed_when: Vec<Node>,
     pub failed_when: Vec<Node>,
+    pub until: Vec<Node>,
+    pub retries: u32,
+    pub delay: u64,
     pub ignore_errors: bool,
     pub secret: bool,
 }
 
 impl Step {
-    pub fn result_shape(&self) -> Shape {
+    pub fn item_shape(&self) -> Shape {
         let shape = ember_modules::shape(&self.module);
+        if self.until.is_empty() {
+            shape
+        } else {
+            shape.with(vec![("attempts".to_owned(), Shape::Unknown)])
+        }
+    }
+
+    pub fn result_shape(&self) -> Shape {
+        let shape = self.item_shape();
         if self.items.is_none() {
             return shape;
         }
@@ -477,9 +486,13 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
         register: None,
         changed_when: Vec::new(),
         failed_when: Vec::new(),
+        until: Vec::new(),
+        retries: 3,
+        delay: 5,
         ignore_errors: false,
         secret: false,
     };
+    let mut retrying = None;
     for (key, value) in &task.keywords {
         if let Some(result) = privilege.keyword(key, value) {
             if let Err(error) = result {
@@ -491,6 +504,15 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
             "when" => conditions(value).map(|found| step.when.extend(found)),
             "changed_when" => conditions(value).map(|found| step.changed_when = found),
             "failed_when" => conditions(value).map(|found| step.failed_when = found),
+            "until" => conditions(value).map(|found| step.until = found),
+            "retries" => count(value, "retries", 100).map(|found| {
+                step.retries = u32::try_from(found).unwrap_or(100);
+                retrying.get_or_insert(value.origin.clone());
+            }),
+            "delay" => count(value, "delay", 3600).map(|found| {
+                step.delay = found;
+                retrying.get_or_insert(value.origin.clone());
+            }),
             "loop" => {
                 step.items = Some(value.clone());
                 Ok(())
@@ -507,6 +529,21 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
         if let Err(error) = result {
             errors.push(error);
         }
+    }
+    if let (Some(origin), true) = (&retrying, step.until.is_empty()) {
+        errors.push(Error::new(
+            origin.clone(),
+            "`retries` and `delay` only work together with `until`",
+        ));
+    }
+    if let (Some(first), None) = (step.until.first(), &step.register) {
+        errors.push(
+            Error::new(
+                first.origin.clone(),
+                "`until` checks the task's result, so the task needs `register`",
+            )
+            .hint("add `register: result` and write the condition as `result.…`"),
+        );
     }
     if task.module == SET_FACT {
         match &task.args.value {
@@ -646,6 +683,18 @@ fn identifier(node: &Node, key: &str) -> Result<String, Error> {
             node.origin.clone(),
             format!("`{key}` must be a variable name such as `result`"),
         ))
+    }
+}
+
+fn count(node: &Node, key: &str, most: u64) -> Result<u64, Error> {
+    match node.value {
+        Value::Int(number) if (0..=i64::try_from(most).unwrap_or(i64::MAX)).contains(&number) => {
+            Ok(number.unsigned_abs())
+        }
+        _ => Err(Error::new(
+            node.origin.clone(),
+            format!("`{key}` must be a whole number from 0 to {most}"),
+        )),
     }
 }
 
@@ -883,7 +932,7 @@ fn check_item(
         }
         Err(error) => report(error),
     }
-    if step.changed_when.is_empty() && step.failed_when.is_empty() {
+    if step.changed_when.is_empty() && step.failed_when.is_empty() && step.until.is_empty() {
         return;
     }
     let Some(register) = &step.register else {
@@ -894,8 +943,13 @@ fn check_item(
         }
         return;
     };
-    templar.bind_shape(register, ember_modules::shape(&step.module));
-    for condition in step.changed_when.iter().chain(&step.failed_when) {
+    templar.bind_shape(register, step.item_shape());
+    for condition in step
+        .changed_when
+        .iter()
+        .chain(&step.failed_when)
+        .chain(&step.until)
+    {
         if let Err(error) = templar.condition(condition) {
             report(error);
         }

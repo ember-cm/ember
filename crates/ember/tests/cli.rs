@@ -340,7 +340,7 @@ fn check_reports_every_problem_before_anything_runs() {
         "check_bad.yml:6:15: no handler answers to `restart`",
         "unknown module `comand`",
         "did you mean `command`?",
-        "check_bad.yml:9:9: module `sysctl` is not available yet",
+        "check_bad.yml:9:9: module `user` is not available yet",
         "module `mysql.user` is external",
         "check_bad.yml:12:16: a value is undefined",
         "not defined: `missing`",
@@ -1993,6 +1993,87 @@ fn check_knows_the_results_of_read_modules() {
         "`raw` has no `contnt`; it has changed, failed, skipped, skip_reason, msg, content, encoding, source",
         "site.yml:12:20: `file_type` cannot be `socket`",
         "3 problems found",
+    ];
+    let mut at = 0;
+    for text in expected {
+        let found = err[at..].find(text);
+        assert!(found.is_some(), "missing {text:?} in order in:\n{err}");
+        at += found.unwrap_or(0);
+    }
+}
+
+#[test]
+fn until_retries_a_task_until_its_condition_holds() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - command: sh -c 'n=$(cat {{ out }}/count 2>/dev/null || echo 0); n=$((n+1)); echo $n > {{ out }}/count; echo $n'
+      register: counted
+      changed_when: false
+      until: counted.stdout == '3'
+      retries: 5
+      delay: 0
+    - assert:
+        that: counted.attempts == 3
+      when: counted is not skipped
+    - stat:
+        path: '{{ out }}/never'
+      register: never
+      until: never.stat.exists
+      retries: 1
+      delay: 0
+",
+    );
+    let (ok, out, _) = site.run_with(&["--check"]);
+    assert!(ok, "{out}");
+    assert!(
+        out.contains(
+            "  one  skipped: `never.stat.exists` is still false; the run would retry once\n"
+        ),
+        "{out}"
+    );
+    let (ok, out, _) = site.run();
+    assert!(!ok);
+    assert!(out.contains("  one  ok after 3 attempts\n"), "{out}");
+    assert!(
+        out.contains("  one  failed: `never.stat.exists` is still false after 2 attempts\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn check_requires_register_for_until_and_until_for_retries() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - command: 'true'
+      until: done.rc == 0
+    - command: 'true'
+      retries: 3
+    - command: 'true'
+      register: done
+      until: done.rc == 0
+      delay: -1
+    - command: 'true'
+      register: done
+      until: done.atempts > 1
+",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+        .arg("-i")
+        .arg(site.dir.path().join("hosts.yml"))
+        .arg("check")
+        .arg(site.dir.path().join("site.yml"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    let expected = [
+        "site.yml:4:14: `until` checks the task's result, so the task needs `register`",
+        "site.yml:6:16: `retries` and `delay` only work together with `until`",
+        "site.yml:10:14: `delay` must be a whole number from 0 to 3600",
+        "site.yml:13:14: a value is undefined",
+        "`done` has no `atempts`",
+        "4 problems found",
     ];
     let mut at = 0;
     for text in expected {

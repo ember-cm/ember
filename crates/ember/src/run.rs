@@ -690,15 +690,17 @@ fn perform(
             .unwrap_or_default();
         let text = match (item.status, &item.reason) {
             (Status::Ok, Some(message)) => format!("ok: {}", message.replace('\n', "\n      ")),
-            (Status::Ok, None) => "ok".to_owned(),
-            (Status::Changed, _) => "changed".to_owned(),
+            (Status::Ok, None) => format!("ok{}", retried(&item.result)),
+            (Status::Changed, _) => format!("changed{}", retried(&item.result)),
             (Status::Skipped, reason) => {
                 format!("skipped: {}", reason.as_deref().unwrap_or("nothing to do"))
             }
             (Status::Failed, reason) => {
                 let ignored = if step.ignore_errors { " (ignored)" } else { "" };
                 match field(&item.result, "rc") {
-                    Some(Value::Int(rc)) => format!("failed{ignored} with exit code {rc}"),
+                    Some(Value::Int(rc)) if *rc != 0 || reason.is_none() => {
+                        format!("failed{ignored} with exit code {rc}")
+                    }
                     _ if step.secret => {
                         format!("failed{ignored}: the reason is hidden because the task is secret")
                     }
@@ -764,6 +766,77 @@ fn perform(
 }
 
 fn run_item(
+    templar: &Templar<'_>,
+    step: &Step,
+    connection: &mut Connection,
+    options: Options,
+) -> Result<Item, String> {
+    let mut item = attempt(templar, step, connection, options)?;
+    if step.until.is_empty() || item.status == Status::Skipped {
+        return Ok(item);
+    }
+    let Some(register) = &step.register else {
+        return Ok(item);
+    };
+    let mut attempts = 1;
+    loop {
+        templar.bind(register, &item.result, step.secret);
+        let mut unmet = None;
+        for condition in &step.until {
+            match templar.condition(condition) {
+                Ok((true, _)) => {}
+                Ok((false, _)) => {
+                    unmet = Some(match &condition.value {
+                        Value::Str(expression) => format!("`{expression}` is still false"),
+                        _ => "the condition is still false".to_owned(),
+                    });
+                    break;
+                }
+                Err(error) => {
+                    unmet = Some(error.to_string());
+                    break;
+                }
+            }
+        }
+        templar.unbind(register);
+        insert(
+            &mut item.result,
+            "attempts",
+            plan::int(attempts, &step.origin),
+        );
+        let Some(unmet) = unmet else {
+            return Ok(item);
+        };
+        if options.check {
+            let reason = match step.retries {
+                0 => format!("{unmet}; the run would not retry"),
+                1 => format!("{unmet}; the run would retry once"),
+                retries => format!("{unmet}; the run would retry up to {retries} times"),
+            };
+            insert(&mut item.result, "skipped", boolean(true, &step.origin));
+            insert(&mut item.result, "skip_reason", text(&reason, &step.origin));
+            item.status = Status::Skipped;
+            item.reason = Some(reason);
+            return Ok(item);
+        }
+        if attempts > step.retries as usize {
+            let reason = format!(
+                "{unmet} after {attempts} {}",
+                if attempts == 1 { "attempt" } else { "attempts" }
+            );
+            insert(&mut item.result, "failed", boolean(true, &step.origin));
+            insert(&mut item.result, "msg", text(&reason, &step.origin));
+            item.status = Status::Failed;
+            item.reason = Some(reason);
+            return Ok(item);
+        }
+        std::thread::sleep(std::time::Duration::from_secs(step.delay));
+        attempts += 1;
+        item = attempt(templar, step, connection, options)?;
+    }
+}
+
+fn attempt(
     templar: &Templar<'_>,
     step: &Step,
     connection: &mut Connection,
@@ -1236,6 +1309,13 @@ fn to_node(data: &Data, origin: &Origin) -> Node {
         ),
     };
     node(value, origin)
+}
+
+fn retried(result: &Node) -> String {
+    match field(result, "attempts") {
+        Some(Value::Int(attempts)) if *attempts > 1 => format!(" after {attempts} attempts"),
+        _ => String::new(),
+    }
 }
 
 fn details(result: &Node, secret: bool) -> Vec<String> {
