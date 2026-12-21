@@ -40,15 +40,6 @@ pub(crate) fn parse(
         "replace" => Tag::Replace,
         "delete" => Tag::Delete,
         "encrypted" => Tag::Encrypted,
-        "vault" => {
-            return Err(
-                Error::new(origin.clone(), "Ansible Vault values are not supported")
-                    .hint("encrypt single values with !encrypted"),
-            );
-        }
-        "unsafe" => {
-            return Err(Error::new(origin.clone(), "`!unsafe` is not supported yet"));
-        }
         other => match other.strip_prefix("merge_by:") {
             Some(key) if is_key_name(key) => Tag::MergeBy(key.to_owned()),
             Some(_) => {

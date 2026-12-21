@@ -98,7 +98,7 @@ fn leading_zero_without_octal_digits_only_suggests_quoting() {
 fn yaml_1_1_booleans_are_rejected() {
     for word in ["yes", "No", "ON", "off"] {
         let error = err(&format!("enabled: {word}"));
-        assert!(error.message.contains("ambiguous"), "{word}");
+        assert!(error.message.contains("boolean or as text"), "{word}");
     }
     let error = err("country: NO");
     assert_eq!(
@@ -109,7 +109,7 @@ fn yaml_1_1_booleans_are_rejected() {
 
 #[test]
 fn yaml_1_1_boolean_keys_are_rejected() {
-    assert!(err("on: push").message.contains("ambiguous"));
+    assert!(err("on: push").message.contains("boolean or as text"));
     assert_eq!(
         get(&ok("'on': push"), "on").value,
         Value::Str("push".into())
@@ -174,12 +174,7 @@ fn list_tags_on_other_kinds_are_rejected() {
 fn unknown_and_foreign_tags_are_rejected() {
     assert_eq!(err("a: !apend []").message, "unknown tag `!apend`");
     assert!(err("a: !!str 5").message.starts_with("unsupported tag"));
-    assert_eq!(
-        err("a: !vault |\n  $ANSIBLE_VAULT;1.1;AES256\n")
-            .hint
-            .as_deref(),
-        Some("encrypt single values with !encrypted")
-    );
+    assert_eq!(err("a: !vault abc").message, "unknown tag `!vault`");
     assert_eq!(err("a: !merge_by []").message, "`!merge_by` needs a key");
     assert_eq!(err("a: !merge_by: []").message, "invalid tag `!merge_by:`");
 }
@@ -306,7 +301,7 @@ fn syntax_errors_carry_a_position() {
 fn error_display_has_position_message_and_hint() {
     assert_eq!(
         err("mode: 0755").to_string(),
-        "vars.yml:1:7: `0755` has a leading zero, which Ansible and YAML 1.2 read differently\n  hint: quote it ('0755') if it is text, or write 0o755 for an octal number"
+        "vars.yml:1:7: `0755` has a leading zero, so it could be read as octal or decimal\n  hint: quote it ('0755') if it is text, or write 0o755 for an octal number"
     );
 }
 

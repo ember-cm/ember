@@ -35,7 +35,7 @@ fn reject_yaml11_boolean(text: &str, origin: &Origin) -> Result<(), Error> {
     if YAML11_BOOLEANS.contains(&text) {
         return Err(Error::new(
             origin.clone(),
-            format!("`{text}` is ambiguous: Ansible reads it as a boolean, YAML 1.2 as text"),
+            format!("`{text}` could be read as a boolean or as text"),
         )
         .hint(format!(
             "write true or false, or quote it ('{text}') if it is text"
@@ -58,7 +58,7 @@ fn integer(text: &str, origin: &Origin) -> Result<Option<i64>, Error> {
     if unsigned.len() > 1 && unsigned.starts_with('0') {
         let mut error = Error::new(
             origin.clone(),
-            format!("`{text}` has a leading zero, which Ansible and YAML 1.2 read differently"),
+            format!("`{text}` has a leading zero, so it could be read as octal or decimal"),
         );
         error = if unsigned.bytes().all(|b| (b'0'..=b'7').contains(&b)) {
             let octal = unsigned.trim_start_matches('0');
