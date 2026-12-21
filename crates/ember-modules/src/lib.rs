@@ -1,5 +1,6 @@
 //! Modules that Ember's agent runs on hosts.
 
+pub mod apt;
 pub mod args;
 pub mod command;
 pub mod copy;
@@ -17,12 +18,12 @@ pub const AVAILABLE: &[&str] = &[
     copy::NAME,
     copy::TEMPLATE,
     systemd::NAME,
+    apt::NAME,
 ];
 
 pub const PLANNED: &[&str] = &[
     "stat",
     "shell",
-    "apt",
     "assert",
     "debug",
     "fail",
@@ -68,6 +69,7 @@ pub fn shape(name: &str) -> Shape {
             ("stderr_truncated", Shape::Unknown),
         ]),
         file::NAME => fields.extend([("path", Shape::Unknown), ("state", Shape::Unknown)]),
+        apt::NAME => fields.push(("cache_updated", Shape::Unknown)),
         systemd::NAME => fields.extend([
             ("name", Shape::Unknown),
             ("active", Shape::Unknown),
@@ -113,6 +115,7 @@ pub fn prepare(name: &str, args: &Node) -> Result<Vec<u8>, Error> {
         command::NAME => to_body(&command::from_node(args)?),
         file::NAME => to_body(&file::from_node(args)?),
         systemd::NAME => to_body(&systemd::from_node(args)?),
+        apt::NAME => to_body(&apt::from_node(args)?),
         other => {
             return Err(Error::new(
                 args.origin.clone(),
@@ -174,6 +177,7 @@ fn run(name: &str, args: &[u8], overlay: Option<&mut file::Overlay>) -> Result<O
         file::NAME => file::run(&decode(args)?, overlay),
         copy::NAME => copy::run(&decode(args)?, overlay),
         systemd::NAME => systemd::run(&decode(args)?, overlay.is_some()),
+        apt::NAME => apt::run(&decode(args)?, overlay.is_some()),
         other => Err(format!("unknown module `{other}`")),
     }
 }

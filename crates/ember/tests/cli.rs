@@ -1703,3 +1703,65 @@ fn check_reports_become_mistakes() {
         at += found.unwrap_or(0);
     }
 }
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn apt_installs_and_removes_packages_in_the_lab() {
+    let lab = LabSite::new(
+        "- hosts: lab
+  become: true
+  tasks:
+    - file:
+        path: /tmp/ember-deb/pkg/DEBIAN
+        state: directory
+    - copy:
+        dest: /tmp/ember-deb/pkg/DEBIAN/control
+        content: |
+          Package: ember-probe
+          Version: 1.0
+          Architecture: all
+          Maintainer: Ember <ember@example.com>
+          Description: a package for Ember's tests
+    - command:
+        cmd: dpkg-deb --build /tmp/ember-deb/pkg /tmp/ember-deb/ember-probe.deb
+        creates: /tmp/ember-deb/ember-probe.deb
+    - apt:
+        deb: /tmp/ember-deb/ember-probe.deb
+    - apt:
+        name: ember-probe
+",
+    );
+    let (ok, out, err) = lab.run(&["--diff"]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("    ~ install ember-probe 1.0\n"), "{out}");
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("  lab  ok 4  changed 0  skipped 1"), "{out}");
+    write(
+        lab.site.path(),
+        "site.yml",
+        "- hosts: lab
+  tasks:
+    - apt:
+        name: [ember-probe]
+        state: absent
+      become: true
+    - apt:
+        name: ember-no-such-package
+",
+    );
+    let (ok, out, err) = lab.run(&["--check", "--diff"]);
+    assert!(!ok, "{out}{err}");
+    assert!(out.contains("    ~ remove ember-probe 1.0\n"), "{out}");
+    assert!(
+        out.contains("`apt-get install ember-no-such-package` failed: Unable to locate package ember-no-such-package"),
+        "{out}"
+    );
+    let (_, out, _) = lab.run(&[]);
+    assert!(
+        out.contains("task apt  (site.yml:3:7)\n  lab  changed"),
+        "{out}"
+    );
+    let (_, out, _) = lab.run(&[]);
+    assert!(out.contains("task apt  (site.yml:3:7)\n  lab  ok"), "{out}");
+}
