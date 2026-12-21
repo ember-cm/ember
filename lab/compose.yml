@@ -1,0 +1,13 @@
+name: ember-lab
+
+services:
+  target:
+    build: ./host
+    cap_add: [NET_ADMIN]
+    environment:
+      LAB_DELAY: ${LAB_DELAY:-22ms}
+    ports:
+      - "127.0.0.1:2201:22"
+    volumes:
+      - ./.state/lab_key.pub:/state/lab_key.pub:ro
+      - ./.state/hostkeys/target:/hostkeys
