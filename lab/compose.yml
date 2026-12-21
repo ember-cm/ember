@@ -11,3 +11,22 @@ services:
     volumes:
       - ./.state/lab_key.pub:/state/lab_key.pub:ro
       - ./.state/hostkeys/target:/hostkeys
+
+  systemd:
+    build: ./systemd
+    cap_add: [NET_ADMIN, SYS_ADMIN]
+    security_opt: ["apparmor=unconfined"]
+    cgroup: private
+    tmpfs: [/run, /run/lock]
+    hostname: lab-systemd
+    healthcheck:
+      test: ["CMD", "systemctl", "is-active", "--quiet", "ssh"]
+      interval: 1s
+      retries: 30
+    environment:
+      LAB_DELAY: ${LAB_DELAY:-22ms}
+    ports:
+      - "127.0.0.1:2202:22"
+    volumes:
+      - ./.state/lab_key.pub:/state/lab_key.pub:ro
+      - ./.state/hostkeys/systemd:/hostkeys
