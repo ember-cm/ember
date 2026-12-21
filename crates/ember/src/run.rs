@@ -321,7 +321,8 @@ fn execute(play: &PlayPlan, step: &Step, hosts: &mut [Host], options: Options, w
             .map(|(host, planned)| {
                 let host: &mut Host = host;
                 let vars = &planned.vars;
-                scope.spawn(move || perform(host, vars, step, options, width))
+                let hostvars = &play.hostvars;
+                scope.spawn(move || perform(host, vars, hostvars, step, options, width))
             })
             .collect();
         handles
@@ -497,7 +498,14 @@ fn utc(seconds: i64) -> String {
     )
 }
 
-fn perform(host: &mut Host, vars: &Map, step: &Step, options: Options, width: usize) -> Report {
+fn perform(
+    host: &mut Host,
+    vars: &Map,
+    hostvars: &std::sync::Arc<ember_template::Hosts>,
+    step: &Step,
+    options: Options,
+    width: usize,
+) -> Report {
     let shown = format!("{:width$}", host.name);
     let Some(connection) = host.connection.as_mut() else {
         return Report {
@@ -506,7 +514,7 @@ fn perform(host: &mut Host, vars: &Map, step: &Step, options: Options, width: us
             lost: Some("not connected".to_owned()),
         };
     };
-    let templar = Templar::new(vars);
+    let templar = Templar::new(vars).with_hosts(std::sync::Arc::clone(hostvars));
     for (name, node, secret) in &host.registered {
         templar.bind(name, node, *secret);
     }

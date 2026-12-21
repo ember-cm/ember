@@ -1485,3 +1485,71 @@ fn check_knows_every_fact() {
         at += found.unwrap_or(0);
     }
 }
+
+#[test]
+fn hostvars_reads_the_inventory_of_other_hosts() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - command:
+        argv: [touch, \"{{ out }}/{{ hostvars['two'].ip }}-{{ hostvars.two.inventory_hostname_short }}\"]
+    - copy:
+        content: |
+          {% for host in groups['all'] %}
+          {{ host }}={{ hostvars[host].ip | default('none') }}
+          {% endfor %}
+        dest: '{{ out }}/hosts'
+",
+    );
+    write(
+        site.dir.path(),
+        "host_vars/two.yml",
+        "ip: 10.0.0.{{ number }}\nnumber: 2\n",
+    );
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    assert_eq!(site.made(), ["10.0.0.2-two", "hosts"]);
+    assert_eq!(
+        std::fs::read_to_string(site.dir.path().join("out/hosts")).unwrap(),
+        "one=none\ntwo=10.0.0.2\n"
+    );
+}
+
+#[test]
+fn check_reports_missing_hostvars_and_keeps_secrets() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - command: echo {{ hostvars['three'].ip }}
+    - command: echo {{ hostvars['two'].ipp }}
+    - command: echo {{ hostvars['two'].token }}
+",
+    );
+    write(
+        site.dir.path(),
+        "host_vars/two.yml",
+        "ip: 10.0.0.2\ntoken: \"{{ env('HOME') }}\"\n",
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+        .arg("-i")
+        .arg(site.dir.path().join("hosts.yml"))
+        .arg("check")
+        .arg(site.dir.path().join("site.yml"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    let expected = [
+        "site.yml:3:16: a value is undefined",
+        "hint: `hostvars` has no host `three`",
+        "site.yml:4:16: a value is undefined",
+        "hint: `hostvars['two']` has no `ipp`; it holds the host's inventory variables only",
+        "site.yml:5:16: `cmd` contains a secret",
+        "3 problems found",
+    ];
+    let mut at = 0;
+    for text in expected {
+        let found = err[at..].find(text);
+        assert!(found.is_some(), "missing {text:?} in order in:\n{err}");
+        at += found.unwrap_or(0);
+    }
+}

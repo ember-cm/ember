@@ -2,6 +2,7 @@
 
 mod crypt;
 mod filters;
+mod hostvars;
 mod pyrandom;
 mod shape;
 
@@ -13,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 pub use ember_model::Error;
 use ember_model::{Map, Node, Origin, Shape, Tag, Value};
+pub use hostvars::Hosts;
 use minijinja::syntax::SyntaxConfig;
 use minijinja::value::{Value as Jinja, ValueKind};
 use minijinja::{Environment, UndefinedBehavior};
@@ -62,6 +64,17 @@ impl<'a> Templar<'a> {
             cache: RefCell::new(HashMap::new()),
             stack: RefCell::new(Vec::new()),
         }
+    }
+
+    #[must_use]
+    pub fn with_hosts(mut self, hosts: Arc<Hosts>) -> Self {
+        let object = hostvars::HostVars {
+            hosts,
+            secret: Arc::clone(&self.read_environment),
+            probe: Arc::clone(&self.probe),
+        };
+        self.env.add_global("hostvars", Jinja::from_object(object));
+        self
     }
 
     pub fn bind(&self, name: &str, node: &Node, secret: bool) {
@@ -443,7 +456,7 @@ fn single_expression(text: &str) -> Option<&str> {
     Some(inner)
 }
 
-fn to_jinja(value: &Value) -> Jinja {
+pub(crate) fn to_jinja(value: &Value) -> Jinja {
     match value {
         Value::Null => Jinja::from(()),
         Value::Bool(flag) => Jinja::from(*flag),

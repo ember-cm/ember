@@ -37,6 +37,7 @@ pub struct PlayPlan {
     pub steps: Vec<Step>,
     pub handlers: Vec<Step>,
     pub scopes: Vec<String>,
+    pub hostvars: std::sync::Arc<ember_template::Hosts>,
     pub hosts: Vec<HostPlan>,
 }
 
@@ -173,10 +174,12 @@ pub fn build(inventory: &Inventory, path: &Path, project: Project) -> Result<Pla
     };
     let mut plays = Vec::new();
     let mut registered = HashMap::new();
+    let hostvars = std::sync::Arc::new(host_table(inventory, path));
     for play in &playbook.plays {
         if let Some(plan) = play_plan(
             inventory,
             path,
+            &hostvars,
             &project,
             play,
             &mut registered,
@@ -213,6 +216,7 @@ pub fn build(inventory: &Inventory, path: &Path, project: Project) -> Result<Pla
 fn play_plan(
     inventory: &Inventory,
     path: &Path,
+    hostvars: &std::sync::Arc<ember_template::Hosts>,
     project: &Project,
     play: &Play,
     registered: &mut HashMap<String, Vec<(String, Shape)>>,
@@ -283,7 +287,9 @@ fn play_plan(
     for host in hosts {
         let shapes = registered.entry(host.to_owned()).or_default();
         let all: Vec<&Step> = steps.iter().chain(&handlers).collect();
-        if let Some(plan) = host_plan(inventory, path, play, host, &all, shapes, problems) {
+        if let Some(plan) = host_plan(
+            inventory, path, hostvars, play, host, &all, shapes, problems,
+        ) {
             host_plans.push(plan);
         }
     }
@@ -292,6 +298,7 @@ fn play_plan(
         steps,
         handlers,
         scopes,
+        hostvars: std::sync::Arc::clone(hostvars),
         hosts: host_plans,
     })
 }
@@ -581,9 +588,11 @@ fn unavailable(task: &ModuleTask) -> Error {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn host_plan(
     inventory: &Inventory,
     path: &Path,
+    hostvars: &std::sync::Arc<ember_template::Hosts>,
     play: &Play,
     host: &str,
     steps: &[&Step],
@@ -609,7 +618,7 @@ fn host_plan(
     let deferred = std::cell::Cell::new(false);
     let facts;
     {
-        let templar = Templar::new(&vars);
+        let templar = Templar::new(&vars).with_hosts(std::sync::Arc::clone(hostvars));
         templar.bind_shape("facts", ember_modules::facts::shape());
         for (name, shape) in registered.iter() {
             templar.bind_shape(name, shape.clone());
@@ -1067,4 +1076,16 @@ pub fn set_names(step: &Step) -> Vec<String> {
         (Value::Map(entries), true) => entries.keys().cloned().collect(),
         _ => Vec::new(),
     }
+}
+
+fn host_table(inventory: &Inventory, path: &Path) -> ember_template::Hosts {
+    inventory
+        .matching(&[ember_inventory::ALL.to_owned()])
+        .into_iter()
+        .filter_map(|host| {
+            let mut vars = scope::inventory_vars(inventory, host).ok()?;
+            vars.extend(builtins::for_host(inventory, host, Some(path)));
+            Some((host.to_owned(), std::sync::Arc::new(vars)))
+        })
+        .collect()
 }
