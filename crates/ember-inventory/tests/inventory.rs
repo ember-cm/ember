@@ -187,3 +187,16 @@ fn yaml_errors_in_vars_files_name_the_file() {
     );
     assert_eq!(error.origin.to_string(), "host_vars/w1.yml:1:7");
 }
+
+#[test]
+fn patterns_match_groups_with_children_hosts_and_all() {
+    let inventory = fixture();
+    let all = ["web1.example.com", "app.example.com"];
+    assert_eq!(inventory.matching(&["all".into()]), all);
+    assert_eq!(inventory.matching(&["prod".into()]), ["web1.example.com"]);
+    assert_eq!(
+        inventory.matching(&["shop".into(), "web1.example.com".into()]),
+        all
+    );
+    assert!(inventory.matching(&["unknown".into()]).is_empty());
+}

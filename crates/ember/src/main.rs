@@ -7,6 +7,7 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use ember_inventory::Inventory;
 use ember_model::{Map, Node, Value};
+use ember_playbook::{Play, Playbook};
 
 #[derive(Parser)]
 #[command(
@@ -25,29 +26,41 @@ struct Cli {
 enum Command {
     /// Show the merged variables of a host
     Vars {
-        #[arg(long)]
-        host: String,
+        #[command(flatten)]
+        target: Target,
     },
     /// Show a variable of a host and where each part of it comes from
     Explain {
         /// Variable name; use dots for nested values, such as app.port or users.0
         name: String,
-        #[arg(long)]
-        host: String,
+        #[command(flatten)]
+        target: Target,
     },
+}
+
+#[derive(clap::Args)]
+struct Target {
+    #[arg(long)]
+    host: String,
+    /// Include the variables of the play that runs on the host
+    #[arg(long)]
+    playbook: Option<PathBuf>,
+    /// Name of the play, when several plays of the playbook run on the host
+    #[arg(long, requires = "playbook")]
+    play: Option<String>,
 }
 
 fn main() -> ExitCode {
     let cli = Cli::parse();
     let result = match cli.command {
-        Command::Vars { host } => host_vars(&cli.inventory, &host).map(|vars| {
+        Command::Vars { target } => host_vars(&cli.inventory, &target).map(|vars| {
             render::map(&vars)
                 .into_iter()
                 .map(|line| line.text)
                 .collect::<Vec<_>>()
         }),
-        Command::Explain { name, host } => {
-            host_vars(&cli.inventory, &host).and_then(|vars| explain(&vars, &name, &host))
+        Command::Explain { name, target } => {
+            host_vars(&cli.inventory, &target).and_then(|vars| explain(&vars, &name, &target.host))
         }
     };
     match result {
@@ -67,15 +80,61 @@ fn main() -> ExitCode {
     }
 }
 
-fn host_vars(inventory: &Path, host: &str) -> Result<Map, String> {
+fn host_vars(inventory: &Path, target: &Target) -> Result<Map, String> {
+    let host = target.host.as_str();
     let inventory = Inventory::load(inventory).map_err(|error| error.to_string())?;
     if inventory.host(host).is_none() {
         return Err(format!("host `{host}` is not in the inventory"));
     }
-    inventory
-        .layers(host)
-        .and_then(ember_vars::merge)
-        .map_err(|error| error.to_string())
+    let inventory_layers = inventory.layers(host).map_err(|error| error.to_string())?;
+    let Some(path) = &target.playbook else {
+        return ember_vars::merge(inventory_layers).map_err(|error| error.to_string());
+    };
+    let playbook = ember_playbook::load(path).map_err(|error| error.to_string())?;
+    let play = select_play(&playbook, &inventory, host, target.play.as_deref(), path)?;
+    let mut layers: Vec<Node> = play
+        .roles
+        .iter()
+        .filter_map(|role| role.defaults.clone())
+        .collect();
+    layers.extend(inventory_layers);
+    layers.extend(play.vars.iter().cloned());
+    layers.extend(play.roles.iter().filter_map(|role| role.vars.clone()));
+    layers.extend(play.roles.iter().filter_map(|role| role.params.clone()));
+    ember_vars::merge(layers).map_err(|error| error.to_string())
+}
+
+fn select_play<'a>(
+    playbook: &'a Playbook,
+    inventory: &Inventory,
+    host: &str,
+    wanted: Option<&str>,
+    path: &Path,
+) -> Result<&'a Play, String> {
+    let shown = path.display();
+    let candidates: Vec<&Play> = playbook
+        .plays
+        .iter()
+        .filter(|play| inventory.matching(&play.hosts).contains(&host))
+        .filter(|play| wanted.is_none_or(|name| play.name.as_deref() == Some(name)))
+        .collect();
+    match candidates.as_slice() {
+        [play] => Ok(play),
+        [] => Err(match wanted {
+            Some(name) => format!("no play named `{name}` in `{shown}` runs on host `{host}`"),
+            None => format!("no play in `{shown}` runs on host `{host}`"),
+        }),
+        plays => {
+            let names: Vec<String> = plays
+                .iter()
+                .map(|play| play.name.clone().unwrap_or_else(|| play.origin.to_string()))
+                .collect();
+            Err(format!(
+                "several plays in `{shown}` run on host `{host}`: {}\n  hint: choose one with --play <name>",
+                names.join(", ")
+            ))
+        }
+    }
 }
 
 fn explain(vars: &Map, name: &str, host: &str) -> Result<Vec<String>, String> {

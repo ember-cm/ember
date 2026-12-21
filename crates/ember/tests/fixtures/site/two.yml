@@ -1,0 +1,5 @@
+- name: First
+  hosts: all
+- name: Second
+  hosts: web1.example.com
+  vars: {second: true}

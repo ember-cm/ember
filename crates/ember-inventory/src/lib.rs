@@ -89,6 +89,34 @@ impl Inventory {
         self.groups.get(name)
     }
 
+    pub fn matching(&self, patterns: &[String]) -> Vec<&str> {
+        let mut wanted: HashSet<&str> = HashSet::new();
+        for pattern in patterns {
+            if pattern == ALL {
+                wanted.extend(self.hosts.keys().map(String::as_str));
+            } else if self.groups.contains_key(pattern.as_str()) {
+                let mut pending = vec![pattern.as_str()];
+                let mut seen: HashSet<&str> = HashSet::new();
+                while let Some(name) = pending.pop() {
+                    if !seen.insert(name) {
+                        continue;
+                    }
+                    if let Some(group) = self.groups.get(name) {
+                        wanted.extend(group.hosts.iter().map(String::as_str));
+                        pending.extend(group.children.iter().map(String::as_str));
+                    }
+                }
+            } else if self.hosts.contains_key(pattern.as_str()) {
+                wanted.insert(pattern.as_str());
+            }
+        }
+        self.hosts
+            .keys()
+            .map(String::as_str)
+            .filter(|host| wanted.contains(host))
+            .collect()
+    }
+
     pub fn groups_of(&self, host: &str) -> Vec<&str> {
         let Some(entry) = self.hosts.get(host) else {
             return Vec::new();

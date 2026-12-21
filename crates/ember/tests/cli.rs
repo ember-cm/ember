@@ -5,6 +5,14 @@ use std::process::{Command, Output};
 
 use ember_model::Value;
 
+fn fixture(name: &str) -> String {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests/fixtures/site")
+        .join(name)
+        .to_string_lossy()
+        .into_owned()
+}
+
 fn inventory() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/site/hosts.yml")
 }
@@ -110,4 +118,62 @@ fn unknown_variable_and_host_are_errors() {
         stderr(&["vars", "--host", "nope"]),
         "error: host `nope` is not in the inventory\n"
     );
+}
+
+#[test]
+fn playbook_adds_role_defaults_below_and_play_and_role_vars_above_the_inventory() {
+    let playbook = fixture("web.yml");
+    let out = stdout(&[
+        "vars",
+        "--host",
+        "web1.example.com",
+        "--playbook",
+        &playbook,
+    ]);
+    assert!(
+        out.starts_with("app:\n  port: 8080\n  workers: 4\n  user: www\n  tls:\n    enabled: true\nweb_packages:\n  - nginx\n  - certbot\n"),
+        "{out}"
+    );
+    assert!(out.contains("\nweb_user: www-data\n"), "{out}");
+}
+
+#[test]
+fn explain_names_role_defaults() {
+    let playbook = fixture("web.yml");
+    let out = stdout(&[
+        "explain",
+        "app.workers",
+        "--host",
+        "web1.example.com",
+        "--playbook",
+        &playbook,
+    ]);
+    assert_eq!(out, "app.workers: 4  # roles/web/defaults/main.yml:3:12\n");
+}
+
+#[test]
+fn several_plays_need_a_choice() {
+    let playbook = fixture("two.yml");
+    let error = stderr(&[
+        "vars",
+        "--host",
+        "web1.example.com",
+        "--playbook",
+        &playbook,
+    ]);
+    assert!(
+        error.contains("run on host `web1.example.com`: First, Second"),
+        "{error}"
+    );
+    assert!(error.contains("choose one with --play <name>"), "{error}");
+    let out = stdout(&[
+        "vars",
+        "--host",
+        "web1.example.com",
+        "--playbook",
+        &playbook,
+        "--play",
+        "Second",
+    ]);
+    assert!(out.contains("second: true"));
 }

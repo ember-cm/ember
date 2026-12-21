@@ -1,0 +1,5 @@
+- name: Web servers
+  hosts: web
+  vars:
+    web_packages: [certbot]
+  roles: [web]
