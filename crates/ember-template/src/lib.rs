@@ -616,6 +616,12 @@ fn convert_error(error: &minijinja::Error, origin: &Origin, missing: &[String]) 
             "read environment variables with env('NAME'); fetch data at run time with the uri module",
         );
     }
+    if error
+        .detail()
+        .is_some_and(|detail| detail.contains("% operator") && detail.contains("string"))
+    {
+        out = out.hint("format text with a filter: '%02d' | format(value)");
+    }
     shift(out, error.line())
 }
 

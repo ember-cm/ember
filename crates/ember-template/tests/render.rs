@@ -438,6 +438,9 @@ fn managed_notice_and_hints_for_other_names() {
     assert!(message.contains("use `managed`"), "{message}");
     let message = error("", "'{{ lookup(\"env\", \"HOME\") }}'");
     assert!(message.contains("env('NAME')"), "{message}");
+    let message = error("", "'{{ \"%02d\" % 7 }}'");
+    assert!(message.contains("format(value)"), "{message}");
+    assert_eq!(text("", "'{{ \"%02d\" | format(7) }}'"), "07");
     let message = error("", "'{{ ansible_distribution_release }}'");
     assert!(message.contains("use `facts.os.codename`"), "{message}");
     let message = error("", "'{{ hostvars }} {{ ansible_managed }}'");
