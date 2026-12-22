@@ -67,10 +67,12 @@ pub fn task(task: &Task<'_>, reports: &[Report]) {
 }
 
 fn verbose(task: &Task<'_>, reports: &[Report]) {
+    let (kind, name) = task.header.split_once(' ').unwrap_or(("", &task.header));
     say(&format!(
-        "{}  ({})",
-        task.header,
-        paint(Paint::Dim, &task.step.origin.to_string())
+        "{} {}  {}",
+        paint(Paint::Dim, kind),
+        paint(Paint::Bold, name),
+        paint(Paint::Dim, &format!("({})", task.step.origin))
     ));
     for report in reports {
         let host = format!("{:width$}", report.host, width = task.width);
@@ -78,14 +80,16 @@ fn verbose(task: &Task<'_>, reports: &[Report]) {
             let label = item
                 .label
                 .as_ref()
-                .map(|label| format!("  ({label})"))
+                .map(|label| paint(Paint::Dim, &format!("  ({label})")))
                 .unwrap_or_default();
-            let text = match item.status {
-                Status::Changed => paint(Paint::Changed, &item.text),
-                Status::Failed => paint(Paint::Error, &item.text),
-                Status::Ok | Status::Skipped => item.text.clone(),
+            let tone = match item.status {
+                Status::Ok => Paint::Ok,
+                Status::Changed => Paint::Changed,
+                Status::Failed => Paint::Error,
+                Status::Skipped if item.unknown => Paint::Unknown,
+                Status::Skipped => Paint::Dim,
             };
-            say(&format!("  {host}  {text}{label}"));
+            say(&format!("  {host}  {}{label}", paint(tone, &item.text)));
             for change in &item.changes {
                 say(&format!("    {}", change_line(change)));
             }
@@ -97,7 +101,7 @@ fn verbose(task: &Task<'_>, reports: &[Report]) {
             }
         }
         for problem in &report.problems {
-            say(&format!("  {host}  {problem}"));
+            say(&format!("  {host}  {}", paint(Paint::Changed, problem)));
         }
         if let Some(message) = &report.lost {
             say(&format!(

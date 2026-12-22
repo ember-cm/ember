@@ -629,6 +629,17 @@ fn colours_mark_roles_change_kinds_diffs_and_failures() {
     ] {
         assert!(out.contains(&expected), "missing {expected:?} in:\n{out:?}");
     }
+    let (_, verbose, _) = site.run_raw("site.yml", &["-v", "--color", "always"], None);
+    for expected in [
+        "\x1b[2mtask\x1b[0m \x1b[1mcopy\x1b[0m",
+        "  one  \x1b[32mok\x1b[0m",
+        "  one  \x1b[1;31mfailed",
+    ] {
+        assert!(
+            verbose.contains(expected),
+            "missing {expected:?} in:\n{verbose:?}"
+        );
+    }
     let (_, plain, _) = site.run_raw("site.yml", &["--color", "never"], None);
     assert!(!plain.contains('\x1b'), "{plain}");
     assert!(
