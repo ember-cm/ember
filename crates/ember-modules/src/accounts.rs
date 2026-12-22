@@ -1,3 +1,4 @@
+use ember_protocol::Change;
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{ErrorKind, Write};
@@ -474,7 +475,7 @@ impl Groups {
     }
 }
 
-fn outcome(changes: Vec<String>, data: Data) -> Outcome {
+fn outcome(changes: Vec<Change>, data: Data) -> Outcome {
     Outcome {
         changed: !changes.is_empty(),
         failed: false,
@@ -503,21 +504,21 @@ pub(crate) fn group_on(host: &Host, args: &GroupArgs, check: bool) -> Result<Out
             if let Some(gid) = args.gid {
                 command.extend(["--gid".to_owned(), gid.to_string()]);
             }
-            changes.push(format!("create the group {}", args.name));
+            changes.push(Change::add(format!("create the group {}", args.name)));
         }
         (true, Some(gid)) => {
             if let Some(wanted) = args.gid.filter(|wanted| *wanted != gid) {
                 program = "groupmod";
                 command.extend(["--gid".to_owned(), wanted.to_string()]);
-                changes.push(format!(
+                changes.push(Change::update(format!(
                     "change the gid of {} from {gid} to {wanted}",
                     args.name
-                ));
+                )));
             }
         }
         (false, Some(_)) => {
             program = "groupdel";
-            changes.push(format!("remove the group {}", args.name));
+            changes.push(Change::remove(format!("remove the group {}", args.name)));
         }
         (false, None) => {}
     }
@@ -616,7 +617,7 @@ pub(crate) fn user_on(host: &Host, args: &UserArgs, check: bool) -> Result<Outco
                 "--no-create-home".to_owned()
             });
             command.push(args.name.clone());
-            changes.push(format!("create the user {}", args.name));
+            changes.push(Change::add(format!("create the user {}", args.name)));
             if !check {
                 host.call("useradd", &command, None)?;
             }
@@ -626,7 +627,10 @@ pub(crate) fn user_on(host: &Host, args: &UserArgs, check: bool) -> Result<Outco
             let mut command = Vec::new();
             if let Some(uid) = args.uid.filter(|uid| *uid != found.uid) {
                 command.extend(["--uid".to_owned(), uid.to_string()]);
-                changes.push(format!("change the uid from {} to {uid}", found.uid));
+                changes.push(Change::update(format!(
+                    "change the uid from {} to {uid}",
+                    found.uid
+                )));
             }
             if let Some(group) = &args.group {
                 if groups.gid(group) != Some(found.gid) {
@@ -634,7 +638,9 @@ pub(crate) fn user_on(host: &Host, args: &UserArgs, check: bool) -> Result<Outco
                     let was = groups
                         .name(found.gid)
                         .map_or_else(|| found.gid.to_string(), str::to_owned);
-                    changes.push(format!("change the primary group from {was} to {group}"));
+                    changes.push(Change::update(format!(
+                        "change the primary group from {was} to {group}"
+                    )));
                 }
             }
             if let Some(wanted) = &args.groups {
@@ -657,7 +663,10 @@ pub(crate) fn user_on(host: &Host, args: &UserArgs, check: bool) -> Result<Outco
                             "--groups".to_owned(),
                             missing.join(","),
                         ]);
-                        changes.push(format!("add to the groups {}", missing.join(", ")));
+                        changes.push(Change::add(format!(
+                            "add to the groups {}",
+                            missing.join(", ")
+                        )));
                     }
                 } else if wanted != have {
                     let extra: Vec<String> = have.difference(&wanted).cloned().collect();
@@ -666,20 +675,32 @@ pub(crate) fn user_on(host: &Host, args: &UserArgs, check: bool) -> Result<Outco
                         wanted.iter().cloned().collect::<Vec<_>>().join(","),
                     ]);
                     if !missing.is_empty() {
-                        changes.push(format!("add to the groups {}", missing.join(", ")));
+                        changes.push(Change::add(format!(
+                            "add to the groups {}",
+                            missing.join(", ")
+                        )));
                     }
                     if !extra.is_empty() {
-                        changes.push(format!("remove from the groups {}", extra.join(", ")));
+                        changes.push(Change::remove(format!(
+                            "remove from the groups {}",
+                            extra.join(", ")
+                        )));
                     }
                 }
             }
             if let Some(shell) = args.shell.as_ref().filter(|shell| **shell != found.shell) {
                 command.extend(["--shell".to_owned(), shell.clone()]);
-                changes.push(format!("change the shell from {} to {shell}", found.shell));
+                changes.push(Change::update(format!(
+                    "change the shell from {} to {shell}",
+                    found.shell
+                )));
             }
             if let Some(home) = args.home.as_ref().filter(|home| **home != found.home) {
                 command.extend(["--home".to_owned(), home.clone()]);
-                changes.push(format!("change the home from {} to {home}", found.home));
+                changes.push(Change::update(format!(
+                    "change the home from {} to {home}",
+                    found.home
+                )));
             }
             if let Some(comment) = args
                 .comment
@@ -687,7 +708,7 @@ pub(crate) fn user_on(host: &Host, args: &UserArgs, check: bool) -> Result<Outco
                 .filter(|comment| **comment != found.comment)
             {
                 command.extend(["--comment".to_owned(), comment.clone()]);
-                changes.push(format!("change the comment to `{comment}`"));
+                changes.push(Change::update(format!("change the comment to `{comment}`")));
             }
             if !command.is_empty() && !check {
                 command.push(args.name.clone());
@@ -703,11 +724,11 @@ pub(crate) fn user_on(host: &Host, args: &UserArgs, check: bool) -> Result<Outco
                 command.push("--remove".to_owned());
             }
             command.push(args.name.clone());
-            changes.push(if args.remove {
+            changes.push(Change::remove(if args.remove {
                 format!("remove the user {} and its home", args.name)
             } else {
                 format!("remove the user {}", args.name)
-            });
+            }));
             if !check {
                 host.call("userdel", &command, None)?;
             }
@@ -715,7 +736,7 @@ pub(crate) fn user_on(host: &Host, args: &UserArgs, check: bool) -> Result<Outco
         (None, false) => {}
     }
     if set_password {
-        changes.push("set the password".to_owned());
+        changes.push(Change::update("set the password"));
         if !check {
             if let Some(hash) = &args.password {
                 host.call(
@@ -862,10 +883,10 @@ pub(crate) fn authorized_key_on(
         match index {
             Some(index) if args.present => {
                 if placed.get(index).copied().unwrap_or(true) {
-                    changes.push(format!(
+                    changes.push(Change::remove(format!(
                         "remove a duplicate of {}",
                         shown_key(&kind, &blob, &comment)
-                    ));
+                    )));
                     continue;
                 }
                 if let Some(flag) = placed.get_mut(index) {
@@ -874,14 +895,23 @@ pub(crate) fn authorized_key_on(
                 if let Some((options, kind, blob, comment)) = wanted.get(index) {
                     let desired = render(options.as_deref(), kind, blob, comment);
                     if desired != line.trim() {
-                        changes.push(format!("update {}", shown_key(kind, blob, comment)));
+                        changes.push(Change::update(format!(
+                            "update {}",
+                            shown_key(kind, blob, comment)
+                        )));
                     }
                     lines.push(desired);
                 }
             }
-            Some(_) => changes.push(format!("remove {}", shown_key(&kind, &blob, &comment))),
+            Some(_) => changes.push(Change::remove(format!(
+                "remove {}",
+                shown_key(&kind, &blob, &comment)
+            ))),
             None if args.present && args.exclusive => {
-                changes.push(format!("remove {}", shown_key(&kind, &blob, &comment)));
+                changes.push(Change::remove(format!(
+                    "remove {}",
+                    shown_key(&kind, &blob, &comment)
+                )));
             }
             None => lines.push(line.to_owned()),
         }
@@ -890,7 +920,10 @@ pub(crate) fn authorized_key_on(
         for (index, (options, kind, blob, comment)) in wanted.iter().enumerate() {
             if !placed.get(index).copied().unwrap_or(true) {
                 lines.push(render(options.as_deref(), kind, blob, comment));
-                changes.push(format!("add {}", shown_key(kind, blob, comment)));
+                changes.push(Change::add(format!(
+                    "add {}",
+                    shown_key(kind, blob, comment)
+                )));
             }
         }
     }
@@ -909,10 +942,12 @@ pub(crate) fn authorized_key_on(
     let write =
         before.as_deref() != Some(after.as_str()) && !(before.is_none() && after.is_empty());
     if write && changes.is_empty() {
-        changes.push(format!("rewrite {shown_path}"));
+        changes.push(Change::update(format!("rewrite {shown_path}")));
     }
     if wrong_meta && !write {
-        changes.push(format!("set the owner and mode 0600 of {shown_path}"));
+        changes.push(Change::update(format!(
+            "set the owner and mode 0600 of {shown_path}"
+        )));
     }
     if !check && (write || wrong_meta) {
         if !dir.exists() {

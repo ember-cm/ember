@@ -1,3 +1,4 @@
+use ember_protocol::Change;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
@@ -248,21 +249,27 @@ fn run_in(
                     mode: Some(meta.mode() & 0o7777),
                 });
                 writes.push((target.clone(), Some(after), meta));
-                changes.push(format!("add the source to {}", shown(root, &target)));
+                changes.push(Change::add(format!(
+                    "add the source to {}",
+                    shown(root, &target)
+                )));
             }
             None => {
                 writes.push((target.clone(), Some(format!("{}\n", args.repo)), None));
-                changes.push(format!("create {} with the source", shown(root, &target)));
+                changes.push(Change::add(format!(
+                    "create {} with the source",
+                    shown(root, &target)
+                )));
             }
         }
         if let Ok(meta) = fs::metadata(&target) {
             if meta.mode() & 0o7777 != args.mode && writes.is_empty() {
-                changes.push(format!(
+                changes.push(Change::update(format!(
                     "change the mode of {} from {:04o} to {:04o}",
                     shown(root, &target),
                     meta.mode() & 0o7777,
                     args.mode
-                ));
+                )));
                 writes.push((target.clone(), before.clone(), None));
             }
         }
@@ -281,10 +288,13 @@ fn run_in(
             let is_target = path == target;
             let empty = kept.iter().all(|line| line.trim().is_empty());
             if is_target && empty {
-                changes.push(format!("remove {}", shown(root, &path)));
+                changes.push(Change::remove(format!("remove {}", shown(root, &path))));
                 writes.push((path, None, None));
             } else {
-                changes.push(format!("remove the source from {}", shown(root, &path)));
+                changes.push(Change::remove(format!(
+                    "remove the source from {}",
+                    shown(root, &path)
+                )));
                 let mut after = kept.join("\n");
                 after.push('\n');
                 writes.push((path, Some(after), None));
@@ -294,7 +304,7 @@ fn run_in(
     let changed = !changes.is_empty();
     let mut cache_updated = false;
     if changed && args.update_cache {
-        changes.push("update the package lists".to_owned());
+        changes.push(Change::update("update the package lists"));
     }
     if !check {
         for (path, content, meta) in &writes {

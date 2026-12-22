@@ -592,6 +592,52 @@ fn the_default_view_shows_changes_failures_and_where_values_come_from() {
 }
 
 #[test]
+fn colours_mark_roles_change_kinds_diffs_and_failures() {
+    let site = Site::new("- hosts: one\n  roles:\n    - app\n");
+    let root = site.dir.path();
+    std::fs::write(root.join("out/old"), "a\nb\n").unwrap();
+    std::fs::write(root.join("out/gone"), "").unwrap();
+    write(
+        root,
+        "roles/app/tasks/main.yml",
+        "- copy:
+    content: \"a\\nc\\n\"
+    dest: '{{ out }}/old'
+- file:
+    path: '{{ out }}/gone'
+    state: absent
+- command: cat '{{ out }}/missing'
+",
+    );
+    let (ok, out, _) = site.run_raw("site.yml", &["--diff", "--color", "always"], None);
+    assert!(!ok);
+    let dir = root.join("out");
+    let dir = dir.display();
+    for expected in [
+        "\x1b[34mapp ›\x1b[0m copy".to_owned(),
+        format!(
+            "\x1b[33m~ replace\x1b[0m the content of \x1b[1m{dir}/old\x1b[0m \x1b[2m(4 bytes)\x1b[0m"
+        ),
+        format!("\x1b[31m- remove\x1b[0m file \x1b[1m{dir}/gone\x1b[0m"),
+        "\x1b[31m-b\x1b[0m".to_owned(),
+        "\x1b[32m+c\x1b[0m".to_owned(),
+        "\x1b[1mcommand\x1b[0m".to_owned(),
+        "\x1b[1;31mfailed with exit code 1\x1b[0m".to_owned(),
+        "cat '{{ \x1b[36mout\x1b[0m }}/missing'".to_owned(),
+        "\x1b[36mout\x1b[0m \x1b[2mis set in\x1b[0m group_vars/all.yml:3".to_owned(),
+        "\x1b[1mone\x1b[0m".to_owned(),
+    ] {
+        assert!(out.contains(&expected), "missing {expected:?} in:\n{out:?}");
+    }
+    let (_, plain, _) = site.run_raw("site.yml", &["--color", "never"], None);
+    assert!(!plain.contains('\x1b'), "{plain}");
+    assert!(
+        plain.contains("╰─ `out` is set in group_vars/all.yml:3"),
+        "{plain}"
+    );
+}
+
+#[test]
 fn confirm_applies_only_after_yes() {
     let site = Site::new(
         "- hosts: one
@@ -930,7 +976,7 @@ fn run_works_over_ssh_in_the_lab() {
         "{checked}"
     );
     assert!(
-        checked.contains("    ~ create directory /tmp/ember-run/releases/r1 (mode 0750)\n"),
+        checked.contains("    + create directory /tmp/ember-run/releases/r1 (mode 0750)\n"),
         "{checked}"
     );
     assert!(!checked.contains("owner ops"), "{checked}");
@@ -965,7 +1011,7 @@ fn files_are_checked_then_changed_once() {
         out.starts_with("check mode: hosts are read, nothing is changed"),
         "{out}"
     );
-    assert!(out.contains("    ~ create directory "), "{out}");
+    assert!(out.contains("    + create directory "), "{out}");
     assert!(out.contains("/app/releases/r1 (mode 0750)\n"), "{out}");
     assert!(out.contains("  one  skipped: check mode"), "{out}");
     assert!(out.contains("(check mode)"), "{out}");
@@ -2403,7 +2449,7 @@ fn apt_installs_and_removes_packages_in_the_lab() {
     );
     let (ok, out, err) = lab.run(&["--diff"]);
     assert!(ok, "{out}{err}");
-    assert!(out.contains("    ~ install ember-probe 1.0\n"), "{out}");
+    assert!(out.contains("    + install ember-probe 1.0\n"), "{out}");
     let (ok, out, err) = lab.run(&[]);
     assert!(ok, "{out}{err}");
     assert!(out.contains("  lab  ok 4  changed 0  skipped 1"), "{out}");
@@ -2422,7 +2468,7 @@ fn apt_installs_and_removes_packages_in_the_lab() {
     );
     let (ok, out, err) = lab.run(&["--check", "--diff"]);
     assert!(!ok, "{out}{err}");
-    assert!(out.contains("    ~ remove ember-probe 1.0\n"), "{out}");
+    assert!(out.contains("    - remove ember-probe 1.0\n"), "{out}");
     assert!(
         out.contains("`apt-get install ember-no-such-package` failed: Unable to locate package ember-no-such-package"),
         "{out}"
@@ -2753,7 +2799,7 @@ fn get_url_downloads_a_file_once() {
     let (ok, out, err) = site.run_with(&["--check", "--diff"]);
     assert!(ok, "{out}{err}");
     assert!(
-        out.contains(&format!("    ~ download {base}/hello.txt to ")),
+        out.contains(&format!("    + download {base}/hello.txt to ")),
         "{out}"
     );
     assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 0);
@@ -2865,8 +2911,8 @@ fn unarchive_unpacks_a_downloaded_archive() {
     );
     let (ok, out, err) = site.run_with(&["--diff"]);
     assert!(ok, "{out}{err}");
-    assert!(out.contains("    ~ unpack 3 of 3 entries from `"), "{out}");
-    assert!(out.contains("    ~   create bin/tool\n"), "{out}");
+    assert!(out.contains("    + unpack 3 of 3 entries from `"), "{out}");
+    assert!(out.contains("    +   create bin/tool\n"), "{out}");
     let (ok, out, err) = site.run();
     assert!(ok, "{out}{err}");
     assert!(out.contains("  one  ok 4  changed 0  skipped 0"), "{out}");
@@ -2901,7 +2947,7 @@ fn unarchive_uploads_controller_archives_once() {
     let (ok, out, err) = site.run_with(&["--check", "--diff"]);
     assert!(ok, "{out}{err}");
     assert!(
-        out.contains("    ~ unpack 1 of 1 entries from `files/release.tar.gz` into "),
+        out.contains("    + unpack 1 of 1 entries from `files/release.tar.gz` into "),
         "{out}"
     );
     let (ok, out, err) = site.run();

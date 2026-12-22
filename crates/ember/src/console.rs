@@ -23,6 +23,10 @@ pub enum Paint {
     Unknown,
     Dim,
     Bold,
+    Role,
+    Error,
+    Frame,
+    Name,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -110,6 +114,10 @@ fn utf8_locale() -> bool {
         })
 }
 
+pub fn colored() -> bool {
+    get().color
+}
+
 pub fn verbose() -> bool {
     get().verbose
 }
@@ -151,6 +159,10 @@ pub fn paint(paint: Paint, text: &str) -> String {
         Paint::Unknown => "36",
         Paint::Dim => "2",
         Paint::Bold => "1",
+        Paint::Role => "34",
+        Paint::Error => "1;31",
+        Paint::Frame => "1;34",
+        Paint::Name => "36",
     };
     format!("\x1b[{code}m{text}\x1b[0m")
 }

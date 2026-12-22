@@ -237,7 +237,7 @@ pub struct Outcome {
     pub changed: bool,
     pub failed: bool,
     pub skipped: Option<String>,
-    pub changes: Vec<String>,
+    pub changes: Vec<ember_protocol::Change>,
     pub data: Data,
 }
 

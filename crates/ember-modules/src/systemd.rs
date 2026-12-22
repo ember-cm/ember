@@ -1,3 +1,4 @@
+use ember_protocol::Change;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -171,7 +172,7 @@ fn run_in(args: &Args, check: bool, program: &[&str], dirs: &[PathBuf]) -> Resul
         if !check {
             systemctl.call(&["daemon-reload"], None)?;
         }
-        changes.push("reload systemd's unit files".to_owned());
+        changes.push(Change::update("reload systemd's unit files"));
     }
     let Some(name) = &args.name else {
         return Ok(outcome(false, changes, map(Vec::new())));
@@ -189,7 +190,9 @@ fn run_in(args: &Args, check: bool, program: &[&str], dirs: &[PathBuf]) -> Resul
         if !check {
             systemctl.call(&["daemon-reload"], None)?;
         }
-        changes.push(format!("reload systemd's unit files, `{name}` changed"));
+        changes.push(Change::update(format!(
+            "reload systemd's unit files, `{name}` changed"
+        )));
         changed = true;
     }
     let enabled_before = matches!(unit.file.as_str(), "enabled" | "enabled-runtime");
@@ -200,7 +203,7 @@ fn run_in(args: &Args, check: bool, program: &[&str], dirs: &[PathBuf]) -> Resul
             if !check {
                 systemctl.call(&["enable"], Some(name))?;
             }
-            changes.push(format!("enable `{name}`"));
+            changes.push(Change::add(format!("enable `{name}`")));
             changed = true;
             enabled_after = true;
         }
@@ -208,7 +211,7 @@ fn run_in(args: &Args, check: bool, program: &[&str], dirs: &[PathBuf]) -> Resul
             if !check {
                 systemctl.call(&["disable"], Some(name))?;
             }
-            changes.push(format!("disable `{name}`"));
+            changes.push(Change::remove(format!("disable `{name}`")));
             changed = true;
             enabled_after = false;
         }
@@ -227,7 +230,12 @@ fn run_in(args: &Args, check: bool, program: &[&str], dirs: &[PathBuf]) -> Resul
         if !check {
             systemctl.call(&[action, "--no-ask-password"], Some(name))?;
         }
-        changes.push(format!("{action} `{name}`"));
+        let text = format!("{action} `{name}`");
+        changes.push(match action {
+            "start" => Change::add(text),
+            "stop" => Change::remove(text),
+            _ => Change::update(text),
+        });
         changed = true;
     }
     let active_after = match args.state {
@@ -250,7 +258,7 @@ fn fixed(file: &str) -> bool {
     )
 }
 
-fn outcome(changed: bool, changes: Vec<String>, data: Data) -> Outcome {
+fn outcome(changed: bool, changes: Vec<Change>, data: Data) -> Outcome {
     Outcome {
         changed,
         failed: false,

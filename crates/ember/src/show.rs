@@ -1,12 +1,23 @@
 use std::path::Path;
 use std::time::Duration;
 
+use ember_protocol::{Change, Effect};
+
 use crate::console::{self, Paint, Symbol, paint, say, symbol};
 use crate::plan::Step;
 
+pub const HIDDEN: &str = "details hidden because the arguments contain secrets";
 const SHOWN_CHANGES: usize = 5;
 const SNIPPET_LINES: usize = 8;
 const SLOW: Duration = Duration::from_millis(500);
+const SLOWER: Duration = Duration::from_secs(10);
+const CONDITIONS: [&str; 5] = ["when", "loop", "until", "failed_when", "changed_when"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Source {
+    pub path: String,
+    pub place: String,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Status {
@@ -20,7 +31,7 @@ pub struct Shown {
     pub status: Status,
     pub text: String,
     pub label: Option<String>,
-    pub changes: Vec<String>,
+    pub changes: Vec<Change>,
     pub diff: Vec<String>,
     pub details: Vec<String>,
     pub message: Option<String>,
@@ -35,7 +46,7 @@ pub struct Report {
     pub problems: Vec<String>,
     pub lost: Option<String>,
     pub elapsed: Duration,
-    pub origins: Vec<String>,
+    pub origins: Vec<Source>,
 }
 
 pub struct Task<'a> {
@@ -71,14 +82,17 @@ fn verbose(task: &Task<'_>, reports: &[Report]) {
                 .unwrap_or_default();
             let text = match item.status {
                 Status::Changed => paint(Paint::Changed, &item.text),
-                Status::Failed => paint(Paint::Failed, &item.text),
+                Status::Failed => paint(Paint::Error, &item.text),
                 Status::Ok | Status::Skipped => item.text.clone(),
             };
             say(&format!("  {host}  {text}{label}"));
             for change in &item.changes {
-                say(&format!("    {} {change}", paint(Paint::Changed, "~")));
+                say(&format!("    {}", change_line(change)));
             }
-            for line in item.diff.iter().chain(&item.details) {
+            for line in &item.diff {
+                say(&format!("    {}", diff_line(line)));
+            }
+            for line in &item.details {
                 say(&format!("    {line}"));
             }
         }
@@ -113,22 +127,21 @@ fn quiet(task: &Task<'_>, reports: &[Report]) {
             .map(|report| report.elapsed)
             .max()
             .unwrap_or_default();
-        let mut place = format!("{}:{}", task.step.origin.file, task.step.origin.line);
-        if elapsed >= SLOW {
-            place.push_str(&format!("  {}", console::seconds(elapsed)));
-        }
         let skipped = reports
             .iter()
             .all(|report| report.status == Status::Skipped);
         if !skipped {
             say(&format!(
-                "{} {}{}  {}",
+                "{} {}  {}",
                 paint(Paint::Ok, symbol(Symbol::Ok)),
-                task.name,
-                handler(task),
-                paint(Paint::Dim, &place)
+                title(task, false),
+                place(task, elapsed)
             ));
             return;
+        }
+        let mut place = format!("{}:{}", task.step.origin.file, task.step.origin.line);
+        if elapsed >= SLOW {
+            place.push_str(&format!("  {}", console::seconds(elapsed)));
         }
         let reasons: Vec<&str> = reports
             .iter()
@@ -142,10 +155,9 @@ fn quiet(task: &Task<'_>, reports: &[Report]) {
         say(&paint(
             Paint::Dim,
             &format!(
-                "{} {}{}  {place}{reason}",
+                "{} {}  {place}{reason}",
                 symbol(Symbol::Quiet),
-                task.name,
-                handler(task)
+                plain_title(task)
             ),
         ));
         return;
@@ -177,23 +189,17 @@ fn quiet(task: &Task<'_>, reports: &[Report]) {
         .map(|report| report.elapsed)
         .max()
         .unwrap_or_default();
-    let origin = &task.step.origin;
-    let header = format!(
-        "{} {}{}",
+    say(&format!(
+        "{} {}  {}",
         paint(tone, symbol(mark)),
-        task.name,
-        handler(task)
-    );
-    let mut place = format!("{}:{}", origin.file, origin.line);
-    if elapsed >= SLOW {
-        place.push_str(&format!("  {}", console::seconds(elapsed)));
-    }
-    say(&format!("{header}  {}", paint(Paint::Dim, &place)));
+        title(task, failed),
+        place(task, elapsed)
+    ));
     for report in shown {
         let indent = if task.single {
             "    "
         } else {
-            say(&format!("    {}", report.host));
+            say(&format!("    {}", paint(Paint::Bold, &report.host)));
             "      "
         };
         host_lines(task, report, indent);
@@ -203,12 +209,134 @@ fn quiet(task: &Task<'_>, reports: &[Report]) {
     }
 }
 
-fn handler(task: &Task<'_>) -> String {
+fn handler(task: &Task<'_>) -> &'static str {
     if task.step.handler.is_some() {
-        paint(Paint::Dim, " (handler)")
+        " (handler)"
     } else {
-        String::new()
+        ""
     }
+}
+
+fn plain_title(task: &Task<'_>) -> String {
+    match &task.step.role {
+        Some(role) => format!(
+            "{role} {} {}{}",
+            symbol(Symbol::Role),
+            task.name,
+            handler(task)
+        ),
+        None => format!("{}{}", task.name, handler(task)),
+    }
+}
+
+fn title(task: &Task<'_>, failed: bool) -> String {
+    let name = if failed {
+        paint(Paint::Bold, &task.name)
+    } else {
+        task.name.clone()
+    };
+    let role = task
+        .step
+        .role
+        .as_ref()
+        .map(|role| {
+            format!(
+                "{} ",
+                paint(Paint::Role, &format!("{role} {}", symbol(Symbol::Role)))
+            )
+        })
+        .unwrap_or_default();
+    format!("{role}{name}{}", paint(Paint::Dim, handler(task)))
+}
+
+fn place(task: &Task<'_>, elapsed: Duration) -> String {
+    let origin = &task.step.origin;
+    let at = paint(Paint::Dim, &format!("{}:{}", origin.file, origin.line));
+    if elapsed < SLOW {
+        return at;
+    }
+    let tone = if elapsed >= SLOWER {
+        Paint::Changed
+    } else {
+        Paint::Dim
+    };
+    format!("{at}  {}", paint(tone, &console::seconds(elapsed)))
+}
+
+pub fn change_line(change: &Change) -> String {
+    let (mark, tone) = match change.effect {
+        Effect::Add => ("+", Paint::Ok),
+        Effect::Update => ("~", Paint::Changed),
+        Effect::Remove => ("-", Paint::Failed),
+    };
+    if !console::colored() {
+        return format!("{mark} {}", change.text);
+    }
+    if change.text == HIDDEN {
+        return paint(Paint::Dim, &format!("{mark} {}", change.text));
+    }
+    let body = change.text.trim_start();
+    let pad = &change.text[..change.text.len() - body.len()];
+    let (verb, tail) = body.split_once(' ').unwrap_or((body, ""));
+    let head = paint(tone, &format!("{mark} {pad}{verb}"));
+    if tail.is_empty() {
+        head
+    } else {
+        format!("{head} {}", subjects(tail))
+    }
+}
+
+fn subjects(text: &str) -> String {
+    let (main, details) = match text.rfind(" (") {
+        Some(at) if text.ends_with(')') => text.split_at(at),
+        _ => (text, ""),
+    };
+    let mut out = String::new();
+    let mut rest = main;
+    while let Some(start) = rest.find('`') {
+        let after = &rest[start + 1..];
+        let Some(end) = after.find('`') else {
+            break;
+        };
+        out.push_str(&paths(&rest[..start]));
+        out.push_str(&paint(Paint::Bold, &after[..end]));
+        rest = &after[end + 1..];
+    }
+    out.push_str(&paths(rest));
+    if !details.is_empty() {
+        out.push(' ');
+        out.push_str(&paint(Paint::Dim, details.trim_start()));
+    }
+    out
+}
+
+fn paths(text: &str) -> String {
+    text.split(' ')
+        .map(|word| {
+            if word.starts_with('/') {
+                let path = word.trim_end_matches([',', ':', ';']);
+                format!("{}{}", paint(Paint::Bold, path), &word[path.len()..])
+            } else {
+                word.to_owned()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn diff_line(line: &str) -> String {
+    let tone = if line.starts_with("---") || line.starts_with("+++") {
+        Paint::Dim
+    } else if line.starts_with("@@") {
+        Paint::Name
+    } else if line.starts_with('+') {
+        Paint::Ok
+    } else if line.starts_with('-') {
+        Paint::Failed
+    } else {
+        return line.to_owned();
+    };
+    paint(tone, line)
 }
 
 fn host_lines(task: &Task<'_>, report: &Report, indent: &str) {
@@ -216,7 +344,7 @@ fn host_lines(task: &Task<'_>, report: &Report, indent: &str) {
     let mut more = 0;
     let mut unknown = 0;
     let mut hidden = false;
-    let mut seen: Vec<String> = Vec::new();
+    let mut seen: Vec<Change> = Vec::new();
     for item in &report.items {
         let label = item
             .label
@@ -227,7 +355,7 @@ fn host_lines(task: &Task<'_>, report: &Report, indent: &str) {
             Status::Failed => {
                 say(&format!(
                     "{indent}{}{label}",
-                    paint(Paint::Failed, &item.text)
+                    paint(Paint::Error, &item.text)
                 ));
                 for line in &item.details {
                     say(&format!("{indent}{line}"));
@@ -237,8 +365,8 @@ fn host_lines(task: &Task<'_>, report: &Report, indent: &str) {
                 if task.step.secret {
                     hidden = true;
                 }
-                let lines: Vec<String> = if item.changes.is_empty() {
-                    item.label.iter().cloned().collect()
+                let lines: Vec<Change> = if item.changes.is_empty() {
+                    item.label.iter().map(Change::update).collect()
                 } else {
                     item.changes.clone()
                 };
@@ -246,16 +374,16 @@ fn host_lines(task: &Task<'_>, report: &Report, indent: &str) {
                     if seen.contains(&line) {
                         continue;
                     }
-                    seen.push(line.clone());
                     if shown < SHOWN_CHANGES {
-                        say(&format!("{indent}{} {line}", paint(Paint::Changed, "~")));
+                        say(&format!("{indent}{}", change_line(&line)));
                         shown += 1;
                     } else {
                         more += 1;
                     }
+                    seen.push(line);
                 }
                 for line in &item.diff {
-                    say(&format!("{indent}{line}"));
+                    say(&format!("{indent}{}", diff_line(line)));
                 }
             }
             Status::Ok => {
@@ -336,26 +464,32 @@ fn context(task: &Task<'_>, reports: &[Report], indent: &str) {
     let pad = " ".repeat(gutter + 1);
     say(&format!(
         "{pad}{} {}",
-        paint(Paint::Dim, symbol(Symbol::Top)),
+        paint(Paint::Frame, symbol(Symbol::Top)),
         paint(Paint::Dim, &format!("{}:{}", origin.file, origin.line))
     ));
+    let names: Vec<&str> = failed
+        .origins
+        .iter()
+        .map(|source| source.path.as_str())
+        .collect();
     for (offset, line) in lines.iter().enumerate() {
         let number = match line {
             Some(_) => (origin.line as usize + offset).to_string(),
             None => String::new(),
         };
-        let text = line
-            .clone()
-            .unwrap_or_else(|| symbol(Symbol::More).to_owned());
+        let text = line.as_deref().map_or_else(
+            || symbol(Symbol::More).to_owned(),
+            |line| mark_names(line, &names),
+        );
         say(&format!(
             "{} {} {text}",
-            paint(Paint::Dim, &format!("{number:>gutter$}")),
-            paint(Paint::Dim, symbol(Symbol::Bar))
+            paint(Paint::Frame, &format!("{number:>gutter$}")),
+            paint(Paint::Frame, symbol(Symbol::Bar))
         ));
     }
     let bottom = symbol(Symbol::Bottom);
     if failed.origins.is_empty() {
-        say(&format!("{pad}{}", paint(Paint::Dim, bottom)));
+        say(&format!("{pad}{}", paint(Paint::Frame, bottom)));
     }
     for (index, found) in failed.origins.iter().enumerate() {
         let lead = if index == 0 {
@@ -363,8 +497,87 @@ fn context(task: &Task<'_>, reports: &[Report], indent: &str) {
         } else {
             " ".repeat(bottom.chars().count())
         };
-        say(&format!("{pad}{} {found}", paint(Paint::Dim, &lead)));
+        let path = if console::colored() {
+            paint(Paint::Name, &found.path)
+        } else {
+            format!("`{}`", found.path)
+        };
+        say(&format!(
+            "{pad}{} {path} {} {}",
+            paint(Paint::Frame, &lead),
+            paint(Paint::Dim, "is set in"),
+            found.place
+        ));
     }
+}
+
+fn mark_names(line: &str, names: &[&str]) -> String {
+    if names.is_empty() || !console::colored() {
+        return line.to_owned();
+    }
+    let mut regions = Vec::new();
+    for (open, close) in [("{{", "}}"), ("{%", "%}")] {
+        let mut from = 0;
+        while let Some(found) = line[from..].find(open) {
+            let start = from + found + open.len();
+            let end = line[start..]
+                .find(close)
+                .map_or(line.len(), |end| start + end);
+            regions.push((start, end));
+            from = end;
+        }
+    }
+    let key = line.trim_start().trim_start_matches('-').trim_start();
+    if let (Some((name, _)), Some(colon)) = (key.split_once(':'), line.find(':')) {
+        if CONDITIONS.contains(&name) && regions.is_empty() {
+            regions.push((colon + 1, line.len()));
+        }
+    }
+    regions.sort_unstable();
+    let mut out = String::new();
+    let mut at = 0;
+    for (start, end) in regions {
+        if start < at {
+            continue;
+        }
+        out.push_str(&line[at..start]);
+        out.push_str(&mark_words(&line[start..end], names));
+        at = end;
+    }
+    out.push_str(&line[at..]);
+    out
+}
+
+fn mark_words(text: &str, names: &[&str]) -> String {
+    let inner = |c: char| c.is_alphanumeric() || c == '_';
+    let mut out = String::new();
+    let mut rest = text;
+    loop {
+        let mut best: Option<(usize, &str)> = None;
+        for name in names {
+            let mut from = 0;
+            while let Some(found) = rest[from..].find(name) {
+                let at = from + found;
+                let before = rest[..at].chars().next_back();
+                let after = rest[at + name.len()..].chars().next();
+                if !before.is_some_and(|c| inner(c) || c == '.') && !after.is_some_and(inner) {
+                    if best.is_none_or(|(first, _)| at < first) {
+                        best = Some((at, name));
+                    }
+                    break;
+                }
+                from = at + name.len();
+            }
+        }
+        let Some((at, name)) = best else {
+            break;
+        };
+        out.push_str(&rest[..at]);
+        out.push_str(&paint(Paint::Name, name));
+        rest = &rest[at + name.len()..];
+    }
+    out.push_str(rest);
+    out
 }
 
 fn snippet(path: &Path, line: u32, column: u32) -> Vec<Option<String>> {

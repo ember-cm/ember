@@ -62,8 +62,68 @@ pub struct Reply {
     pub changed: bool,
     pub failed: bool,
     pub skipped: Option<String>,
-    pub changes: Vec<String>,
+    pub changes: Vec<Change>,
     pub data: Packed,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Effect {
+    Add,
+    Update,
+    Remove,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Change {
+    pub effect: Effect,
+    pub text: String,
+}
+
+impl Change {
+    pub fn add(text: impl Into<String>) -> Self {
+        Self {
+            effect: Effect::Add,
+            text: text.into(),
+        }
+    }
+
+    pub fn update(text: impl Into<String>) -> Self {
+        Self {
+            effect: Effect::Update,
+            text: text.into(),
+        }
+    }
+
+    pub fn remove(text: impl Into<String>) -> Self {
+        Self {
+            effect: Effect::Remove,
+            text: text.into(),
+        }
+    }
+}
+
+impl std::fmt::Display for Change {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
+impl PartialEq<str> for Change {
+    fn eq(&self, other: &str) -> bool {
+        self.text == other
+    }
+}
+
+impl PartialEq<&str> for Change {
+    fn eq(&self, other: &&str) -> bool {
+        self.text == *other
+    }
+}
+
+impl PartialEq<String> for Change {
+    fn eq(&self, other: &String) -> bool {
+        self.text == *other
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

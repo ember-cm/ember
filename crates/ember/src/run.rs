@@ -2,7 +2,7 @@ use std::io::Write;
 use std::time::Instant;
 
 use ember_model::{Map, Node, Origin, Value};
-use ember_protocol::{Data, Failure, Notice, Reply, Request};
+use ember_protocol::{Change, Data, Failure, Notice, Reply, Request};
 use ember_template::Templar;
 
 use crate::connection::{Agents, Connection, Destination, Transport};
@@ -160,7 +160,7 @@ struct Item {
     status: Status,
     reason: Option<String>,
     result: Node,
-    changes: Vec<String>,
+    changes: Vec<Change>,
     diff: Vec<String>,
     label: Option<String>,
     facts: Vec<(String, Node, bool)>,
@@ -253,7 +253,11 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<Vec<String>
 fn pass(plan: &Plan, hosts: &mut [Host], agents: &Agents, options: Options, view: &View) {
     let mut count = 0;
     for play in &plan.plays {
-        say(&format!("\nplay {}", paint(Paint::Bold, &play.name)));
+        say(&format!(
+            "\n{} {}",
+            paint(Paint::Dim, "play"),
+            paint(Paint::Bold, &play.name)
+        ));
         for host in hosts.iter_mut() {
             host.notified.clear();
             if play.hosts.iter().any(|planned| planned.host == host.name) {
@@ -349,10 +353,11 @@ fn summary(
             if number > 0 { paint(tone, &text) } else { text }
         };
         let mut line = format!(
-            "  {name}  ok {}  {}  skipped {}  {}",
-            tally.ok,
+            "  {}  {}  {}  {}  {}",
+            paint(Paint::Bold, &name),
+            count("ok", tally.ok, Paint::Ok),
             count("changed", tally.changed, Paint::Changed),
-            tally.skipped,
+            count("skipped", tally.skipped, Paint::Dim),
             count("failed", tally.failed, Paint::Failed)
         );
         if tally.ignored > 0 {
@@ -663,10 +668,9 @@ fn execute(
         },
         None => format!("task {name}"),
     };
-    let shown_name = match (&step.handler, &step.role) {
-        (Some(_), _) => title(step),
-        (None, Some(role)) => format!("{role} {} {name}", console::symbol(console::Symbol::Role)),
-        (None, None) => name,
+    let shown_name = match &step.handler {
+        Some(info) => info.name.clone(),
+        None => name,
     };
     let task = show::Task {
         step,
@@ -1099,7 +1103,7 @@ fn lost_report(host: &str, name: &str, message: String) -> Report {
     }
 }
 
-fn origins(templar: &Templar<'_>, step: &Step, vars: &Map) -> Vec<String> {
+fn origins(templar: &Templar<'_>, step: &Step, vars: &Map) -> Vec<show::Source> {
     let mut paths = templar.references(&step.args);
     if let Some(items) = &step.items {
         paths.extend(templar.references(items));
@@ -1109,7 +1113,7 @@ fn origins(templar: &Templar<'_>, step: &Step, vars: &Map) -> Vec<String> {
             paths.extend(templar.condition_references(expression));
         }
     }
-    let mut found: Vec<String> = Vec::new();
+    let mut found: Vec<show::Source> = Vec::new();
     for path in paths {
         let mut parts = path.split('.');
         let Some(mut node) = parts.next().and_then(|name| vars.get(name)) else {
@@ -1128,14 +1132,12 @@ fn origins(templar: &Templar<'_>, step: &Step, vars: &Map) -> Vec<String> {
                 _ => break,
             }
         }
-        let line = format!(
-            "`{}` is set in {}:{}",
-            reached.join("."),
-            node.origin.file,
-            node.origin.line
-        );
-        if !found.contains(&line) {
-            found.push(line);
+        let source = show::Source {
+            path: reached.join("."),
+            place: format!("{}:{}", node.origin.file, node.origin.line),
+        };
+        if !found.contains(&source) {
+            found.push(source);
         }
     }
     found.truncate(3);
@@ -1433,7 +1435,7 @@ fn attempt(
         reason,
         result,
         changes: if ember_modules::args::secret(&args) && !reply.changes.is_empty() {
-            vec!["details hidden because the arguments contain secrets".to_owned()]
+            vec![Change::update(show::HIDDEN)]
         } else {
             reply.changes
         },

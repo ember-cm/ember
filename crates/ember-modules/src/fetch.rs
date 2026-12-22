@@ -1,3 +1,4 @@
+use ember_protocol::Change;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -322,7 +323,7 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
                 ));
             }
             if fetch {
-                changes.push(format!("download {shown} to {shown_dest}"));
+                changes.push(Change::add(format!("download {shown} to {shown_dest}")));
                 checksum.clone_from(&expected);
             }
             attributes(&wanted, &path, Some(start), false, &mut actions);
@@ -364,10 +365,10 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
                     size = Some(bytes);
                 }
                 if replaced {
-                    changes.push(format!(
+                    changes.push(Change::add(format!(
                         "download {shown} to {shown_dest} ({} bytes)",
                         size.unwrap_or(0)
-                    ));
+                    )));
                 }
             }
             if !replaced {

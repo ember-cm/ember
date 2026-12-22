@@ -1,3 +1,4 @@
+use ember_protocol::Change;
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
@@ -570,11 +571,11 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
     let shown = archive_name(&args.source);
     let mut changes = Vec::new();
     if !planned.is_empty() {
-        changes.push(format!(
+        changes.push(Change::add(format!(
             "unpack {} of {total} entries from {shown} into {}",
             planned.len(),
             args.dest
-        ));
+        )));
         for item in planned.iter().take(SHOWN_CHANGES) {
             let what = match (&item.kind, item.replace) {
                 (Kind::Directory, false) => "create the directory",
@@ -584,10 +585,18 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
                 (Kind::Link(_), false) => "create the link",
                 (Kind::Link(_), true) => "update the link",
             };
-            changes.push(format!("  {what} {}", item.path.display()));
+            let text = format!("  {what} {}", item.path.display());
+            changes.push(if item.replace {
+                Change::update(text)
+            } else {
+                Change::add(text)
+            });
         }
         if planned.len() > SHOWN_CHANGES {
-            changes.push(format!("  … and {} more", planned.len() - SHOWN_CHANGES));
+            changes.push(Change::update(format!(
+                "  … and {} more",
+                planned.len() - SHOWN_CHANGES
+            )));
         }
     }
     match overlay {
@@ -879,7 +888,7 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
         let first = run(&args(&src, &dest), None).unwrap();
         assert_eq!(
-            first.changes.first().map(String::as_str),
+            first.changes.first().map(|change| change.text.as_str()),
             Some(
                 format!(
                     "unpack 4 of 4 entries from `{}` into {}",

@@ -105,7 +105,7 @@ fn messages_round_trip() {
         changed: true,
         failed: false,
         skipped: Some("check mode".to_owned()),
-        changes: vec!["create directory /srv".to_owned()],
+        changes: vec![ember_protocol::Change::add("create directory /srv")],
         data: Packed::from(data.clone()),
     };
     let back = from_body::<Reply>(&to_body(&reply).unwrap()).unwrap();

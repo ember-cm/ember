@@ -1,3 +1,4 @@
+use ember_protocol::Change;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, lchown, symlink};
@@ -347,24 +348,29 @@ pub(crate) enum Action {
 }
 
 impl Action {
-    pub(crate) fn describe(&self) -> String {
+    pub(crate) fn describe(&self) -> Change {
         match self {
-            Self::CreateDirectory(path) => format!("create directory {}", path.display()),
-            Self::CreateFile(path) => format!("create empty file {}", path.display()),
-            Self::Touch(path) => format!("update the times of {}", path.display()),
-            Self::Remove(path, what) => format!("remove {what} {}", path.display()),
+            Self::CreateDirectory(path) => {
+                Change::add(format!("create directory {}", path.display()))
+            }
+            Self::CreateFile(path) => Change::add(format!("create empty file {}", path.display())),
+            Self::Touch(path) => Change::update(format!("update the times of {}", path.display())),
+            Self::Remove(path, what) => Change::remove(format!("remove {what} {}", path.display())),
             Self::Link {
                 path,
                 target,
                 replaces: None,
-            } => format!("link {} -> {target}", path.display()),
+            } => Change::add(format!("link {} -> {target}", path.display())),
             Self::Link {
                 path,
                 target,
                 replaces: Some(what),
-            } => format!("replace {what} {} with a link -> {target}", path.display()),
+            } => Change::update(format!(
+                "replace {what} {} with a link -> {target}",
+                path.display()
+            )),
             Self::Own { path, what, .. } | Self::Mode { path, what, .. } => {
-                format!("{what} of {}", path.display())
+                Change::update(format!("{what} of {}", path.display()))
             }
         }
     }
@@ -758,7 +764,7 @@ fn plan(
     Ok(actions)
 }
 
-pub(crate) fn summarize(lead: Vec<(Option<PathBuf>, String)>, actions: &[Action]) -> Vec<String> {
+pub(crate) fn summarize(lead: Vec<(Option<PathBuf>, Change)>, actions: &[Action]) -> Vec<Change> {
     let mut lines = lead;
     for action in actions {
         let created = match action {
@@ -770,9 +776,9 @@ pub(crate) fn summarize(lead: Vec<(Option<PathBuf>, String)>, actions: &[Action]
                     .iter_mut()
                     .find(|(created, _)| created.as_deref() == Some(path.as_path()));
                 if let Some((_, line)) = made {
-                    match line.strip_suffix(')') {
-                        Some(open) => *line = format!("{open}, {what})"),
-                        None => line.push_str(&format!(" ({what})")),
+                    match line.text.strip_suffix(')') {
+                        Some(open) => line.text = format!("{open}, {what})"),
+                        None => line.text.push_str(&format!(" ({what})")),
                     }
                     continue;
                 }

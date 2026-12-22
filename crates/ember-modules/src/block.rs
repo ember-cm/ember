@@ -1,3 +1,4 @@
+use ember_protocol::Change;
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
@@ -290,16 +291,16 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
     let mut changes = Vec::new();
     if write {
         changes.push(match (&before, args.present) {
-            (None, _) => format!("create {shown} with the block"),
+            (None, _) => Change::add(format!("create {shown} with the block")),
             (Some(_), true)
                 if before
                     .as_deref()
                     .is_some_and(|text| text.lines().any(|line| line == args.begin)) =>
             {
-                format!("update the block in {shown}")
+                Change::update(format!("update the block in {shown}"))
             }
-            (Some(_), true) => format!("add the block to {shown}"),
-            (Some(_), false) => format!("remove the block from {shown}"),
+            (Some(_), true) => Change::add(format!("add the block to {shown}")),
+            (Some(_), false) => Change::remove(format!("remove the block from {shown}")),
         });
     }
     changes.extend(actions.iter().map(crate::file::Action::describe));
@@ -334,7 +335,7 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
     Ok(outcome(changes, args))
 }
 
-fn outcome(changes: Vec<String>, args: &Args) -> Outcome {
+fn outcome(changes: Vec<Change>, args: &Args) -> Outcome {
     Outcome {
         changed: !changes.is_empty(),
         failed: false,
