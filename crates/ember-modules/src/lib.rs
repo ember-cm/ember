@@ -16,6 +16,7 @@ pub mod sources;
 pub mod system;
 pub mod systemd;
 pub mod unpack;
+pub mod web;
 
 use ember_model::{Error, Node, Shape};
 use ember_protocol::{Data, Packed, Reply, from_body, to_body};
@@ -40,6 +41,7 @@ pub const AVAILABLE: &[&str] = &[
     system::HOSTNAME,
     block::NAME,
     sources::NAME,
+    web::NAME,
 ];
 
 pub const PLANNED: &[&str] = &[
@@ -48,7 +50,6 @@ pub const PLANNED: &[&str] = &[
     "lineinfile",
     "mount",
     "reboot",
-    "uri",
 ];
 
 pub fn shape(name: &str) -> Shape {
@@ -92,6 +93,14 @@ pub fn shape(name: &str) -> Shape {
         }
         system::HOSTNAME => fields.push(("name", Shape::Unknown)),
         block::NAME => fields.push(("path", Shape::Unknown)),
+        web::NAME => fields.extend([
+            ("status", Shape::Unknown),
+            ("url", Shape::Unknown),
+            ("content_type", Shape::Unknown),
+            ("content_length", Shape::Unknown),
+            ("json", Shape::Unknown),
+            ("content", Shape::Unknown),
+        ]),
         sources::NAME => fields.extend([
             ("repo", Shape::Unknown),
             ("path", Shape::Unknown),
@@ -212,6 +221,7 @@ pub fn prepare(name: &str, args: &Node) -> Result<Vec<u8>, Error> {
         system::HOSTNAME => to_body(&system::hostname_args(args)?),
         block::NAME => to_body(&block::from_node(args)?),
         sources::NAME => to_body(&sources::from_node(args)?),
+        web::NAME => to_body(&web::from_node(args)?),
         other => {
             return Err(Error::new(
                 args.origin.clone(),
@@ -287,6 +297,7 @@ fn run(name: &str, args: &[u8], overlay: Option<&mut file::Overlay>) -> Result<O
         system::HOSTNAME => system::hostname(&decode(args)?, overlay.is_some()),
         block::NAME => block::run(&decode(args)?, overlay),
         sources::NAME => sources::run(&decode(args)?, overlay.is_some()),
+        web::NAME => web::run(&decode(args)?, overlay.is_some()),
         other => Err(format!("unknown module `{other}`")),
     }
 }

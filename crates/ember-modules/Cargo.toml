@@ -13,6 +13,7 @@ ember-protocol.workspace = true
 serde = { version = "1", features = ["derive"] }
 sha2 = "0.11"
 base64 = "0.22"
+serde_json = { version = "1", features = ["preserve_order"] }
 shlex = "2"
 tar = { version = "0.4", default-features = false }
 flate2 = "1"

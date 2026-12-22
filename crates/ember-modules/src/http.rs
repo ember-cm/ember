@@ -22,6 +22,15 @@ pub(crate) struct Response {
     pub length: Option<u64>,
 }
 
+pub(crate) struct Answer {
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    pub url: String,
+}
+
+pub const ANSWER_LIMIT: u64 = 8 * 1024 * 1024;
+
 pub(crate) fn https(url: &str) -> bool {
     url.starts_with("https://")
 }
@@ -31,6 +40,19 @@ impl Client {
         timeout: u64,
         ca_path: Option<&str>,
         https_only: bool,
+    ) -> Result<Self, String> {
+        Self::build(timeout, ca_path, https_only, true)
+    }
+
+    pub(crate) fn answering(timeout: u64, ca_path: Option<&str>) -> Result<Self, String> {
+        Self::build(timeout, ca_path, false, false)
+    }
+
+    fn build(
+        timeout: u64,
+        ca_path: Option<&str>,
+        https_only: bool,
+        status_errors: bool,
     ) -> Result<Self, String> {
         let certs = roots(ca_path)?;
         let tls = TlsConfig::builder()
@@ -44,6 +66,7 @@ impl Client {
         let agent = ureq::Agent::config_builder()
             .tls_config(tls)
             .https_only(https_only)
+            .http_status_as_error(status_errors)
             .user_agent(concat!("ember/", env!("CARGO_PKG_VERSION")))
             .timeout_resolve(timeout)
             .timeout_connect(timeout)
@@ -71,6 +94,59 @@ impl Client {
         Ok(Response {
             body: response.into_body().into_reader(),
             length,
+        })
+    }
+
+    pub(crate) fn send(
+        &self,
+        method: &str,
+        url: &str,
+        headers: &[(String, String)],
+        body: Option<&[u8]>,
+        shown: &str,
+    ) -> Result<Answer, String> {
+        let mut builder = ureq::http::Request::builder().method(method).uri(url);
+        for (name, value) in headers {
+            builder = builder.header(name.as_str(), value.as_str());
+        }
+        let failed = |error: ureq::Error| format!("cannot reach {shown}: {error}");
+        let response = match body {
+            Some(bytes) => {
+                let request = builder
+                    .body(bytes.to_vec())
+                    .map_err(|error| format!("cannot build the request to {shown}: {error}"))?;
+                self.agent.run(request).map_err(failed)?
+            }
+            None => {
+                let request = builder
+                    .body(())
+                    .map_err(|error| format!("cannot build the request to {shown}: {error}"))?;
+                self.agent.run(request).map_err(failed)?
+            }
+        };
+        let status = response.status().as_u16();
+        let headers = response
+            .headers()
+            .iter()
+            .map(|(name, value)| {
+                (
+                    name.as_str().to_owned(),
+                    String::from_utf8_lossy(value.as_bytes()).into_owned(),
+                )
+            })
+            .collect();
+        let final_url = ureq::ResponseExt::get_uri(&response).to_string();
+        let mut body = response.into_body();
+        let bytes = body
+            .with_config()
+            .limit(ANSWER_LIMIT)
+            .read_to_vec()
+            .map_err(|error| format!("cannot read the answer of {shown}: {error}"))?;
+        Ok(Answer {
+            status,
+            headers,
+            body: bytes,
+            url: final_url,
         })
     }
 
