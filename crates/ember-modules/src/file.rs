@@ -124,7 +124,7 @@ pub fn from_node(node: &Node) -> Result<Args, Error> {
             }
         }
         State::Absent => {
-            for key in ["mode", "owner", "group", "src", "force"] {
+            for key in ["src", "force"] {
                 misplaced(key, "has no effect when `state` is absent")?;
             }
         }
@@ -953,7 +953,13 @@ mod tests {
                 .contains("no effect on a link")
         );
         assert!(
-            parse_error("{path: /x, state: absent, owner: root}")
+            from_node(&node(
+                "{path: /x, state: absent, owner: root, mode: '0755'}"
+            ))
+            .is_ok()
+        );
+        assert!(
+            parse_error("{path: /x, state: absent, src: /y}")
                 .contains("no effect when `state` is absent")
         );
         assert!(parse_error("{path: /x, src: /y}").contains("only applies to links"));
