@@ -18,6 +18,8 @@ pub mod systemd;
 pub mod unpack;
 pub mod web;
 
+use std::fmt;
+
 use ember_model::{Error, Node, Shape};
 use ember_protocol::{Change, Data, Packed, Reply, Skip, Text, from_body, to_body};
 
@@ -273,18 +275,60 @@ impl From<Outcome> for Reply {
     }
 }
 
+#[derive(Debug)]
+pub(crate) enum Stop {
+    Error(String),
+    Unknown(Text),
+}
+
+impl fmt::Display for Stop {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Error(message) => out.write_str(message),
+            Self::Unknown(reason) => write!(out, "{reason}"),
+        }
+    }
+}
+
+impl From<String> for Stop {
+    fn from(message: String) -> Self {
+        Self::Error(message)
+    }
+}
+
+fn settle(result: Result<Outcome, Stop>) -> Result<Outcome, String> {
+    match result {
+        Ok(outcome) => Ok(outcome),
+        Err(Stop::Unknown(reason)) => Ok(Outcome::unknown(reason)),
+        Err(Stop::Error(message)) => Err(message),
+    }
+}
+
+#[derive(Debug, Default)]
+struct Assumed {
+    files: file::Overlay,
+    lists: apt::Lists,
+}
+
 #[derive(Debug, Default)]
 pub struct Session {
-    overlay: file::Overlay,
+    assumed: Assumed,
 }
 
 impl Session {
     pub fn run(&mut self, name: &str, args: &[u8], check: bool) -> Result<Outcome, String> {
-        run(name, args, check.then_some(&mut self.overlay))
+        let assumed = check.then_some(&mut self.assumed);
+        if name == apt::NAME {
+            return settle(apt::run(
+                &decode(args)?,
+                assumed.map(|assumed| &mut assumed.lists),
+            ));
+        }
+        run(name, args, assumed.map(|assumed| &mut assumed.files))
     }
 
     pub fn forget(&mut self) {
-        self.overlay = file::Overlay::default();
+        self.assumed = Assumed::default();
     }
 }
 
@@ -294,14 +338,13 @@ fn run(name: &str, args: &[u8], overlay: Option<&mut file::Overlay>) -> Result<O
             Ok(Outcome::unknown("commands do not run in check mode"))
         }
         command::NAME => command::run(decode(args)?),
-        file::NAME => file::run(&decode(args)?, overlay),
-        copy::NAME => copy::run(&decode(args)?, overlay),
+        file::NAME => settle(file::run(&decode(args)?, overlay)),
+        copy::NAME => settle(copy::run(&decode(args)?, overlay)),
         systemd::NAME => systemd::run(&decode(args)?, overlay.is_some()),
-        apt::NAME => apt::run(&decode(args)?, overlay.is_some()),
         system::SYSCTL => system::sysctl(&decode(args)?, overlay.is_some()),
         system::TIMEZONE => system::timezone(&decode(args)?, overlay.is_some()),
         inspect::STAT => inspect::stat(&decode(args)?, overlay.as_deref()),
-        fetch::NAME => fetch::run(&decode(args)?, overlay),
+        fetch::NAME => settle(fetch::run(&decode(args)?, overlay)),
         unpack::NAME => unpack::run(&decode(args)?, overlay),
         inspect::SLURP => inspect::slurp(&decode(args)?, overlay.as_deref()),
         inspect::FIND => inspect::find(&decode(args)?, overlay.as_deref()),
@@ -309,7 +352,7 @@ fn run(name: &str, args: &[u8], overlay: Option<&mut file::Overlay>) -> Result<O
         accounts::GROUP => accounts::group(&decode(args)?, overlay.is_some()),
         accounts::AUTHORIZED_KEY => accounts::authorized_key(&decode(args)?, overlay.is_some()),
         system::HOSTNAME => system::hostname(&decode(args)?, overlay.is_some()),
-        block::NAME => block::run(&decode(args)?, overlay),
+        block::NAME => settle(block::run(&decode(args)?, overlay)),
         sources::NAME => sources::run(&decode(args)?, overlay.is_some()),
         web::NAME => web::run(&decode(args)?, overlay.is_some()),
         other => Err(format!("unknown module `{other}`")),

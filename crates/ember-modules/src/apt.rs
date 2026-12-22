@@ -1,6 +1,7 @@
 use ember_protocol::{Change, Text};
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
@@ -12,7 +13,7 @@ use crate::args::{closest, text};
 use crate::fetch::download;
 use crate::http::{Client, no_roots_hint};
 use crate::unpack::Download;
-use crate::{Outcome, map};
+use crate::{Outcome, Stop, map};
 
 pub const NAME: &str = "apt";
 const ARGUMENTS: &[&str] = &[
@@ -243,17 +244,41 @@ fn flag(node: &Node, path: &str) -> Result<bool, Error> {
     }
 }
 
-pub fn run(args: &Args, check: bool) -> Result<Outcome, String> {
+#[derive(Debug, Default)]
+pub(crate) struct Lists {
+    updated: bool,
+}
+
+pub(crate) fn run(args: &Args, mut lists: Option<&mut Lists>) -> Result<Outcome, Stop> {
+    let check = lists.is_some();
     let mut changes = Vec::new();
     let mut changed = false;
     let mut cache_updated = false;
     if args.update_cache && cache_is_old(args.cache_valid_time) {
-        if !check {
-            apt_get(&["update"], args)?;
-            cache_updated = true;
+        match lists.as_deref_mut() {
+            Some(lists) => lists.updated = true,
+            None => {
+                apt_get(&["update"], args)?;
+                cache_updated = true;
+            }
         }
         changes.push(Change::update("update", "the package lists"));
     }
+    let unsure = match lists {
+        Some(lists) if lists.updated => Some("the package lists would be updated first"),
+        Some(_) if !has_lists(Path::new("/")) => Some("the host has no package lists yet"),
+        _ => None,
+    };
+    let simulate = |command: &[&str]| -> Result<Vec<Change>, Stop> {
+        simulate(command, args).map_err(|message| match unsure {
+            Some(reason) if missing_package(&message) => Stop::Unknown(
+                Text::new()
+                    .plain(reason)
+                    .plain(", so the packages cannot be checked"),
+            ),
+            _ => Stop::Error(message),
+        })
+    };
     let downloaded = args.deb.as_deref().map(local_deb).transpose()?;
     if let Some((path, _)) = &downloaded {
         let path = path.as_str();
@@ -268,7 +293,7 @@ pub fn run(args: &Args, check: bool) -> Result<Outcome, String> {
         let (package, version) = (field("Package"), field("Version"));
         let installed = installed(std::slice::from_ref(&package))?;
         if installed.first().and_then(|(_, found)| found.as_deref()) != Some(version.as_str()) {
-            let planned = simulate(&["install", path], args)?;
+            let planned = simulate(&["install", path])?;
             if !planned.is_empty() {
                 if !check {
                     apt_get(&["install", path], args)?;
@@ -307,7 +332,7 @@ pub fn run(args: &Args, check: bool) -> Result<Outcome, String> {
             };
             let mut command = vec![verb];
             command.extend(&wanted);
-            let planned = simulate(&command, args)?;
+            let planned = simulate(&command)?;
             if !planned.is_empty() {
                 if !check {
                     apt_get(&command, args)?;
@@ -322,7 +347,7 @@ pub fn run(args: &Args, check: bool) -> Result<Outcome, String> {
             Upgrade::Safe => "upgrade",
             Upgrade::Full => "dist-upgrade",
         };
-        let planned = simulate(&[verb], args)?;
+        let planned = simulate(&[verb])?;
         if !planned.is_empty() {
             if !check {
                 apt_get(&[verb], args)?;
@@ -337,7 +362,7 @@ pub fn run(args: &Args, check: bool) -> Result<Outcome, String> {
         } else {
             &["autoremove"]
         };
-        let planned = simulate(command, args)?;
+        let planned = simulate(command)?;
         if !planned.is_empty() {
             if !check {
                 apt_get(command, args)?;
@@ -480,6 +505,12 @@ fn common(args: &Args) -> Vec<String> {
         None => {}
     }
     out
+}
+
+fn missing_package(message: &str) -> bool {
+    ["Unable to locate package", "has no installation candidate"]
+        .iter()
+        .any(|text| message.contains(text))
 }
 
 fn simulate(command: &[&str], args: &Args) -> Result<Vec<Change>, String> {

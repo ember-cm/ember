@@ -9,7 +9,7 @@ use ember_protocol::Data;
 use serde::{Deserialize, Serialize};
 
 use crate::args::{fields, text};
-use crate::{Outcome, map};
+use crate::{Outcome, Stop, map};
 
 pub const NAME: &str = "file";
 const ARGUMENTS: &[&str] = &["path", "state", "mode", "owner", "group", "src", "force"];
@@ -253,6 +253,10 @@ impl Overlay {
 
     pub(crate) fn recorded(&self, path: &Path) -> bool {
         self.entries.iter().any(|entry| entry.path == path)
+    }
+
+    fn covers(&self, path: &Path) -> bool {
+        self.closest(path).is_some()
     }
 
     fn closest(&self, path: &Path) -> Option<&Entry> {
@@ -572,7 +576,7 @@ impl Wanted {
     }
 }
 
-pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String> {
+pub(crate) fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, Stop> {
     let path = PathBuf::from(&args.path);
     let wanted = Wanted::resolve(args)?;
     let found = look(&path, overlay.as_deref())?;
@@ -645,7 +649,7 @@ fn plan(
     found: &Found,
     wanted: &Wanted,
     view: Option<&Overlay>,
-) -> Result<Vec<Action>, String> {
+) -> Result<Vec<Action>, Stop> {
     let shown = path.display();
     let mut actions = Vec::new();
     match args.state {
@@ -665,7 +669,8 @@ fn plan(
                     return Err(format!(
                         "`{shown}` is a link to {}, not a directory",
                         other.name()
-                    ));
+                    )
+                    .into());
                 }
             },
             Found::Missing => {
@@ -680,7 +685,8 @@ fn plan(
                                 "`{}` is {}, not a directory",
                                 dir.display(),
                                 other.name()
-                            ));
+                            )
+                            .into());
                         }
                     }
                     parent = dir.parent();
@@ -690,19 +696,20 @@ fn plan(
                     attributes(wanted, &dir, Some(Meta::created()), false, &mut actions);
                 }
             }
-            other => return Err(format!("`{shown}` is {}, not a directory", other.name())),
+            other => return Err(format!("`{shown}` is {}, not a directory", other.name()).into()),
         },
         State::File => {
             let meta = match found {
                 Found::Missing => {
                     return Err(format!(
                         "`{shown}` does not exist; use state touch to create an empty file"
-                    ));
+                    )
+                    .into());
                 }
-                Found::Directory(_) => return Err(format!("`{shown}` is a directory")),
+                Found::Directory(_) => return Err(format!("`{shown}` is a directory").into()),
                 Found::Link(..) => match follow(path, view)? {
                     Found::File(meta) | Found::Other(meta) => meta,
-                    other => return Err(format!("`{shown}` is a link to {}", other.name())),
+                    other => return Err(format!("`{shown}` is a link to {}", other.name()).into()),
                 },
                 Found::File(meta) | Found::Other(meta) => *meta,
             };
@@ -711,10 +718,10 @@ fn plan(
         State::Touch => {
             let meta = match found {
                 Found::Missing => None,
-                Found::Directory(_) => return Err(format!("`{shown}` is a directory")),
+                Found::Directory(_) => return Err(format!("`{shown}` is a directory").into()),
                 Found::Link(..) => match follow(path, view)? {
                     Found::File(meta) | Found::Other(meta) => Some(meta),
-                    other => return Err(format!("`{shown}` is a link to {}", other.name())),
+                    other => return Err(format!("`{shown}` is a link to {}", other.name()).into()),
                 },
                 Found::File(meta) | Found::Other(meta) => Some(*meta),
             };
@@ -735,7 +742,7 @@ fn plan(
                 if follow(&resolved, view)? == Found::Missing {
                     return Err(format!(
                         "the link target `{target}` does not exist; set `force: true` to link it anyway"
-                    ));
+                    ).into());
                 }
             }
             let replaces = match found {
@@ -751,12 +758,12 @@ fn plan(
                     let empty = match fs::read_dir(path) {
                         Ok(mut entries) => entries.next().is_none(),
                         Err(error) if error.kind() == ErrorKind::NotFound => true,
-                        Err(error) => return Err(format!("cannot read `{shown}`: {error}")),
+                        Err(error) => return Err(format!("cannot read `{shown}`: {error}").into()),
                     };
                     if !args.force || !empty {
                         return Err(format!(
                             "`{shown}` is a directory; only an empty directory is replaced, and only with `force: true`"
-                        ));
+                        ).into());
                     }
                     Some("directory")
                 }
@@ -765,7 +772,8 @@ fn plan(
                         return Err(format!(
                             "`{shown}` is {}; set `force: true` to replace it with a link",
                             other.name()
-                        ));
+                        )
+                        .into());
                     }
                     Some("file")
                 }
@@ -805,13 +813,21 @@ pub(crate) fn summarize(lead: Vec<(Option<PathBuf>, Change)>, actions: &[Action]
     lines.into_iter().map(|(_, line)| line).collect()
 }
 
-pub(crate) fn parent_exists(path: &Path, view: Option<&Overlay>) -> Result<(), String> {
-    match path.parent() {
-        Some(parent) if !matches!(follow(parent, view)?, Found::Directory(_)) => Err(format!(
+pub(crate) fn parent_exists(path: &Path, view: Option<&Overlay>) -> Result<(), Stop> {
+    let Some(parent) = path.parent() else {
+        return Ok(());
+    };
+    match follow(parent, view)? {
+        Found::Directory(_) => Ok(()),
+        Found::Missing if view.is_some_and(|overlay| !overlay.covers(parent)) => {
+            Err(Stop::Unknown(Text::new().path(parent.display()).plain(
+                " does not exist yet; a package or command earlier in the run may create it",
+            )))
+        }
+        _ => Err(Stop::Error(format!(
             "`{}` is not a directory; create it first",
             parent.display()
-        )),
-        _ => Ok(()),
+        ))),
     }
 }
 
@@ -887,11 +903,8 @@ mod tests {
     }
 
     fn run(args: &Args, check: bool) -> Result<crate::Outcome, String> {
-        if check {
-            run_file(args, Some(&mut Overlay::default()))
-        } else {
-            run_file(args, None)
-        }
+        let overlay = &mut Overlay::default();
+        run_file(args, check.then_some(overlay)).map_err(|stop| stop.to_string())
     }
 
     fn mode(path: &Path) -> u32 {
@@ -983,7 +996,7 @@ mod tests {
         wanted.group = Some(meta.gid().to_string());
         assert!(!run(&wanted, false).unwrap().changed);
         wanted.owner = Some("no-such-user-ember".to_owned());
-        let error = run(&wanted, true).unwrap_err();
+        let error = run(&wanted, true).unwrap_err().to_string();
         assert!(error.contains("no user `no-such-user-ember`"), "{error}");
     }
 
@@ -1040,12 +1053,14 @@ mod tests {
         assert!(
             run(&wanted, false)
                 .unwrap_err()
+                .to_string()
                 .contains("does not exist; set `force: true`")
         );
         wanted.src = Some(dir.path().to_string_lossy().into_owned());
         assert!(
             run(&wanted, false)
                 .unwrap_err()
+                .to_string()
                 .contains("is a file; set `force: true`")
         );
         wanted.force = true;
@@ -1059,6 +1074,7 @@ mod tests {
         assert!(
             run(&wanted, false)
                 .unwrap_err()
+                .to_string()
                 .contains("only an empty directory")
         );
         assert!(full.join("keep").exists());
@@ -1069,7 +1085,12 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("f");
         let mut wanted = args(&path, State::File);
-        assert!(run(&wanted, false).unwrap_err().contains("use state touch"));
+        assert!(
+            run(&wanted, false)
+                .unwrap_err()
+                .to_string()
+                .contains("use state touch")
+        );
         wanted.state = State::Touch;
         wanted.mode = Some(0o600);
         assert!(run(&wanted, false).unwrap().changed);
@@ -1082,7 +1103,9 @@ mod tests {
             std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
             0o640
         );
-        let error = run(&args(&dir.path().join("missing/f"), State::Touch), false).unwrap_err();
+        let error = run(&args(&dir.path().join("missing/f"), State::Touch), false)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("create it first"), "{error}");
     }
 }
@@ -1090,6 +1113,7 @@ mod tests {
 #[cfg(test)]
 mod check_mode {
     use super::{Args, Overlay, State, run};
+    use crate::Stop;
     use std::path::Path;
 
     fn args(path: &Path, state: State) -> Args {
@@ -1118,13 +1142,24 @@ mod check_mode {
         assert!(!run(&release, Some(&mut overlay)).unwrap().changed);
         assert!(!run(&current, Some(&mut overlay)).unwrap().changed);
         let fresh = args(&app.join("releases/r1/old"), State::File);
-        let error = run(&fresh, Some(&mut overlay)).unwrap_err();
+        let error = run(&fresh, Some(&mut overlay)).unwrap_err().to_string();
         assert!(error.contains("does not exist"), "{error}");
         let removed = args(&app, State::Absent);
         assert!(run(&removed, Some(&mut overlay)).unwrap().changed);
-        let error = run(&current, Some(&mut overlay)).unwrap_err();
+        let error = run(&current, Some(&mut overlay)).unwrap_err().to_string();
         assert!(error.contains("create it first"), "{error}");
         assert!(!app.exists());
+    }
+
+    #[test]
+    fn a_parent_nothing_in_the_run_creates_is_unknown() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut overlay = Overlay::default();
+        let inside = args(&dir.path().join("conf.d/ember.conf"), State::Touch);
+        let unknown = run(&inside, Some(&mut overlay)).unwrap_err();
+        assert!(matches!(unknown, Stop::Unknown(_)), "{unknown}");
+        let error = run(&inside, None).unwrap_err().to_string();
+        assert!(error.contains("create it first"), "{error}");
     }
 
     #[test]

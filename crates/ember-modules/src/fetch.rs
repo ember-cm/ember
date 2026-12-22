@@ -11,7 +11,7 @@ use crate::args::{fields, secret, text};
 use crate::copy::{hash_file, ownership, replace_with};
 use crate::file::{Found, Meta, Overlay, Wanted, attributes, follow, look, parent_exists};
 use crate::http::{Client, https, no_roots_hint};
-use crate::{Outcome, map};
+use crate::{Outcome, Stop, map};
 
 pub const NAME: &str = "get_url";
 const DEFAULT_TIMEOUT: u64 = 30;
@@ -290,7 +290,7 @@ pub(crate) fn download(
     Ok((hex, size))
 }
 
-pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String> {
+pub(crate) fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, Stop> {
     let path = PathBuf::from(&args.dest);
     let shown_dest = path.display().to_string();
     let shown = args.shown();
@@ -410,7 +410,7 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
     })
 }
 
-fn existing(path: &Path, view: Option<&Overlay>) -> Result<Option<Meta>, String> {
+fn existing(path: &Path, view: Option<&Overlay>) -> Result<Option<Meta>, Stop> {
     let shown = path.display();
     match look(path, view)? {
         Found::Missing => {
@@ -418,14 +418,15 @@ fn existing(path: &Path, view: Option<&Overlay>) -> Result<Option<Meta>, String>
             Ok(None)
         }
         Found::File(meta) => Ok(Some(meta)),
-        Found::Directory(_) => Err(format!(
-            "`{shown}` is a directory; `dest` must name the file"
-        )),
+        Found::Directory(_) => {
+            Err(format!("`{shown}` is a directory; `dest` must name the file").into())
+        }
         Found::Link(..) => Err(match follow(path, view)? {
             Found::File(_) => format!("`{shown}` is a link; set `dest` to the file it points to"),
             other => format!("`{shown}` is a link to {}", other.name()),
-        }),
-        Found::Other(_) => Err(format!("`{shown}` is a special file")),
+        }
+        .into()),
+        Found::Other(_) => Err(format!("`{shown}` is a special file").into()),
     }
 }
 
@@ -607,10 +608,14 @@ pub(crate) mod tests {
         );
         assert_eq!(server.hits("/hello"), 1);
         let bad_dest = dir.path().join("bad.txt");
-        let error = run(&args(format!("{}/bad", server.base), &bad_dest), None).unwrap_err();
+        let error = run(&args(format!("{}/bad", server.base), &bad_dest), None)
+            .unwrap_err()
+            .to_string();
         assert!(error.contains("but `checksum` expects"), "{error}");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
-        let error = run(&args(format!("{}/none", server.base), &bad_dest), None).unwrap_err();
+        let error = run(&args(format!("{}/none", server.base), &bad_dest), None)
+            .unwrap_err()
+            .to_string();
         assert_eq!(
             error,
             format!("{}/none answered with HTTP status 404", server.base)
@@ -642,7 +647,7 @@ pub(crate) mod tests {
         assert_eq!(server.hits("/hello"), 2);
         let mut short = args(format!("{}/short", server.base), &dir.path().join("s"));
         short.checksum = None;
-        let error = run(&short, None).unwrap_err();
+        let error = run(&short, None).unwrap_err().to_string();
         assert!(
             error.contains("stopped after 3 of 5 bytes") || error.contains("cannot download"),
             "{error}"
@@ -685,7 +690,7 @@ pub(crate) mod tests {
         wanted.checksum = Some(Checksum::Sums(format!("{}/v1/SHA256SUMS", server.base)));
         assert!(run(&wanted, None).unwrap().changed);
         wanted.url = format!("{}/v1/missing.tar.gz", server.base);
-        let error = run(&wanted, None).unwrap_err();
+        let error = run(&wanted, None).unwrap_err().to_string();
         assert!(
             error.ends_with("lists no checksum for `missing.tar.gz`"),
             "{error}"
@@ -700,7 +705,7 @@ pub(crate) mod tests {
         let mut wanted = args(format!("{}/hello", server.base), &dest);
         wanted.checksum = None;
         wanted.ca_path = Some(dir.path().join("none.pem").display().to_string());
-        let error = run(&wanted, None).unwrap_err();
+        let error = run(&wanted, None).unwrap_err().to_string();
         assert!(
             error.contains("UnknownIssuer") || error.contains("certificate"),
             "{error}"
@@ -749,7 +754,7 @@ pub(crate) mod tests {
                 "`get_url` has no argument `validate_certs`",
             ),
         ] {
-            let error = parse(yaml).unwrap_err();
+            let error = parse(yaml).unwrap_err().to_string();
             assert!(error.contains(message), "{yaml}: {error}");
         }
         let sums = parse(

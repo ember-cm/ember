@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use crate::args::{fields, text};
 use crate::copy::{ownership, replace};
 use crate::file::{Meta, Overlay, Wanted, attributes, parent_exists};
-use crate::{Outcome, map};
+use crate::{Outcome, Stop, map};
 
 pub const NAME: &str = "blockinfile";
 const DEFAULT_MARKER: &str = "# {mark} EMBER MANAGED BLOCK";
@@ -243,7 +243,7 @@ pub(crate) fn edit(content: &str, args: &Args) -> Result<String, String> {
     Ok(text)
 }
 
-pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String> {
+pub(crate) fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, Stop> {
     let path = PathBuf::from(&args.path);
     let shown = path.display().to_string();
     if overlay.as_deref().is_some_and(|view| view.recorded(&path)) {
@@ -259,18 +259,19 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
         Err(error) if error.kind() == ErrorKind::PermissionDenied => {
             return Err(format!(
                 "cannot read `{shown}`: {error} (run the task with `become: true`)"
-            ));
+            )
+            .into());
         }
-        Err(error) => return Err(format!("cannot read `{shown}`: {error}")),
+        Err(error) => return Err(format!("cannot read `{shown}`: {error}").into()),
     };
     if before.is_none() {
         if !args.present {
             return Ok(outcome(Vec::new(), args));
         }
         if !args.create {
-            return Err(format!(
-                "`{shown}` does not exist; set `create: true` to create it"
-            ));
+            return Err(
+                format!("`{shown}` does not exist; set `create: true` to create it").into(),
+            );
         }
         parent_exists(&path, overlay.as_deref())?;
     }
@@ -389,6 +390,7 @@ mod tests {
         assert!(
             edit("# BEGIN ops\nhalf\n", &wanted)
                 .unwrap_err()
+                .to_string()
                 .contains("fix it by hand")
         );
     }
@@ -402,6 +404,7 @@ mod tests {
         assert!(
             run(&wanted, None)
                 .unwrap_err()
+                .to_string()
                 .contains("set `create: true`")
         );
         std::fs::write(&path, "# system\n").unwrap();
@@ -447,7 +450,7 @@ mod tests {
                 "has no argument `backup`",
             ),
         ] {
-            let error = parse(yaml).unwrap_err();
+            let error = parse(yaml).unwrap_err().to_string();
             assert!(error.contains(message), "{yaml}: {error}");
         }
     }

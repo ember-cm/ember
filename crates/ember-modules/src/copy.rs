@@ -12,7 +12,7 @@ use sha2::{Digest, Sha256};
 
 use crate::args::{fields, secret, text};
 use crate::file::{Found, Meta, Overlay, Wanted, attributes, follow, look, parent_exists};
-use crate::{Outcome, map};
+use crate::{Outcome, Stop, map};
 
 pub const NAME: &str = "copy";
 pub const TEMPLATE: &str = "template";
@@ -234,7 +234,7 @@ pub(crate) fn ownership(
     crate::file::from_node(&as_file)
 }
 
-pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String> {
+pub(crate) fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, Stop> {
     let path = PathBuf::from(&args.dest);
     let shown = path.display();
     let wanted = Wanted::from_parts(args.owner.as_deref(), args.group.as_deref(), args.mode)?;
@@ -247,9 +247,7 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
         }
         Found::File(meta) => Some(meta),
         Found::Directory(_) => {
-            return Err(format!(
-                "`{shown}` is a directory; `dest` must name the file"
-            ));
+            return Err(format!("`{shown}` is a directory; `dest` must name the file").into());
         }
         Found::Link(..) => {
             return Err(match follow(&path, view)? {
@@ -257,9 +255,10 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
                     format!("`{shown}` is a link; set `dest` to the file it points to")
                 }
                 other => format!("`{shown}` is a link to {}", other.name()),
-            });
+            }
+            .into());
         }
-        Found::Other(_) => return Err(format!("`{shown}` is a special file")),
+        Found::Other(_) => return Err(format!("`{shown}` is a special file").into()),
     };
     let same = match &meta {
         Some(_) if virtual_file => false,
@@ -328,7 +327,7 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
                 });
             };
             if digest(content) != args.sha256 {
-                return Err("the content does not match its checksum".to_owned());
+                return Err("the content does not match its checksum".to_owned().into());
             }
             let fallback = Meta {
                 mode: Some(NEW_MODE),
@@ -496,6 +495,7 @@ fn check(command: &[String], file: &Path) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::{Args, Source, Spec, digest, run, spec};
+    use crate::Stop;
     use crate::file::Overlay;
     use ember_protocol::Data;
     use std::os::unix::fs::PermissionsExt;
@@ -617,7 +617,7 @@ mod tests {
             "good".to_owned(),
             "%s".to_owned(),
         ]);
-        let error = run(&args, None).unwrap_err();
+        let error = run(&args, None).unwrap_err().to_string();
         assert!(error.contains("validation with `grep` failed"), "{error}");
         assert_eq!(std::fs::read_to_string(&dest).unwrap(), "good\n");
         assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
@@ -647,7 +647,12 @@ mod tests {
         assert!(!run(&args, None).unwrap().changed);
         args.content = Some(b"tampered".to_vec());
         args.sha256 = digest(b"something else");
-        assert!(run(&args, None).unwrap_err().contains("does not match"));
+        assert!(
+            run(&args, None)
+                .unwrap_err()
+                .to_string()
+                .contains("does not match")
+        );
     }
 
     #[test]
@@ -666,15 +671,20 @@ mod tests {
                 .unwrap()
                 .changed
         );
-        let error = run(
-            &written(&dir.path().join("missing/new"), "a"),
-            Some(&mut overlay),
-        )
-        .unwrap_err();
+        let missing = dir.path().join("missing/new");
+        let unknown = run(&written(&missing, "a"), Some(&mut overlay)).unwrap_err();
+        assert!(
+            matches!(&unknown, Stop::Unknown(_))
+                && unknown.to_string().contains("does not exist yet"),
+            "{unknown}"
+        );
+        let error = run(&written(&missing, "a"), None).unwrap_err().to_string();
         assert!(error.contains("create it first"), "{error}");
         std::os::unix::fs::symlink(&dest, dir.path().join("link")).unwrap();
         std::fs::write(&dest, "a").unwrap();
-        let error = run(&written(&dir.path().join("link"), "a"), None).unwrap_err();
+        let error = run(&written(&dir.path().join("link"), "a"), None)
+            .unwrap_err()
+            .to_string();
         assert!(
             error.contains("is a link; set `dest` to the file"),
             "{error}"

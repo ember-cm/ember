@@ -648,6 +648,31 @@ fn colours_mark_roles_change_kinds_diffs_and_failures() {
 }
 
 #[test]
+fn a_missing_parent_is_unknown_in_check_mode_only() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - copy:
+        content: x
+        dest: '{{ out }}/conf.d/ember.conf'
+",
+    );
+    let (ok, out, err) = site.run_raw("site.yml", &["--check"], None);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("/out/conf.d does not exist yet; a package or command earlier in the run may create it\n"),
+        "{out}"
+    );
+    assert!(out.contains("unknown 1"), "{out}");
+    let (ok, out, _) = site.run_raw("site.yml", &[], None);
+    assert!(!ok);
+    assert!(
+        out.contains("/out/conf.d` is not a directory; create it first"),
+        "{out}"
+    );
+}
+
+#[test]
 fn confirm_applies_only_after_yes() {
     let site = Site::new(
         "- hosts: one
@@ -2466,33 +2491,82 @@ fn apt_installs_and_removes_packages_in_the_lab() {
     let (ok, out, err) = lab.run(&[]);
     assert!(ok, "{out}{err}");
     assert!(out.contains("  lab  ok 4  changed 0  skipped 1"), "{out}");
+    let missing = |before: &str| {
+        format!(
+            "- hosts: lab
+  become: true
+  tasks:{before}
+    - apt:
+        name: ember-no-such-package
+"
+        )
+    };
+    write(lab.site.path(), "site.yml", &missing(""));
+    let (ok, out, err) = lab.run(&["--check"]);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains(
+            "  lab  skipped: the host has no package lists yet, so the packages cannot be checked\n"
+        ),
+        "{out}"
+    );
     write(
         lab.site.path(),
         "site.yml",
-        "- hosts: lab
-  tasks:
-    - apt:
-        name: [ember-probe]
-        state: absent
-      become: true
-    - apt:
-        name: ember-no-such-package
-",
+        &missing("\n    - apt:\n        update_cache: true"),
     );
-    let (ok, out, err) = lab.run(&["--check", "--diff"]);
+    let (ok, out, err) = lab.run(&["--check"]);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("  lab  skipped: the package lists would be updated first, so the packages cannot be checked\n"),
+        "{out}"
+    );
+    let lists = "/var/lib/apt/lists/ember-test_Packages";
+    write(
+        lab.site.path(),
+        "site.yml",
+        &missing(&format!(
+            "\n    - copy:\n        content: ''\n        dest: {lists}"
+        )),
+    );
+    let (ok, out, err) = lab.run(&[]);
     assert!(!ok, "{out}{err}");
-    assert!(out.contains("    - remove `ember-probe` (1.0)\n"), "{out}");
     assert!(
         out.contains("`apt-get install ember-no-such-package` failed: Unable to locate package ember-no-such-package"),
         "{out}"
     );
+    let (ok, out, err) = lab.run(&["--check"]);
+    assert!(!ok, "{out}{err}");
+    assert!(
+        out.contains("Unable to locate package ember-no-such-package"),
+        "{out}"
+    );
+    write(
+        lab.site.path(),
+        "site.yml",
+        &format!(
+            "- hosts: lab
+  become: true
+  tasks:
+    - file:
+        path: {lists}
+        state: absent
+    - apt:
+        name: [ember-probe]
+        state: absent
+"
+        ),
+    );
+    let (ok, out, err) = lab.run(&["--check", "--diff"]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("    - remove `ember-probe` (1.0)\n"), "{out}");
     let (_, out, _) = lab.run(&[]);
     assert!(
-        out.contains("task apt  (site.yml:3:7)\n  lab  changed"),
+        out.contains("task apt  (site.yml:7:7)\n  lab  changed"),
         "{out}"
     );
     let (_, out, _) = lab.run(&[]);
-    assert!(out.contains("task apt  (site.yml:3:7)\n  lab  ok"), "{out}");
+    assert!(out.contains("task apt  (site.yml:7:7)\n  lab  ok"), "{out}");
 }
 
 #[test]
