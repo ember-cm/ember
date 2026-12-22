@@ -104,13 +104,7 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<Vec<String>
     finish(hosts, started, options)
 }
 
-fn pass(
-    plan: &Plan,
-    hosts: &mut [Host],
-    agents: &Agents,
-    options: Options,
-    view: &View,
-) {
+fn pass(plan: &Plan, hosts: &mut [Host], agents: &Agents, options: Options, view: &View) {
     let mut count = 0;
     for play in &plan.plays {
         say(&format!(
@@ -237,11 +231,7 @@ fn summary(
     lines
 }
 
-fn finish(
-    mut hosts: Vec<Host>,
-    started: Instant,
-    options: Options,
-) -> Result<Vec<String>, String> {
+fn finish(mut hosts: Vec<Host>, started: Instant, options: Options) -> Result<Vec<String>, String> {
     let stopped: Vec<bool> = hosts.iter().map(|host| host.connection.is_none()).collect();
     let closing: Vec<Option<String>> = hosts.iter_mut().map(Host::close).collect();
     let lines = summary(&hosts, started, options, &closing);
@@ -281,13 +271,7 @@ fn ask(question: &str) -> bool {
     }
 }
 
-fn flush(
-    play: &PlayPlan,
-    hosts: &mut [Host],
-    agents: &Agents,
-    options: Options,
-    view: &View,
-) {
+fn flush(play: &PlayPlan, hosts: &mut [Host], agents: &Agents, options: Options, view: &View) {
     for handler in &play.handlers {
         execute(play, handler, hosts, agents, options, view);
     }

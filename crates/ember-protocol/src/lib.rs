@@ -61,9 +61,129 @@ pub struct Notice {
 pub struct Reply {
     pub changed: bool,
     pub failed: bool,
-    pub skipped: Option<String>,
+    pub skipped: Option<Skip>,
     pub changes: Vec<Change>,
     pub data: Packed,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Text {
+    parts: Vec<Part>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Part {
+    Plain(String),
+    Name(String),
+    Path(String),
+    Detail(String),
+}
+
+impl Text {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    #[must_use]
+    pub fn plain(mut self, text: impl fmt::Display) -> Self {
+        let text = text.to_string();
+        match self.parts.last_mut() {
+            Some(Part::Plain(last)) => last.push_str(&text),
+            _ => self.parts.push(Part::Plain(text)),
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn name(mut self, name: impl fmt::Display) -> Self {
+        self.parts.push(Part::Name(name.to_string()));
+        self
+    }
+
+    #[must_use]
+    pub fn names<T: fmt::Display>(mut self, names: impl IntoIterator<Item = T>) -> Self {
+        for (index, name) in names.into_iter().enumerate() {
+            if index > 0 {
+                self = self.plain(", ");
+            }
+            self = self.name(name);
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn path(mut self, path: impl fmt::Display) -> Self {
+        self.parts.push(Part::Path(path.to_string()));
+        self
+    }
+
+    #[must_use]
+    pub fn detail(mut self, detail: impl fmt::Display) -> Self {
+        let detail = detail.to_string();
+        match self.parts.last_mut() {
+            Some(Part::Detail(last)) => {
+                last.push_str(", ");
+                last.push_str(&detail);
+            }
+            _ => self.parts.push(Part::Detail(detail)),
+        }
+        self
+    }
+
+    #[must_use]
+    pub fn then(mut self, other: Self) -> Self {
+        for part in other.parts {
+            self = match part {
+                Part::Plain(text) => self.plain(text),
+                Part::Detail(detail) => self.detail(detail),
+                part => {
+                    self.parts.push(part);
+                    self
+                }
+            };
+        }
+        self
+    }
+
+    pub fn parts(&self) -> &[Part] {
+        &self.parts
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.parts.is_empty()
+    }
+}
+
+impl From<&str> for Text {
+    fn from(text: &str) -> Self {
+        Self::new().plain(text)
+    }
+}
+
+impl From<String> for Text {
+    fn from(text: String) -> Self {
+        Self::new().plain(text)
+    }
+}
+
+impl fmt::Display for Text {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for part in &self.parts {
+            match part {
+                Part::Plain(text) | Part::Path(text) => f.write_str(text)?,
+                Part::Name(name) => write!(f, "`{name}`")?,
+                Part::Detail(detail) => write!(f, " ({detail})")?,
+            }
+        }
+        Ok(())
+    }
+}
+
+impl PartialEq<&str> for Text {
+    fn eq(&self, other: &&str) -> bool {
+        let shown = self.to_string();
+        shown == *other
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -76,53 +196,67 @@ pub enum Effect {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Change {
     pub effect: Effect,
-    pub text: String,
+    pub verb: String,
+    pub text: Text,
 }
 
 impl Change {
-    pub fn add(text: impl Into<String>) -> Self {
-        Self {
-            effect: Effect::Add,
-            text: text.into(),
-        }
+    pub fn add(verb: &str, text: impl Into<Text>) -> Self {
+        Self::new(Effect::Add, verb, text.into())
     }
 
-    pub fn update(text: impl Into<String>) -> Self {
-        Self {
-            effect: Effect::Update,
-            text: text.into(),
-        }
+    pub fn update(verb: &str, text: impl Into<Text>) -> Self {
+        Self::new(Effect::Update, verb, text.into())
     }
 
-    pub fn remove(text: impl Into<String>) -> Self {
+    pub fn remove(verb: &str, text: impl Into<Text>) -> Self {
+        Self::new(Effect::Remove, verb, text.into())
+    }
+
+    fn new(effect: Effect, verb: &str, text: Text) -> Self {
         Self {
-            effect: Effect::Remove,
-            text: text.into(),
+            effect,
+            verb: verb.to_owned(),
+            text,
         }
     }
 }
 
-impl std::fmt::Display for Change {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.text)
-    }
-}
-
-impl PartialEq<str> for Change {
-    fn eq(&self, other: &str) -> bool {
-        self.text == other
+impl fmt::Display for Change {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.verb)?;
+        if !self.text.is_empty() {
+            write!(f, " {}", self.text)?;
+        }
+        Ok(())
     }
 }
 
 impl PartialEq<&str> for Change {
     fn eq(&self, other: &&str) -> bool {
-        self.text == *other
+        let shown = self.to_string();
+        shown == *other
     }
 }
 
 impl PartialEq<String> for Change {
     fn eq(&self, other: &String) -> bool {
-        self.text == *other
+        let shown = self.to_string();
+        shown == *other
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Skip {
+    Because(Text),
+    Unknown(Text),
+}
+
+impl Skip {
+    pub fn reason(&self) -> &Text {
+        match self {
+            Self::Because(reason) | Self::Unknown(reason) => reason,
+        }
     }
 }
 

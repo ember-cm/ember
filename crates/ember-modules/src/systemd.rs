@@ -1,4 +1,4 @@
-use ember_protocol::Change;
+use ember_protocol::{Change, Text};
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 
@@ -172,7 +172,7 @@ fn run_in(args: &Args, check: bool, program: &[&str], dirs: &[PathBuf]) -> Resul
         if !check {
             systemctl.call(&["daemon-reload"], None)?;
         }
-        changes.push(Change::update("reload systemd's unit files"));
+        changes.push(Change::update("reload", "systemd's unit files"));
     }
     let Some(name) = &args.name else {
         return Ok(outcome(false, changes, map(Vec::new())));
@@ -180,9 +180,12 @@ fn run_in(args: &Args, check: bool, program: &[&str], dirs: &[PathBuf]) -> Resul
     let unit = systemctl.show(name)?;
     if unit.load == "not-found" {
         if check {
-            return Ok(Outcome::skipped(format!(
-                "unit `{name}` does not exist yet"
-            )));
+            return Ok(Outcome::unknown(
+                Text::new()
+                    .plain("the unit ")
+                    .name(name)
+                    .plain(" does not exist yet"),
+            ));
         }
         return Err(format!("unit `{name}` does not exist"));
     }
@@ -190,9 +193,13 @@ fn run_in(args: &Args, check: bool, program: &[&str], dirs: &[PathBuf]) -> Resul
         if !check {
             systemctl.call(&["daemon-reload"], None)?;
         }
-        changes.push(Change::update(format!(
-            "reload systemd's unit files, `{name}` changed"
-        )));
+        changes.push(Change::update(
+            "reload",
+            Text::new()
+                .plain("systemd's unit files because ")
+                .name(name)
+                .plain(" changed"),
+        ));
         changed = true;
     }
     let enabled_before = matches!(unit.file.as_str(), "enabled" | "enabled-runtime");
@@ -203,7 +210,7 @@ fn run_in(args: &Args, check: bool, program: &[&str], dirs: &[PathBuf]) -> Resul
             if !check {
                 systemctl.call(&["enable"], Some(name))?;
             }
-            changes.push(Change::add(format!("enable `{name}`")));
+            changes.push(Change::add("enable", Text::new().name(name)));
             changed = true;
             enabled_after = true;
         }
@@ -211,7 +218,7 @@ fn run_in(args: &Args, check: bool, program: &[&str], dirs: &[PathBuf]) -> Resul
             if !check {
                 systemctl.call(&["disable"], Some(name))?;
             }
-            changes.push(Change::remove(format!("disable `{name}`")));
+            changes.push(Change::remove("disable", Text::new().name(name)));
             changed = true;
             enabled_after = false;
         }
@@ -230,11 +237,11 @@ fn run_in(args: &Args, check: bool, program: &[&str], dirs: &[PathBuf]) -> Resul
         if !check {
             systemctl.call(&[action, "--no-ask-password"], Some(name))?;
         }
-        let text = format!("{action} `{name}`");
+        let unit = Text::new().name(name);
         changes.push(match action {
-            "start" => Change::add(text),
-            "stop" => Change::remove(text),
-            _ => Change::update(text),
+            "start" => Change::add(action, unit),
+            "stop" => Change::remove(action, unit),
+            _ => Change::update(action, unit),
         });
         changed = true;
     }
@@ -447,7 +454,7 @@ mod tests {
             super::run_in(&args(Some(State::Started), None), false, &program, &roots).unwrap();
         assert_eq!(
             reloaded.changes,
-            ["reload systemd's unit files, `nginx` changed"]
+            ["reload systemd's unit files because `nginx` changed"]
         );
         assert_eq!(fake.calls(), ["daemon-reload"]);
     }
@@ -467,7 +474,7 @@ mod tests {
         );
         assert_eq!(
             outcome.changes[0],
-            "reload systemd's unit files, `nginx` changed"
+            "reload systemd's unit files because `nginx` changed"
         );
     }
 
@@ -490,8 +497,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            outcome.skipped.as_deref(),
-            Some("unit `nginx` does not exist yet")
+            outcome.skipped,
+            Some(ember_protocol::Skip::Unknown(
+                ember_protocol::Text::new()
+                    .plain("the unit ")
+                    .name("nginx")
+                    .plain(" does not exist yet")
+            ))
         );
         let error = run_with(
             &args(Some(State::Started), None),

@@ -19,7 +19,7 @@ pub mod unpack;
 pub mod web;
 
 use ember_model::{Error, Node, Shape};
-use ember_protocol::{Data, Packed, Reply, from_body, to_body};
+use ember_protocol::{Change, Data, Packed, Reply, Skip, Text, from_body, to_body};
 
 pub const AVAILABLE: &[&str] = &[
     command::NAME,
@@ -236,17 +236,25 @@ pub fn prepare(name: &str, args: &Node) -> Result<Vec<u8>, Error> {
 pub struct Outcome {
     pub changed: bool,
     pub failed: bool,
-    pub skipped: Option<String>,
-    pub changes: Vec<ember_protocol::Change>,
+    pub skipped: Option<Skip>,
+    pub changes: Vec<Change>,
     pub data: Data,
 }
 
 impl Outcome {
-    pub fn skipped(reason: impl Into<String>) -> Self {
+    pub fn skipped(reason: impl Into<Text>) -> Self {
+        Self::skip(Skip::Because(reason.into()))
+    }
+
+    pub fn unknown(reason: impl Into<Text>) -> Self {
+        Self::skip(Skip::Unknown(reason.into()))
+    }
+
+    fn skip(skip: Skip) -> Self {
         Self {
             changed: false,
             failed: false,
-            skipped: Some(reason.into()),
+            skipped: Some(skip),
             changes: Vec::new(),
             data: Data::Map(Vec::new()),
         }
@@ -282,7 +290,9 @@ impl Session {
 
 fn run(name: &str, args: &[u8], overlay: Option<&mut file::Overlay>) -> Result<Outcome, String> {
     match name {
-        command::NAME if overlay.is_some() => Ok(Outcome::skipped("check mode")),
+        command::NAME if overlay.is_some() => {
+            Ok(Outcome::unknown("commands do not run in check mode"))
+        }
         command::NAME => command::run(decode(args)?),
         file::NAME => file::run(&decode(args)?, overlay),
         copy::NAME => copy::run(&decode(args)?, overlay),

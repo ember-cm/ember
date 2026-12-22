@@ -1,4 +1,4 @@
-use ember_protocol::Change;
+use ember_protocol::{Change, Text};
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
@@ -259,19 +259,28 @@ fn hostname_in(
             replace(&file, format!("{}\n", args.name).as_bytes(), meta, None)
                 .map_err(|error| become_hint(&error))?;
         }
-        changes.push(Change::update(match &recorded {
-            Some(old) => format!("write {} to /etc/hostname (was {old})", args.name),
-            None => format!("write {} to /etc/hostname", args.name),
+        changes.push(Change::update("write", {
+            let text = Text::new()
+                .name(&args.name)
+                .plain(" to ")
+                .path("/etc/hostname");
+            match &recorded {
+                Some(old) => text.detail(format!("was {old}")),
+                None => text,
+            }
         }));
     }
     if running != args.name {
         if !check {
             set_running(&args.name)?;
         }
-        changes.push(Change::update(format!(
-            "set the running host name to {} (was {running})",
-            args.name
-        )));
+        changes.push(Change::update(
+            "set",
+            Text::new()
+                .plain("the running host name to ")
+                .name(&args.name)
+                .detail(format!("was {running}")),
+        ));
     }
     Ok(Outcome {
         changed: !changes.is_empty(),
@@ -362,10 +371,22 @@ fn sysctl_in(args: &SysctlArgs, check: bool, proc: &Path) -> Result<Outcome, Str
             replace(path, next.as_bytes(), meta, None).map_err(|error| become_hint(&error))?;
         }
         changes.push(match &args.value {
-            Some(value) if args.present => {
-                Change::update(format!("set `{}` to `{value}` in {}", args.name, args.file))
-            }
-            _ => Change::remove(format!("remove `{}` from {}", args.name, args.file)),
+            Some(value) if args.present => Change::update(
+                "set",
+                Text::new()
+                    .name(&args.name)
+                    .plain(" to ")
+                    .name(value)
+                    .plain(" in ")
+                    .path(&args.file),
+            ),
+            _ => Change::remove(
+                "remove",
+                Text::new()
+                    .name(&args.name)
+                    .plain(" from ")
+                    .path(&args.file),
+            ),
         });
         changed = true;
     }
@@ -381,10 +402,14 @@ fn sysctl_in(args: &SysctlArgs, check: bool, proc: &Path) -> Result<Outcome, Str
                         become_hint(&format!("cannot set `{}`: {error}", args.name))
                     })?;
                 }
-                changes.push(Change::update(format!(
-                    "apply `{}` = `{value}` (was `{now}`)",
-                    args.name
-                )));
+                changes.push(Change::update(
+                    "apply",
+                    Text::new()
+                        .name(&args.name)
+                        .plain(" = ")
+                        .name(value)
+                        .detail(format!("was {now}")),
+                ));
                 changed = true;
             }
         }
@@ -444,11 +469,13 @@ fn timezone_in(args: &TimezoneArgs, check: bool, root: &Path) -> Result<Outcome,
                     ))
                 })?;
         }
-        changes.push(Change::update(format!(
-            "set the timezone to {} (was {})",
-            args.name,
-            current.as_deref().unwrap_or("unset")
-        )));
+        changes.push(Change::update(
+            "set",
+            Text::new()
+                .plain("the timezone to ")
+                .name(&args.name)
+                .detail(format!("was {}", current.as_deref().unwrap_or("unset"))),
+        ));
     }
     if recorded.as_ref().is_some_and(|name| *name != args.name) {
         if !check {
@@ -460,10 +487,13 @@ fn timezone_in(args: &TimezoneArgs, check: bool, root: &Path) -> Result<Outcome,
             replace(&debian, format!("{}\n", args.name).as_bytes(), meta, None)
                 .map_err(|error| become_hint(&error))?;
         }
-        changes.push(Change::update(format!(
-            "write {} to /etc/timezone",
-            args.name
-        )));
+        changes.push(Change::update(
+            "write",
+            Text::new()
+                .name(&args.name)
+                .plain(" to ")
+                .path("/etc/timezone"),
+        ));
     }
     Ok(Outcome {
         changed: !changes.is_empty(),
@@ -589,8 +619,8 @@ mod tests {
         assert_eq!(
             checked.changes,
             [
-                "write web-1 to /etc/hostname (was debian)",
-                "set the running host name to web-1 (was debian)"
+                "write `web-1` to /etc/hostname (was debian)",
+                "set the running host name to `web-1` (was debian)"
             ]
         );
         assert!(
@@ -636,8 +666,8 @@ mod tests {
         assert_eq!(
             outcome.changes,
             [
-                "set the timezone to Europe/Berlin (was UTC)",
-                "write Europe/Berlin to /etc/timezone"
+                "set the timezone to `Europe/Berlin` (was UTC)",
+                "write `Europe/Berlin` to /etc/timezone"
             ]
         );
         assert_eq!(

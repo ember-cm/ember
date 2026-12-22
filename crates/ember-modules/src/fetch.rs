@@ -1,4 +1,4 @@
-use ember_protocol::Change;
+use ember_protocol::{Change, Text};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
@@ -318,12 +318,18 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
     match overlay {
         Some(overlay) => {
             if fetch && meta.is_some() && expected.is_none() && !virtual_file {
-                return Ok(Outcome::skipped(
-                    "check mode does not download, and `force` compares the file only after downloading it",
+                return Ok(Outcome::unknown(
+                    Text::new()
+                        .plain("check mode does not download, and ")
+                        .name("force")
+                        .plain(" compares the file only after downloading it"),
                 ));
             }
             if fetch {
-                changes.push(Change::add(format!("download {shown} to {shown_dest}")));
+                changes.push(Change::add(
+                    "download",
+                    Text::new().path(&shown).plain(" to ").path(&shown_dest),
+                ));
                 checksum.clone_from(&expected);
             }
             attributes(&wanted, &path, Some(start), false, &mut actions);
@@ -365,10 +371,14 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
                     size = Some(bytes);
                 }
                 if replaced {
-                    changes.push(Change::add(format!(
-                        "download {shown} to {shown_dest} ({} bytes)",
-                        size.unwrap_or(0)
-                    )));
+                    changes.push(Change::add(
+                        "download",
+                        Text::new()
+                            .path(&shown)
+                            .plain(" to ")
+                            .path(&shown_dest)
+                            .detail(format!("{} bytes", size.unwrap_or(0))),
+                    ));
                 }
             }
             if !replaced {

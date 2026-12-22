@@ -1,4 +1,4 @@
-use ember_protocol::Change;
+use ember_protocol::{Change, Text};
 use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, chown};
@@ -273,14 +273,22 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
         lead.push(match meta {
             None => (
                 Some(path.clone()),
-                Change::add(format!("create {shown} ({} bytes)", args.size)),
+                Change::add(
+                    "create",
+                    Text::new()
+                        .path(&shown)
+                        .detail(format!("{} bytes", args.size)),
+                ),
             ),
             Some(_) => (
                 None,
-                Change::update(format!(
-                    "replace the content of {shown} ({} bytes)",
-                    args.size
-                )),
+                Change::update(
+                    "replace",
+                    Text::new()
+                        .plain("the content of ")
+                        .path(&shown)
+                        .detail(format!("{} bytes", args.size)),
+                ),
             ),
         });
     }

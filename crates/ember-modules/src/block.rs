@@ -1,4 +1,4 @@
-use ember_protocol::Change;
+use ember_protocol::{Change, Text};
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::MetadataExt;
@@ -247,9 +247,11 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
     let path = PathBuf::from(&args.path);
     let shown = path.display().to_string();
     if overlay.as_deref().is_some_and(|view| view.recorded(&path)) {
-        return Ok(Outcome::skipped(format!(
-            "{shown} would be written by an earlier task"
-        )));
+        return Ok(Outcome::unknown(
+            Text::new()
+                .path(&shown)
+                .plain(" would be written by an earlier task"),
+        ));
     }
     let before = match fs::read_to_string(&path) {
         Ok(content) => Some(content),
@@ -291,16 +293,18 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
     let mut changes = Vec::new();
     if write {
         changes.push(match (&before, args.present) {
-            (None, _) => Change::add(format!("create {shown} with the block")),
+            (None, _) => Change::add("create", Text::new().path(&shown).plain(" with the block")),
             (Some(_), true)
                 if before
                     .as_deref()
                     .is_some_and(|text| text.lines().any(|line| line == args.begin)) =>
             {
-                Change::update(format!("update the block in {shown}"))
+                Change::update("update", Text::new().plain("the block in ").path(&shown))
             }
-            (Some(_), true) => Change::add(format!("add the block to {shown}")),
-            (Some(_), false) => Change::remove(format!("remove the block from {shown}")),
+            (Some(_), true) => Change::add("add", Text::new().plain("the block to ").path(&shown)),
+            (Some(_), false) => {
+                Change::remove("remove", Text::new().plain("the block from ").path(&shown))
+            }
         });
     }
     changes.extend(actions.iter().map(crate::file::Action::describe));

@@ -1,4 +1,4 @@
-use ember_protocol::Change;
+use ember_protocol::{Change, Text};
 use std::collections::BTreeSet;
 use std::fs;
 use std::io::{ErrorKind, Write};
@@ -504,21 +504,30 @@ pub(crate) fn group_on(host: &Host, args: &GroupArgs, check: bool) -> Result<Out
             if let Some(gid) = args.gid {
                 command.extend(["--gid".to_owned(), gid.to_string()]);
             }
-            changes.push(Change::add(format!("create the group {}", args.name)));
+            changes.push(Change::add(
+                "create",
+                Text::new().plain("the group ").name(&args.name),
+            ));
         }
         (true, Some(gid)) => {
             if let Some(wanted) = args.gid.filter(|wanted| *wanted != gid) {
                 program = "groupmod";
                 command.extend(["--gid".to_owned(), wanted.to_string()]);
-                changes.push(Change::update(format!(
-                    "change the gid of {} from {gid} to {wanted}",
-                    args.name
-                )));
+                changes.push(Change::update(
+                    "change",
+                    Text::new()
+                        .plain("the gid of ")
+                        .name(&args.name)
+                        .detail(format!("{gid} -> {wanted}")),
+                ));
             }
         }
         (false, Some(_)) => {
             program = "groupdel";
-            changes.push(Change::remove(format!("remove the group {}", args.name)));
+            changes.push(Change::remove(
+                "remove",
+                Text::new().plain("the group ").name(&args.name),
+            ));
         }
         (false, None) => {}
     }
@@ -617,7 +626,10 @@ pub(crate) fn user_on(host: &Host, args: &UserArgs, check: bool) -> Result<Outco
                 "--no-create-home".to_owned()
             });
             command.push(args.name.clone());
-            changes.push(Change::add(format!("create the user {}", args.name)));
+            changes.push(Change::add(
+                "create",
+                Text::new().plain("the user ").name(&args.name),
+            ));
             if !check {
                 host.call("useradd", &command, None)?;
             }
@@ -627,10 +639,12 @@ pub(crate) fn user_on(host: &Host, args: &UserArgs, check: bool) -> Result<Outco
             let mut command = Vec::new();
             if let Some(uid) = args.uid.filter(|uid| *uid != found.uid) {
                 command.extend(["--uid".to_owned(), uid.to_string()]);
-                changes.push(Change::update(format!(
-                    "change the uid from {} to {uid}",
-                    found.uid
-                )));
+                changes.push(Change::update(
+                    "change",
+                    Text::new()
+                        .plain("the uid")
+                        .detail(format!("{} -> {uid}", found.uid)),
+                ));
             }
             if let Some(group) = &args.group {
                 if groups.gid(group) != Some(found.gid) {
@@ -638,9 +652,12 @@ pub(crate) fn user_on(host: &Host, args: &UserArgs, check: bool) -> Result<Outco
                     let was = groups
                         .name(found.gid)
                         .map_or_else(|| found.gid.to_string(), str::to_owned);
-                    changes.push(Change::update(format!(
-                        "change the primary group from {was} to {group}"
-                    )));
+                    changes.push(Change::update(
+                        "change",
+                        Text::new()
+                            .plain("the primary group")
+                            .detail(format!("{was} -> {group}")),
+                    ));
                 }
             }
             if let Some(wanted) = &args.groups {
@@ -663,10 +680,10 @@ pub(crate) fn user_on(host: &Host, args: &UserArgs, check: bool) -> Result<Outco
                             "--groups".to_owned(),
                             missing.join(","),
                         ]);
-                        changes.push(Change::add(format!(
-                            "add to the groups {}",
-                            missing.join(", ")
-                        )));
+                        changes.push(Change::add(
+                            "add",
+                            Text::new().plain("to the groups ").names(&missing),
+                        ));
                     }
                 } else if wanted != have {
                     let extra: Vec<String> = have.difference(&wanted).cloned().collect();
@@ -675,32 +692,36 @@ pub(crate) fn user_on(host: &Host, args: &UserArgs, check: bool) -> Result<Outco
                         wanted.iter().cloned().collect::<Vec<_>>().join(","),
                     ]);
                     if !missing.is_empty() {
-                        changes.push(Change::add(format!(
-                            "add to the groups {}",
-                            missing.join(", ")
-                        )));
+                        changes.push(Change::add(
+                            "add",
+                            Text::new().plain("to the groups ").names(&missing),
+                        ));
                     }
                     if !extra.is_empty() {
-                        changes.push(Change::remove(format!(
-                            "remove from the groups {}",
-                            extra.join(", ")
-                        )));
+                        changes.push(Change::remove(
+                            "remove",
+                            Text::new().plain("from the groups ").names(&extra),
+                        ));
                     }
                 }
             }
             if let Some(shell) = args.shell.as_ref().filter(|shell| **shell != found.shell) {
                 command.extend(["--shell".to_owned(), shell.clone()]);
-                changes.push(Change::update(format!(
-                    "change the shell from {} to {shell}",
-                    found.shell
-                )));
+                changes.push(Change::update(
+                    "change",
+                    Text::new()
+                        .plain("the shell")
+                        .detail(format!("{} -> {shell}", found.shell)),
+                ));
             }
             if let Some(home) = args.home.as_ref().filter(|home| **home != found.home) {
                 command.extend(["--home".to_owned(), home.clone()]);
-                changes.push(Change::update(format!(
-                    "change the home from {} to {home}",
-                    found.home
-                )));
+                changes.push(Change::update(
+                    "change",
+                    Text::new()
+                        .plain("the home")
+                        .detail(format!("{} -> {home}", found.home)),
+                ));
             }
             if let Some(comment) = args
                 .comment
@@ -708,7 +729,10 @@ pub(crate) fn user_on(host: &Host, args: &UserArgs, check: bool) -> Result<Outco
                 .filter(|comment| **comment != found.comment)
             {
                 command.extend(["--comment".to_owned(), comment.clone()]);
-                changes.push(Change::update(format!("change the comment to `{comment}`")));
+                changes.push(Change::update(
+                    "change",
+                    Text::new().plain("the comment to ").name(comment),
+                ));
             }
             if !command.is_empty() && !check {
                 command.push(args.name.clone());
@@ -724,10 +748,13 @@ pub(crate) fn user_on(host: &Host, args: &UserArgs, check: bool) -> Result<Outco
                 command.push("--remove".to_owned());
             }
             command.push(args.name.clone());
-            changes.push(Change::remove(if args.remove {
-                format!("remove the user {} and its home", args.name)
-            } else {
-                format!("remove the user {}", args.name)
+            changes.push(Change::remove("remove", {
+                let text = Text::new().plain("the user ").name(&args.name);
+                if args.remove {
+                    text.plain(" and its home")
+                } else {
+                    text
+                }
             }));
             if !check {
                 host.call("userdel", &command, None)?;
@@ -736,7 +763,7 @@ pub(crate) fn user_on(host: &Host, args: &UserArgs, check: bool) -> Result<Outco
         (None, false) => {}
     }
     if set_password {
-        changes.push(Change::update("set the password"));
+        changes.push(Change::update("set", "the password"));
         if !check {
             if let Some(hash) = &args.password {
                 host.call(
@@ -842,10 +869,12 @@ pub(crate) fn authorized_key_on(
 ) -> Result<Outcome, String> {
     let Some(account) = passwd(host, &args.user)? else {
         if check {
-            return Ok(Outcome::skipped(format!(
-                "the user `{}` does not exist yet",
-                args.user
-            )));
+            return Ok(Outcome::unknown(
+                Text::new()
+                    .plain("the user ")
+                    .name(&args.user)
+                    .plain(" does not exist yet"),
+            ));
         }
         return Err(format!("the user `{}` does not exist", args.user));
     };
@@ -883,10 +912,12 @@ pub(crate) fn authorized_key_on(
         match index {
             Some(index) if args.present => {
                 if placed.get(index).copied().unwrap_or(true) {
-                    changes.push(Change::remove(format!(
-                        "remove a duplicate of {}",
-                        shown_key(&kind, &blob, &comment)
-                    )));
+                    changes.push(Change::remove(
+                        "remove",
+                        Text::new()
+                            .plain("a duplicate of ")
+                            .name(shown_key(&kind, &blob, &comment)),
+                    ));
                     continue;
                 }
                 if let Some(flag) = placed.get_mut(index) {
@@ -895,23 +926,23 @@ pub(crate) fn authorized_key_on(
                 if let Some((options, kind, blob, comment)) = wanted.get(index) {
                     let desired = render(options.as_deref(), kind, blob, comment);
                     if desired != line.trim() {
-                        changes.push(Change::update(format!(
-                            "update {}",
-                            shown_key(kind, blob, comment)
-                        )));
+                        changes.push(Change::update(
+                            "update",
+                            Text::new().name(shown_key(kind, blob, comment)),
+                        ));
                     }
                     lines.push(desired);
                 }
             }
-            Some(_) => changes.push(Change::remove(format!(
-                "remove {}",
-                shown_key(&kind, &blob, &comment)
-            ))),
+            Some(_) => changes.push(Change::remove(
+                "remove",
+                Text::new().name(shown_key(&kind, &blob, &comment)),
+            )),
             None if args.present && args.exclusive => {
-                changes.push(Change::remove(format!(
-                    "remove {}",
-                    shown_key(&kind, &blob, &comment)
-                )));
+                changes.push(Change::remove(
+                    "remove",
+                    Text::new().name(shown_key(&kind, &blob, &comment)),
+                ));
             }
             None => lines.push(line.to_owned()),
         }
@@ -920,10 +951,10 @@ pub(crate) fn authorized_key_on(
         for (index, (options, kind, blob, comment)) in wanted.iter().enumerate() {
             if !placed.get(index).copied().unwrap_or(true) {
                 lines.push(render(options.as_deref(), kind, blob, comment));
-                changes.push(Change::add(format!(
-                    "add {}",
-                    shown_key(kind, blob, comment)
-                )));
+                changes.push(Change::add(
+                    "add",
+                    Text::new().name(shown_key(kind, blob, comment)),
+                ));
             }
         }
     }
@@ -942,12 +973,13 @@ pub(crate) fn authorized_key_on(
     let write =
         before.as_deref() != Some(after.as_str()) && !(before.is_none() && after.is_empty());
     if write && changes.is_empty() {
-        changes.push(Change::update(format!("rewrite {shown_path}")));
+        changes.push(Change::update("rewrite", Text::new().path(&shown_path)));
     }
     if wrong_meta && !write {
-        changes.push(Change::update(format!(
-            "set the owner and mode 0600 of {shown_path}"
-        )));
+        changes.push(Change::update(
+            "change",
+            Text::new().path(&shown_path).detail("owner and mode 0600"),
+        ));
     }
     if !check && (write || wrong_meta) {
         if !dir.exists() {
@@ -1057,7 +1089,7 @@ mod tests {
             gid: None,
         };
         let checked = group_on(&fake.host, &args, true).unwrap();
-        assert_eq!(checked.changes, ["create the group jump"]);
+        assert_eq!(checked.changes, ["create the group `jump`"]);
         assert_eq!(fake.calls(), "");
         group_on(&fake.host, &args, false).unwrap();
         args.name = "docker".to_owned();
@@ -1085,8 +1117,8 @@ mod tests {
         assert_eq!(
             outcome.changes,
             [
-                "add to the groups docker",
-                "change the shell from /bin/sh to /bin/bash",
+                "add to the groups `docker`",
+                "change the shell (/bin/sh -> /bin/bash)",
                 "set the password"
             ]
         );
@@ -1100,7 +1132,7 @@ mod tests {
         args.shell = None;
         args.password = Some("$6$old".to_owned());
         let exact = user_on(&fake.host, &args, true).unwrap();
-        assert_eq!(exact.changes, ["remove from the groups adm"]);
+        assert_eq!(exact.changes, ["remove from the groups `adm`"]);
         let mut fresh = user("meili");
         fresh.system = true;
         fresh.create_home = false;
@@ -1149,7 +1181,7 @@ mod tests {
         let (fake, mut args) = key_args_for(dir.path(), &["ssh-ed25519 AAAAone jan@laptop"]);
         let file = dir.path().join("home/ops/.ssh/authorized_keys");
         let first = authorized_key_on(&fake.host, &args, false).unwrap();
-        assert_eq!(first.changes, ["add ssh-ed25519 jan@laptop"]);
+        assert_eq!(first.changes, ["add `ssh-ed25519 jan@laptop`"]);
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
             "ssh-ed25519 AAAAone jan@laptop\n"
@@ -1162,17 +1194,17 @@ mod tests {
         .unwrap();
         args.options = Some("no-agent-forwarding".to_owned());
         let updated = authorized_key_on(&fake.host, &args, false).unwrap();
-        assert_eq!(updated.changes, ["update ssh-ed25519 jan@laptop"]);
+        assert_eq!(updated.changes, ["update `ssh-ed25519 jan@laptop`"]);
         args.exclusive = true;
         let exclusive = authorized_key_on(&fake.host, &args, false).unwrap();
-        assert_eq!(exclusive.changes, ["remove ssh-rsa old@box"]);
+        assert_eq!(exclusive.changes, ["remove `ssh-rsa old@box`"]);
         assert_eq!(
             std::fs::read_to_string(&file).unwrap(),
             "# keep\nno-agent-forwarding ssh-ed25519 AAAAone jan@laptop\n"
         );
         args.present = false;
         let removed = authorized_key_on(&fake.host, &args, false).unwrap();
-        assert_eq!(removed.changes, ["remove ssh-ed25519 jan@laptop"]);
+        assert_eq!(removed.changes, ["remove `ssh-ed25519 jan@laptop`"]);
         assert_eq!(std::fs::read_to_string(&file).unwrap(), "# keep\n");
         args.user = "nobody".to_owned();
         assert!(

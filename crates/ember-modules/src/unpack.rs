@@ -1,4 +1,4 @@
-use ember_protocol::Change;
+use ember_protocol::{Change, Text};
 use std::collections::HashSet;
 use std::fs;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
@@ -60,7 +60,7 @@ fn cache_dir() -> Option<PathBuf> {
 
 enum Opened {
     Ready(Archive),
-    Skip(String),
+    Unknown(Text),
     Upload,
 }
 
@@ -303,9 +303,11 @@ fn open(args: &Args, view: Option<&Overlay>) -> Result<Opened, String> {
             let file = match fs::File::open(path) {
                 Ok(file) => file,
                 Err(_) if !matches!(follow(Path::new(path), view)?, Found::Missing) => {
-                    return Ok(Opened::Skip(format!(
-                        "`{path}` would be written by an earlier task"
-                    )));
+                    return Ok(Opened::Unknown(
+                        Text::new()
+                            .path(path)
+                            .plain(" would be written by an earlier task"),
+                    ));
                 }
                 Err(error) => return Err(format!("cannot read `{path}`: {error}")),
             };
@@ -432,7 +434,7 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
     let view = overlay.as_deref();
     if let Some(creates) = &args.creates {
         if !matches!(look(Path::new(creates), view)?, Found::Missing) {
-            return Ok(Outcome::skipped(format!("`{creates}` exists")));
+            return Ok(Outcome::skipped(Text::new().path(creates).plain(" exists")));
         }
     }
     let dest = PathBuf::from(&args.dest);
@@ -454,7 +456,7 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
     }
     let mut archive = match open(args, view)? {
         Opened::Ready(archive) => archive,
-        Opened::Skip(reason) => return Ok(Outcome::skipped(reason)),
+        Opened::Unknown(reason) => return Ok(Outcome::unknown(reason)),
         Opened::Upload => {
             return Ok(Outcome {
                 changed: false,
@@ -568,35 +570,28 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
             }
         }
     }
-    let shown = archive_name(&args.source);
     let mut changes = Vec::new();
     if !planned.is_empty() {
-        changes.push(Change::add(format!(
-            "unpack {} of {total} entries from {shown} into {}",
-            planned.len(),
-            args.dest
-        )));
+        changes.push(Change::add(
+            "unpack",
+            Text::new()
+                .plain(format!("{} of {total} entries from ", planned.len()))
+                .then(source_text(&args.source))
+                .plain(" into ")
+                .path(&args.dest),
+        ));
         for item in planned.iter().take(SHOWN_CHANGES) {
-            let what = match (&item.kind, item.replace) {
-                (Kind::Directory, false) => "create the directory",
-                (Kind::Directory, true) => "update the directory",
-                (Kind::File(_), false) => "create",
-                (Kind::File(_), true) => "update",
-                (Kind::Link(_), false) => "create the link",
-                (Kind::Link(_), true) => "update the link",
+            let what = match &item.kind {
+                Kind::Directory => "the directory ",
+                Kind::File(_) => "",
+                Kind::Link(_) => "the link ",
             };
-            let text = format!("  {what} {}", item.path.display());
+            let text = Text::new().plain(what).path(item.path.display());
             changes.push(if item.replace {
-                Change::update(text)
+                Change::update("update", text)
             } else {
-                Change::add(text)
+                Change::add("create", text)
             });
-        }
-        if planned.len() > SHOWN_CHANGES {
-            changes.push(Change::update(format!(
-                "  … and {} more",
-                planned.len() - SHOWN_CHANGES
-            )));
         }
     }
     match overlay {
@@ -625,7 +620,7 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
         changes,
         data: map(vec![
             ("dest", Data::Str(args.dest.clone())),
-            ("src", Data::Str(shown)),
+            ("src", Data::Str(source_text(&args.source).to_string())),
             (
                 "entries",
                 Data::Int(i64::try_from(total).unwrap_or(i64::MAX)),
@@ -638,13 +633,20 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
     })
 }
 
+fn source_text(source: &Source) -> Text {
+    match source {
+        Source::Url { secret: true, .. } => Text::new().plain("the secret URL"),
+        Source::Url { url: path, .. }
+        | Source::Host(path)
+        | Source::Controller(path)
+        | Source::Cached { name: path, .. } => Text::new().path(path),
+    }
+}
+
 fn archive_name(source: &Source) -> String {
     match source {
         Source::Url { secret: true, .. } => "the secret URL".to_owned(),
-        Source::Url { url, .. } => url.clone(),
-        Source::Host(path) | Source::Controller(path) | Source::Cached { name: path, .. } => {
-            format!("`{path}`")
-        }
+        _ => format!("`{}`", source_text(source)),
     }
 }
 
@@ -888,15 +890,12 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dest).unwrap().count(), 0);
         let first = run(&args(&src, &dest), None).unwrap();
         assert_eq!(
-            first.changes.first().map(|change| change.text.as_str()),
-            Some(
-                format!(
-                    "unpack 4 of 4 entries from `{}` into {}",
-                    src.display(),
-                    dest.display()
-                )
-                .as_str()
-            )
+            first.changes.first().map(ToString::to_string),
+            Some(format!(
+                "unpack 4 of 4 entries from {} into {}",
+                src.display(),
+                dest.display()
+            ))
         );
         assert_eq!(
             std::fs::read_to_string(dest.join("tool")).unwrap(),
@@ -924,8 +923,11 @@ mod tests {
         let mut created = args(&src, &dest);
         created.creates = Some(dest.join("tool").display().to_string());
         assert_eq!(
-            run(&created, None).unwrap().skipped.as_deref(),
-            Some(format!("`{}` exists", dest.join("tool").display()).as_str())
+            run(&created, None)
+                .unwrap()
+                .skipped
+                .map(|skip| skip.reason().to_string()),
+            Some(format!("{} exists", dest.join("tool").display()))
         );
     }
 

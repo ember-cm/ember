@@ -1,3 +1,4 @@
+use ember_protocol::Text;
 use std::fs;
 use std::io::Read;
 use std::os::unix::fs::MetadataExt;
@@ -259,10 +260,11 @@ pub fn slurp(args: &SlurpArgs, view: Option<&Overlay>) -> Result<Outcome, String
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
         Err(_) if !matches!(follow(path, view)?, Found::Missing) => {
-            return Ok(Outcome::skipped(format!(
-                "`{}` would be written by an earlier task",
-                args.src
-            )));
+            return Ok(Outcome::unknown(
+                Text::new()
+                    .path(&args.src)
+                    .plain(" would be written by an earlier task"),
+            ));
         }
         Err(error) => return Err(format!("cannot read `{}`: {error}", args.src)),
     };
@@ -298,9 +300,11 @@ pub fn find(args: &FindArgs, view: Option<&Overlay>) -> Result<Outcome, String> 
                 Ok(entries) => entries,
                 Err(error) if dir.as_os_str() == root.as_str() => {
                     if !matches!(follow(&dir, view)?, Found::Missing) {
-                        return Ok(Outcome::skipped(format!(
-                            "`{root}` would be created by an earlier task"
-                        )));
+                        return Ok(Outcome::unknown(
+                            Text::new()
+                                .path(root)
+                                .plain(" would be created by an earlier task"),
+                        ));
                     }
                     return Err(format!("cannot read `{root}`: {error}"));
                 }

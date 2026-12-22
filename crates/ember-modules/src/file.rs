@@ -1,4 +1,4 @@
-use ember_protocol::Change;
+use ember_protocol::{Change, Text};
 use std::fs;
 use std::io::ErrorKind;
 use std::os::unix::fs::{MetadataExt, PermissionsExt, chown, lchown, symlink};
@@ -350,27 +350,44 @@ pub(crate) enum Action {
 impl Action {
     pub(crate) fn describe(&self) -> Change {
         match self {
-            Self::CreateDirectory(path) => {
-                Change::add(format!("create directory {}", path.display()))
-            }
-            Self::CreateFile(path) => Change::add(format!("create empty file {}", path.display())),
-            Self::Touch(path) => Change::update(format!("update the times of {}", path.display())),
-            Self::Remove(path, what) => Change::remove(format!("remove {what} {}", path.display())),
+            Self::CreateDirectory(path) => Change::add(
+                "create",
+                Text::new().plain("directory ").path(path.display()),
+            ),
+            Self::CreateFile(path) => Change::add(
+                "create",
+                Text::new().plain("empty file ").path(path.display()),
+            ),
+            Self::Touch(path) => Change::update(
+                "update",
+                Text::new().plain("the times of ").path(path.display()),
+            ),
+            Self::Remove(path, what) => Change::remove(
+                "remove",
+                Text::new().plain(format!("{what} ")).path(path.display()),
+            ),
             Self::Link {
                 path,
                 target,
                 replaces: None,
-            } => Change::add(format!("link {} -> {target}", path.display())),
+            } => Change::add(
+                "link",
+                Text::new().path(path.display()).plain(" -> ").path(target),
+            ),
             Self::Link {
                 path,
                 target,
                 replaces: Some(what),
-            } => Change::update(format!(
-                "replace {what} {} with a link -> {target}",
-                path.display()
-            )),
+            } => Change::update(
+                "replace",
+                Text::new()
+                    .plain(format!("{what} "))
+                    .path(path.display())
+                    .plain(" with a link -> ")
+                    .path(target),
+            ),
             Self::Own { path, what, .. } | Self::Mode { path, what, .. } => {
-                Change::update(format!("{what} of {}", path.display()))
+                Change::update("change", Text::new().path(path.display()).detail(what))
             }
         }
     }
@@ -776,10 +793,7 @@ pub(crate) fn summarize(lead: Vec<(Option<PathBuf>, Change)>, actions: &[Action]
                     .iter_mut()
                     .find(|(created, _)| created.as_deref() == Some(path.as_path()));
                 if let Some((_, line)) = made {
-                    match line.text.strip_suffix(')') {
-                        Some(open) => line.text = format!("{open}, {what})"),
-                        None => line.text.push_str(&format!(" ({what})")),
-                    }
+                    line.text = std::mem::take(&mut line.text).detail(what);
                     continue;
                 }
                 None
@@ -956,7 +970,7 @@ mod tests {
         let changed = run(&wanted, false).unwrap();
         assert_eq!(
             changed.changes,
-            [format!("mode 0750 -> 0755 of {}", target.display())]
+            [format!("change {} (mode 0750 -> 0755)", target.display())]
         );
     }
 

@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use ember_model::{Map, Node, Origin, Value};
-use ember_protocol::{Change, Data, Failure, Reply, Request};
+use ember_protocol::{Change, Data, Failure, Reply, Request, Skip};
 use ember_template::Templar;
 
 use crate::connection::{Agents, Connection};
@@ -24,6 +24,8 @@ struct Item {
     pub(super) diff: Vec<String>,
     label: Option<String>,
     pub(super) facts: Vec<(String, Node, bool)>,
+    unknown: bool,
+    hidden: bool,
 }
 
 pub(super) fn perform(
@@ -178,6 +180,7 @@ pub(super) fn perform(
             details: Vec::new(),
             message: None,
             unknown: false,
+            hidden: false,
         });
     }
     for item in &items {
@@ -233,7 +236,8 @@ pub(super) fn perform(
                 Vec::new()
             },
             message,
-            unknown: item.status == Status::Skipped && item.reason.as_deref() == Some("check mode"),
+            unknown: item.unknown,
+            hidden: item.hidden,
         });
     }
     let mut problems = Vec::new();
@@ -580,16 +584,19 @@ fn attempt(
         "skipped",
         boolean(skipped.is_some(), &step.origin),
     );
-    if let Some(reason) = &skipped {
-        insert(&mut result, "skip_reason", text(reason, &step.origin));
+    if let Some(skip) = &skipped {
+        let reason = skip.reason().to_string();
+        insert(&mut result, "skip_reason", text(&reason, &step.origin));
         return Ok(Item {
             status: Status::Skipped,
-            reason: skipped,
+            reason: Some(reason),
             result,
             changes: Vec::new(),
             diff: Vec::new(),
             label: None,
             facts: Vec::new(),
+            unknown: matches!(skip, Skip::Unknown(_)),
+            hidden: false,
         });
     }
     let mut changed = reply.changed;
@@ -629,18 +636,17 @@ fn attempt(
     if let Some(message) = &reason {
         insert(&mut result, "msg", text(message, &step.origin));
     }
+    let hidden = ember_modules::args::secret(&args) && !reply.changes.is_empty();
     Ok(Item {
         status,
         reason,
         result,
-        changes: if ember_modules::args::secret(&args) && !reply.changes.is_empty() {
-            vec![Change::update(show::HIDDEN)]
-        } else {
-            reply.changes
-        },
+        hidden,
+        changes: if hidden { Vec::new() } else { reply.changes },
         diff,
         label: None,
         facts: Vec::new(),
+        unknown: false,
     })
 }
 
@@ -780,6 +786,8 @@ fn ok_item(step: &Step) -> Item {
         diff: Vec::new(),
         label: None,
         facts: Vec::new(),
+        unknown: false,
+        hidden: false,
     }
 }
 
@@ -811,6 +819,8 @@ fn set_facts(templar: &Templar<'_>, step: &Step) -> Item {
         diff: Vec::new(),
         label: None,
         facts,
+        unknown: false,
+        hidden: false,
     }
 }
 
@@ -844,6 +854,8 @@ impl Item {
             diff: Vec::new(),
             label: None,
             facts: Vec::new(),
+            unknown: false,
+            hidden: false,
         }
     }
 
@@ -861,6 +873,8 @@ impl Item {
             diff: Vec::new(),
             label: None,
             facts: Vec::new(),
+            unknown: false,
+            hidden: false,
         }
     }
 }

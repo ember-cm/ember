@@ -1,3 +1,4 @@
+use ember_protocol::Text;
 use std::io::Write;
 use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
@@ -126,14 +127,16 @@ pub fn run(args: Args) -> Result<Outcome, String> {
         .as_deref()
         .filter(|path| Path::new(path).exists())
     {
-        return Ok(Outcome::skipped(format!("`{path}` exists")));
+        return Ok(Outcome::skipped(Text::new().path(path).plain(" exists")));
     }
     if let Some(path) = args
         .removes
         .as_deref()
         .filter(|path| !Path::new(path).exists())
     {
-        return Ok(Outcome::skipped(format!("`{path}` does not exist")));
+        return Ok(Outcome::skipped(
+            Text::new().path(path).plain(" does not exist"),
+        ));
     }
     let (program, rest) = args
         .argv

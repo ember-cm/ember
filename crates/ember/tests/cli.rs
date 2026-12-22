@@ -541,7 +541,7 @@ fn change_lines_are_hidden_when_arguments_hold_secrets() {
     let (ok, out, err) = site.run_with(&["--check", "--diff"]);
     assert!(ok, "{out}{err}");
     assert!(
-        out.contains("details hidden because the arguments contain secrets"),
+        out.contains("details hidden because they contain secrets"),
         "{out}"
     );
     assert!(!out.contains("/plain"), "{out}");
@@ -801,7 +801,7 @@ fn run_executes_every_task_on_every_host() {
         out.contains("play Local\ntask Greet {{ inventory_hostname }}"),
         "{out}"
     );
-    assert!(out.contains("  one  skipped: `/` exists"), "{out}");
+    assert!(out.contains("  one  skipped: / exists"), "{out}");
     assert!(
         out.contains("  one  ok 0  changed 2  skipped 1  failed 0"),
         "{out}"
@@ -1024,7 +1024,10 @@ fn files_are_checked_then_changed_once() {
     );
     assert!(out.contains("    + create directory "), "{out}");
     assert!(out.contains("/app/releases/r1 (mode 0750)\n"), "{out}");
-    assert!(out.contains("  one  skipped: check mode"), "{out}");
+    assert!(
+        out.contains("  one  skipped: commands do not run in check mode"),
+        "{out}"
+    );
     assert!(out.contains("(check mode)"), "{out}");
     assert!(site.made().is_empty());
 
@@ -2396,7 +2399,7 @@ fn sysctl_and_timezone_change_the_lab() {
     let (ok, out, err) = lab.run(&["--check", "--diff"]);
     assert!(ok, "{out}{err}");
     assert!(
-        out.contains("    ~ set the timezone to Europe/Berlin (was Etc/UTC)\n"),
+        out.contains("    ~ set the timezone to `Europe/Berlin` (was Etc/UTC)\n"),
         "{out}"
     );
     let (ok, out, err) = lab.run(&[]);
@@ -2460,7 +2463,7 @@ fn apt_installs_and_removes_packages_in_the_lab() {
     );
     let (ok, out, err) = lab.run(&["--diff"]);
     assert!(ok, "{out}{err}");
-    assert!(out.contains("    + install ember-probe 1.0\n"), "{out}");
+    assert!(out.contains("    + install `ember-probe` (1.0)\n"), "{out}");
     let (ok, out, err) = lab.run(&[]);
     assert!(ok, "{out}{err}");
     assert!(out.contains("  lab  ok 4  changed 0  skipped 1"), "{out}");
@@ -2479,7 +2482,7 @@ fn apt_installs_and_removes_packages_in_the_lab() {
     );
     let (ok, out, err) = lab.run(&["--check", "--diff"]);
     assert!(!ok, "{out}{err}");
-    assert!(out.contains("    - remove ember-probe 1.0\n"), "{out}");
+    assert!(out.contains("    - remove `ember-probe` (1.0)\n"), "{out}");
     assert!(
         out.contains("`apt-get install ember-no-such-package` failed: Unable to locate package ember-no-such-package"),
         "{out}"
@@ -2917,13 +2920,13 @@ fn unarchive_unpacks_a_downloaded_archive() {
     let (ok, out, err) = site.run_with(&["--check"]);
     assert!(ok, "{out}{err}");
     assert!(
-        out.contains("tool.tar.gz` would be written by an earlier task"),
+        out.contains("tool.tar.gz would be written by an earlier task"),
         "{out}"
     );
     let (ok, out, err) = site.run_with(&["--diff"]);
     assert!(ok, "{out}{err}");
-    assert!(out.contains("    + unpack 3 of 3 entries from `"), "{out}");
-    assert!(out.contains("    +   create bin/tool\n"), "{out}");
+    assert!(out.contains("    + unpack 3 of 3 entries from /"), "{out}");
+    assert!(out.contains("    + create bin/tool\n"), "{out}");
     let (ok, out, err) = site.run();
     assert!(ok, "{out}{err}");
     assert!(out.contains("  one  ok 4  changed 0  skipped 0"), "{out}");
@@ -2958,7 +2961,7 @@ fn unarchive_uploads_controller_archives_once() {
     let (ok, out, err) = site.run_with(&["--check", "--diff"]);
     assert!(ok, "{out}{err}");
     assert!(
-        out.contains("    + unpack 1 of 1 entries from `files/release.tar.gz` into "),
+        out.contains("    + unpack 1 of 1 entries from files/release.tar.gz into "),
         "{out}"
     );
     let (ok, out, err) = site.run();

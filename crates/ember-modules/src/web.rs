@@ -1,3 +1,4 @@
+use ember_protocol::Text;
 use std::io::{Read, Write};
 use std::os::unix::net::UnixStream;
 use std::time::Duration;
@@ -324,10 +325,13 @@ pub fn from_node(node: &Node) -> Result<Args, Error> {
 pub fn run(args: &Args, check: bool) -> Result<Outcome, String> {
     let shown = args.shown();
     if check && !READING.contains(&args.method.as_str()) {
-        return Ok(Outcome::skipped(format!(
-            "check mode: would send {} to {shown}",
-            args.method
-        )));
+        return Ok(Outcome::unknown(
+            Text::new()
+                .plain("check mode does not send ")
+                .name(&args.method)
+                .plain(" to ")
+                .path(&shown),
+        ));
     }
     let answer = match &args.unix_socket {
         Some(socket) => over_socket(args, socket, &shown),
@@ -681,7 +685,10 @@ mod tests {
         ))
         .unwrap();
         let skipped = run(&post, true).unwrap();
-        assert!(skipped.skipped.unwrap().contains("would send POST"));
+        assert!(matches!(
+            skipped.skipped,
+            Some(ember_protocol::Skip::Unknown(reason)) if reason.to_string().contains("send `POST`")
+        ));
         let closed = parse("url: http://127.0.0.1:9/\n").unwrap();
         let down = run(&closed, false).unwrap();
         assert!(down.failed);

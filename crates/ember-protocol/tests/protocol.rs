@@ -104,8 +104,12 @@ fn messages_round_trip() {
     let reply = Reply {
         changed: true,
         failed: false,
-        skipped: Some("check mode".to_owned()),
-        changes: vec![ember_protocol::Change::add("create directory /srv")],
+        skipped: Some(ember_protocol::Skip::Unknown(
+            ember_protocol::Text::new()
+                .plain("commands do not run in ")
+                .name("check"),
+        )),
+        changes: vec![ember_protocol::Change::add("create", "directory /srv")],
         data: Packed::from(data.clone()),
     };
     let back = from_body::<Reply>(&to_body(&reply).unwrap()).unwrap();

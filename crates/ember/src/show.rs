@@ -1,13 +1,13 @@
 use std::path::Path;
 use std::time::Duration;
 
-use ember_protocol::{Change, Effect};
+use ember_protocol::{Change, Effect, Part, Text};
 
 use crate::console::{self, Paint, Symbol, paint, say, symbol};
 use crate::plan::Step;
 
-pub const HIDDEN: &str = "details hidden because the arguments contain secrets";
 const SHOWN_CHANGES: usize = 5;
+const HIDDEN_CHANGES: &str = "details hidden because they contain secrets";
 const SNIPPET_LINES: usize = 8;
 const SLOW: Duration = Duration::from_millis(500);
 const SLOWER: Duration = Duration::from_secs(10);
@@ -36,6 +36,7 @@ pub struct Shown {
     pub details: Vec<String>,
     pub message: Option<String>,
     pub unknown: bool,
+    pub hidden: bool,
 }
 
 pub struct Report {
@@ -92,6 +93,9 @@ fn verbose(task: &Task<'_>, reports: &[Report]) {
             say(&format!("  {host}  {}{label}", paint(tone, &item.text)));
             for change in &item.changes {
                 say(&format!("    {}", change_line(change)));
+            }
+            if item.hidden {
+                say(&format!("    {}", paint(Paint::Dim, HIDDEN_CHANGES)));
             }
             for line in &item.diff {
                 say(&format!("    {}", diff_line(line)));
@@ -267,65 +271,36 @@ fn place(task: &Task<'_>, elapsed: Duration) -> String {
     format!("{at}  {}", paint(tone, &console::seconds(elapsed)))
 }
 
-pub fn change_line(change: &Change) -> String {
+fn change_line(change: &Change) -> String {
     let (mark, tone) = match change.effect {
         Effect::Add => ("+", Paint::Ok),
         Effect::Update => ("~", Paint::Changed),
         Effect::Remove => ("-", Paint::Failed),
     };
-    if !console::colored() {
-        return format!("{mark} {}", change.text);
-    }
-    if change.text == HIDDEN {
-        return paint(Paint::Dim, &format!("{mark} {}", change.text));
-    }
-    let body = change.text.trim_start();
-    let pad = &change.text[..change.text.len() - body.len()];
-    let (verb, tail) = body.split_once(' ').unwrap_or((body, ""));
-    let head = paint(tone, &format!("{mark} {pad}{verb}"));
-    if tail.is_empty() {
+    let head = paint(tone, &format!("{mark} {}", change.verb));
+    if change.text.is_empty() {
         head
     } else {
-        format!("{head} {}", subjects(tail))
+        format!("{head} {}", text(&change.text))
     }
 }
 
-fn subjects(text: &str) -> String {
-    let (main, details) = match text.rfind(" (") {
-        Some(at) if text.ends_with(')') => text.split_at(at),
-        _ => (text, ""),
-    };
-    let mut out = String::new();
-    let mut rest = main;
-    while let Some(start) = rest.find('`') {
-        let after = &rest[start + 1..];
-        let Some(end) = after.find('`') else {
-            break;
-        };
-        out.push_str(&paths(&rest[..start]));
-        out.push_str(&paint(Paint::Bold, &after[..end]));
-        rest = &after[end + 1..];
+pub fn text(text: &Text) -> String {
+    if !console::colored() {
+        return text.to_string();
     }
-    out.push_str(&paths(rest));
-    if !details.is_empty() {
-        out.push(' ');
-        out.push_str(&paint(Paint::Dim, details.trim_start()));
+    let mut out = String::new();
+    for part in text.parts() {
+        match part {
+            Part::Plain(plain) => out.push_str(plain),
+            Part::Name(name) | Part::Path(name) => out.push_str(&paint(Paint::Bold, name)),
+            Part::Detail(detail) => {
+                out.push(' ');
+                out.push_str(&paint(Paint::Dim, &format!("({detail})")));
+            }
+        }
     }
     out
-}
-
-fn paths(text: &str) -> String {
-    text.split(' ')
-        .map(|word| {
-            if word.starts_with('/') {
-                let path = word.trim_end_matches([',', ':', ';']);
-                format!("{}{}", paint(Paint::Bold, path), &word[path.len()..])
-            } else {
-                word.to_owned()
-            }
-        })
-        .collect::<Vec<_>>()
-        .join(" ")
 }
 
 fn diff_line(line: &str) -> String {
@@ -348,7 +323,7 @@ fn host_lines(task: &Task<'_>, report: &Report, indent: &str) {
     let mut more = 0;
     let mut unknown = 0;
     let mut hidden = false;
-    let mut seen: Vec<Change> = Vec::new();
+    let mut seen: Vec<String> = Vec::new();
     for item in &report.items {
         let label = item
             .label
@@ -366,20 +341,23 @@ fn host_lines(task: &Task<'_>, report: &Report, indent: &str) {
                 }
             }
             Status::Changed => {
-                if task.step.secret {
+                if task.step.secret || item.hidden {
                     hidden = true;
                 }
-                let lines: Vec<Change> = if item.changes.is_empty() {
-                    item.label.iter().map(Change::update).collect()
+                let lines: Vec<String> = if item.changes.is_empty() {
+                    item.label
+                        .iter()
+                        .map(|label| format!("{} {label}", paint(Paint::Changed, "~")))
+                        .collect()
                 } else {
-                    item.changes.clone()
+                    item.changes.iter().map(change_line).collect()
                 };
                 for line in lines {
                     if seen.contains(&line) {
                         continue;
                     }
                     if shown < SHOWN_CHANGES {
-                        say(&format!("{indent}{}", change_line(&line)));
+                        say(&format!("{indent}{line}"));
                         shown += 1;
                     } else {
                         more += 1;
@@ -405,10 +383,7 @@ fn host_lines(task: &Task<'_>, report: &Report, indent: &str) {
         }
     }
     if hidden {
-        say(&format!(
-            "{indent}{}",
-            paint(Paint::Dim, "details hidden: the task is secret")
-        ));
+        say(&format!("{indent}{}", paint(Paint::Dim, HIDDEN_CHANGES)));
     }
     if more > 0 {
         say(&format!(

@@ -1,4 +1,4 @@
-use ember_protocol::Change;
+use ember_protocol::{Change, Text};
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::process::{Command, Stdio};
@@ -252,7 +252,7 @@ pub fn run(args: &Args, check: bool) -> Result<Outcome, String> {
             apt_get(&["update"], args)?;
             cache_updated = true;
         }
-        changes.push(Change::update("update the package lists"));
+        changes.push(Change::update("update", "the package lists"));
     }
     let downloaded = args.deb.as_deref().map(local_deb).transpose()?;
     if let Some((path, _)) = &downloaded {
@@ -567,14 +567,21 @@ fn planned(text: &str) -> Vec<Change> {
                 .and_then(|(_, rest)| rest.split_whitespace().next())
                 .map(str::to_owned);
             Some(match (kind, old, new) {
-                ("Inst", Some(old), Some(new)) => {
-                    Change::update(format!("upgrade {package} from {old} to {new}"))
+                ("Inst", Some(old), Some(new)) => Change::update(
+                    "upgrade",
+                    Text::new().name(package).detail(format!("{old} -> {new}")),
+                ),
+                ("Inst", None, Some(new)) => {
+                    Change::add("install", Text::new().name(package).detail(new))
                 }
-                ("Inst", None, Some(new)) => Change::add(format!("install {package} {new}")),
-                ("Remv", Some(old), _) => Change::remove(format!("remove {package} {old}")),
-                ("Purg", Some(old), _) => Change::remove(format!("purge {package} {old}")),
-                ("Remv", None, _) => Change::remove(format!("remove {package}")),
-                ("Purg", None, _) => Change::remove(format!("purge {package}")),
+                ("Remv", Some(old), _) => {
+                    Change::remove("remove", Text::new().name(package).detail(old))
+                }
+                ("Purg", Some(old), _) => {
+                    Change::remove("purge", Text::new().name(package).detail(old))
+                }
+                ("Remv", None, _) => Change::remove("remove", Text::new().name(package)),
+                ("Purg", None, _) => Change::remove("purge", Text::new().name(package)),
                 _ => return None,
             })
         })
@@ -617,10 +624,10 @@ Purg gone [2.0]\n";
         assert_eq!(
             planned(text),
             [
-                "install libfoo1 1.2-1",
-                "upgrade nginx from 1.22.1-9 to 1.22.1-9+deb12u1",
-                "remove old-thing 0.9",
-                "purge gone 2.0"
+                "install `libfoo1` (1.2-1)",
+                "upgrade `nginx` (1.22.1-9 -> 1.22.1-9+deb12u1)",
+                "remove `old-thing` (0.9)",
+                "purge `gone` (2.0)"
             ]
         );
     }
