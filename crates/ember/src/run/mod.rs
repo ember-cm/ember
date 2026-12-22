@@ -1,10 +1,9 @@
-use std::io::Write;
 use std::time::Instant;
 
 use crate::connection::Agents;
-use crate::console::{self, Paint, paint, say};
 use crate::plan::{HostPlan, Plan, PlayPlan, Step};
-use crate::show::{self, Report};
+use crate::report::{Ending, Finished, Report};
+use crate::show;
 
 mod host;
 mod task;
@@ -27,13 +26,9 @@ struct View {
     root: std::path::PathBuf,
 }
 
-pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<Vec<String>, String> {
+pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<(), String> {
     let started = Instant::now();
-    if options.check {
-        say("check mode: hosts are read, nothing is changed");
-    } else if options.confirm {
-        say("checking first: nothing is changed until you confirm");
-    }
+    show::start(options.check, options.confirm);
     let mut hosts = connect(plan, agents);
     let view = View {
         width: hosts
@@ -60,9 +55,7 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<Vec<String>
     };
     review(plan, &mut hosts, checking, view.width, true);
     pass(plan, &mut hosts, agents, checking, &view);
-    for line in summary(&hosts, started, checking, &[]) {
-        say(&line);
-    }
+    show::summary(started.elapsed(), true, &finished(&hosts, &[]));
     let ready: Vec<&Host> = hosts
         .iter()
         .filter(|host| host.connection.is_some())
@@ -73,25 +66,16 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<Vec<String>
         .count();
     let failing = hosts.len() - ready.len();
     if changing == 0 {
-        say("\nnothing to change");
-        return finish(hosts, started, checking).map(|_| Vec::new());
+        show::nothing_to_change();
+        return close(&mut hosts).1;
     }
-    let mut question = match ready.as_slice() {
-        [only] => format!("\napply the changes to {}?", only.name),
-        _ => format!("\napply the changes to {} hosts?", ready.len()),
-    };
-    if failing > 0 {
-        question.push_str(&format!(
-            " {failing} host{} that did not pass the check {} left out.",
-            if failing == 1 { "" } else { "s" },
-            if failing == 1 { "is" } else { "are" }
-        ));
-    }
-    if !ask(&question) {
+    let names: Vec<&str> = ready.iter().map(|host| host.name.as_str()).collect();
+    if !show::confirm(&names, failing) {
         for host in &mut hosts {
             host.close();
         }
-        return Ok(vec!["nothing was changed".to_owned()]);
+        show::nothing_changed();
+        return Ok(());
     }
     for host in &mut hosts {
         host.left_out = host.connection.is_none() && host.unreachable.is_none();
@@ -107,11 +91,7 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<Vec<String>
 fn pass(plan: &Plan, hosts: &mut [Host], agents: &Agents, options: Options, view: &View) {
     let mut count = 0;
     for play in &plan.plays {
-        say(&format!(
-            "\n{} {}",
-            paint(Paint::Dim, "play"),
-            paint(Paint::Bold, &play.name)
-        ));
+        show::play(&play.name);
         for host in hosts.iter_mut() {
             host.notified.clear();
             if play.hosts.iter().any(|planned| planned.host == host.name) {
@@ -136,7 +116,7 @@ fn pass(plan: &Plan, hosts: &mut [Host], agents: &Agents, options: Options, view
                 flush(play, hosts, agents, options, view);
             } else {
                 count += 1;
-                console::progress(&title(step), count, view.total);
+                show::progress(step, count, view.total);
                 execute(play, step, hosts, agents, options, view);
             }
         }
@@ -148,127 +128,55 @@ fn pass(plan: &Plan, hosts: &mut [Host], agents: &Agents, options: Options, view
         }
         flush(play, hosts, agents, options, view);
     }
-    console::idle();
+    show::idle();
 }
 
-fn title(step: &Step) -> String {
-    let name = match &step.handler {
-        Some(info) => info.name.clone(),
-        None => step.title.clone(),
-    };
-    match &step.role {
-        Some(role) => format!("{role} {} {name}", console::symbol(console::Symbol::Role)),
-        None => name,
-    }
+fn finished(hosts: &[Host], closing: &[Option<String>]) -> Vec<Finished> {
+    hosts
+        .iter()
+        .enumerate()
+        .map(|(index, host)| {
+            let ending = if let Some(Some(error)) = closing.get(index) {
+                Ending::NotClosed(error.clone())
+            } else if host.unreachable.is_some() {
+                Ending::Unreachable
+            } else if host.left_out {
+                Ending::LeftOut
+            } else {
+                Ending::Done(host.tally)
+            };
+            Finished {
+                host: host.name.clone(),
+                ending,
+            }
+        })
+        .collect()
 }
 
-fn summary(
-    hosts: &[Host],
-    started: Instant,
-    options: Options,
-    closing: &[Option<String>],
-) -> Vec<String> {
-    let mut lines = vec![format!(
-        "\ndone in {}{}",
-        console::seconds(started.elapsed()),
-        if options.check { " (check mode)" } else { "" }
-    )];
-    for (index, host) in hosts.iter().enumerate() {
-        let name = format!(
-            "{:width$}",
-            host.name,
-            width = hosts
-                .iter()
-                .map(|host| host.name.chars().count())
-                .max()
-                .unwrap_or(0)
-        );
-        if let Some(Some(error)) = closing.get(index) {
-            lines.push(format!(
-                "  {name}  {}",
-                paint(Paint::Failed, &format!("closing failed: {error}"))
-            ));
-            continue;
-        }
-        if host.unreachable.is_some() {
-            lines.push(format!("  {name}  {}", paint(Paint::Failed, "unreachable")));
-            continue;
-        }
-        if host.left_out {
-            lines.push(format!(
-                "  {name}  {}",
-                paint(Paint::Failed, "left out: it did not pass the check")
-            ));
-            continue;
-        }
-        let tally = &host.tally;
-        let count = |word: &str, number: usize, tone: Paint| {
-            let text = format!("{word} {number}");
-            if number > 0 { paint(tone, &text) } else { text }
-        };
-        let mut line = format!(
-            "  {}  {}  {}  {}  {}",
-            paint(Paint::Bold, &name),
-            count("ok", tally.ok, Paint::Ok),
-            count("changed", tally.changed, Paint::Changed),
-            count("skipped", tally.skipped, Paint::Dim),
-            count("failed", tally.failed, Paint::Failed)
-        );
-        if tally.ignored > 0 {
-            line.push_str(&format!("  ignored {}", tally.ignored));
-        }
-        if tally.rescued > 0 {
-            line.push_str(&format!("  rescued {}", tally.rescued));
-        }
-        if tally.unknown > 0 {
-            line.push_str(&format!(
-                "  {}",
-                paint(Paint::Unknown, &format!("unknown {}", tally.unknown))
-            ));
-        }
-        lines.push(line);
-    }
-    lines
-}
-
-fn finish(mut hosts: Vec<Host>, started: Instant, options: Options) -> Result<Vec<String>, String> {
+fn close(hosts: &mut [Host]) -> (Vec<Finished>, Result<(), String>) {
     let stopped: Vec<bool> = hosts.iter().map(|host| host.connection.is_none()).collect();
     let closing: Vec<Option<String>> = hosts.iter_mut().map(Host::close).collect();
-    let lines = summary(&hosts, started, options, &closing);
     let troubled = stopped
         .iter()
         .zip(&closing)
         .filter(|(stopped, closed)| **stopped || closed.is_some())
         .count();
-    if troubled == 0 {
-        return Ok(lines);
-    }
-    for line in lines {
-        say(&line);
-    }
-    Err(format!(
-        "{troubled} host{} did not finish",
-        if troubled == 1 { "" } else { "s" }
-    ))
+    let result = if troubled == 0 {
+        Ok(())
+    } else {
+        Err(format!(
+            "{troubled} host{} did not finish",
+            if troubled == 1 { "" } else { "s" }
+        ))
+    };
+    (finished(hosts, &closing), result)
 }
 
-fn ask(question: &str) -> bool {
-    use std::io::IsTerminal;
-    console::idle();
-    {
-        let mut out = std::io::stdout().lock();
-        let _ = write!(out, "{question} [y/N] ");
-        let _ = out.flush();
-    }
-    let mut answer = String::new();
-    let read = std::io::stdin().read_line(&mut answer);
-    if !std::io::stdin().is_terminal() {
-        say(answer.trim());
-    }
-    match read {
-        Ok(0) | Err(_) => false,
-        Ok(_) => matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes"),
-    }
+fn finish(mut hosts: Vec<Host>, started: Instant, options: Options) -> Result<(), String> {
+    let elapsed = started.elapsed();
+    let (finished, result) = close(&mut hosts);
+    show::summary(elapsed, options.check, &finished);
+    result
 }
 
 fn flush(play: &PlayPlan, hosts: &mut [Host], agents: &Agents, options: Options, view: &View) {
@@ -326,30 +234,7 @@ fn execute(
             })
             .collect()
     });
-    let first = reports.first().map(|report| report.name.as_str());
-    let same = reports
-        .iter()
-        .all(|report| Some(report.name.as_str()) == first);
-    let name = first.filter(|_| same).unwrap_or(&step.title).to_owned();
-    let header = match &step.handler {
-        Some(info) => match &step.role {
-            Some(role) => format!("handler {role}.{}", info.name),
-            None => format!("handler {}", info.name),
-        },
-        None => format!("task {name}"),
-    };
-    let shown_name = match &step.handler {
-        Some(info) => info.name.clone(),
-        None => name,
-    };
-    let task = show::Task {
-        step,
-        header,
-        name: shown_name,
-        root: &view.root,
-        width: view.width,
-        single: view.single,
-    };
+    let task = show::Task::of(step, &view.root, view.width, view.single);
     show::task(&task, &reports);
     for ((host, _), report) in active.iter_mut().zip(reports) {
         if let Some(message) = report.lost {

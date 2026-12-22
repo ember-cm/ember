@@ -1,31 +1,24 @@
 use std::time::Instant;
 
 use ember_model::{Map, Node, Origin, Value};
-use ember_protocol::{Change, Data, Failure, Reply, Request, Skip};
+use ember_protocol::{Data, Failure as Refused, Reply, Request, Skip as Skipped};
 use ember_template::Templar;
 
 use crate::connection::{Agents, Connection};
 use crate::plan::{self, Step};
-use crate::show::{self, Report, Shown, Status};
+use crate::report::{
+    Changes, Condition, Diff, Entry, Failure, Label, Outcome, Problem, Report, Said, Skip, Source,
+    Status, Unmet,
+};
 
 use super::Options;
 use super::host::{Host, connection_for, pending};
 use super::value::{boolean, compact, data_field, field, insert, kind, node, text, to_node};
 
-const SHOWN_LINES: usize = 20;
-
-const LABEL_WIDTH: usize = 60;
-
 struct Item {
-    status: Status,
-    reason: Option<String>,
+    entry: Entry,
     result: Node,
-    changes: Vec<Change>,
-    pub(super) diff: Vec<String>,
-    label: Option<String>,
-    pub(super) facts: Vec<(String, Node, bool)>,
-    unknown: bool,
-    hidden: bool,
+    facts: Vec<(String, Node, bool)>,
 }
 
 pub(super) fn perform(
@@ -73,7 +66,7 @@ pub(super) fn perform(
         },
     };
     match user.and_then(|user| connection_for(host, user.as_deref(), agents)) {
-        Err(message) => items.push(Item::failed(message, &step.origin)),
+        Err(message) => items.push(Item::error(message, &step.origin)),
         Ok(connection) => {
             let mut session = ember_modules::Session::default();
             let mut target = if step.delegate {
@@ -88,7 +81,7 @@ pub(super) fn perform(
                     Err(message) => lost = Some(message),
                 },
                 Some(list) => match templar.render(list) {
-                    Err(error) => items.push(Item::failed(error.to_string(), &step.origin)),
+                    Err(error) => items.push(Item::error(error.to_string(), &step.origin)),
                     Ok(None) => {}
                     Ok(Some(Node {
                         value: Value::List(values),
@@ -103,7 +96,7 @@ pub(super) fn perform(
                             }
                             match run_item(&templar, step, connection, options) {
                                 Ok(mut item) => {
-                                    item.label = Some(label(&templar, step, value, secret));
+                                    item.entry.label = Some(label(&templar, step, value, secret));
                                     insert(&mut item.result, &step.loop_var, value.clone());
                                     items.push(item);
                                 }
@@ -114,7 +107,7 @@ pub(super) fn perform(
                             }
                         }
                     }
-                    Ok(Some(other)) => items.push(Item::failed(
+                    Ok(Some(other)) => items.push(Item::error(
                         format!("`loop` must be a list, not {}", kind(&other.value)),
                         &step.origin,
                     )),
@@ -125,11 +118,11 @@ pub(super) fn perform(
     if let Some(message) = lost {
         return lost_report(&host.name, &name, message);
     }
-    let status = if items.iter().any(|item| item.status == Status::Failed) {
+    let status = if items.iter().any(|item| item.status() == Status::Failed) {
         Status::Failed
-    } else if items.iter().any(|item| item.status == Status::Changed) {
+    } else if items.iter().any(|item| item.status() == Status::Changed) {
         Status::Changed
-    } else if items.iter().all(|item| item.status == Status::Skipped) {
+    } else if items.iter().all(|item| item.status() == Status::Skipped) {
         Status::Skipped
     } else {
         Status::Ok
@@ -169,76 +162,21 @@ pub(super) fn perform(
         host.registered.retain(|(known, _, _)| known != register);
         host.registered.push((register.clone(), value, step.secret));
     }
-    let mut shown_items = Vec::new();
-    if items.is_empty() {
-        shown_items.push(Shown {
-            status: Status::Skipped,
-            text: "skipped: the loop has no items".to_owned(),
-            label: None,
-            changes: Vec::new(),
-            diff: Vec::new(),
-            details: Vec::new(),
-            message: None,
-            unknown: false,
-            hidden: false,
-        });
-    }
-    for item in &items {
-        let text = match (item.status, &item.reason) {
-            (Status::Ok, Some(message)) => format!("ok: {}", message.replace('\n', "\n      ")),
-            (Status::Ok, None) => format!("ok{}", retried(&item.result)),
-            (Status::Changed, _) => format!("changed{}", retried(&item.result)),
-            (Status::Skipped, reason) => {
-                format!("skipped: {}", reason.as_deref().unwrap_or("nothing to do"))
+    let mut entries: Vec<Entry> = items
+        .into_iter()
+        .map(|item| {
+            let mut entry = item.entry;
+            if entry.outcome.status() == Status::Failed {
+                entry.output = output(&item.result);
             }
-            (Status::Failed, reason) => {
-                let ignored = if step.ignore_errors { " (ignored)" } else { "" };
-                match field(&item.result, "rc") {
-                    Some(Value::Int(rc)) if *rc != 0 || reason.is_none() => {
-                        match field(&item.result, "msg") {
-                            Some(Value::Str(message)) if !step.secret => {
-                                format!("failed{ignored} with exit code {rc}: {message}")
-                            }
-                            _ => format!("failed{ignored} with exit code {rc}"),
-                        }
-                    }
-                    _ if step.secret => {
-                        format!("failed{ignored}: the reason is hidden because the task is secret")
-                    }
-                    _ => format!(
-                        "failed{ignored}: {}",
-                        reason.as_deref().unwrap_or("no reason given")
-                    ),
-                }
+            if step.secret && entry.outcome == Outcome::Changed {
+                entry.changes = Changes::Hidden;
             }
-        };
-        let message = match (item.status, &item.reason) {
-            (Status::Ok, Some(message)) if step.module == plan::DEBUG => Some(message.clone()),
-            _ => None,
-        };
-        shown_items.push(Shown {
-            status: item.status,
-            text,
-            label: item.label.clone(),
-            changes: if step.secret {
-                Vec::new()
-            } else {
-                item.changes.clone()
-            },
-            diff: if options.diff && !step.secret {
-                item.diff.clone()
-            } else {
-                Vec::new()
-            },
-            details: if item.status == Status::Failed {
-                details(&item.result, step.secret)
-            } else {
-                Vec::new()
-            },
-            message,
-            unknown: item.unknown,
-            hidden: item.hidden,
-        });
+            entry
+        })
+        .collect();
+    if entries.is_empty() {
+        entries.push(Entry::new(Outcome::Skipped(Skip::NoItems)));
     }
     let mut problems = Vec::new();
     let project = host.project.clone();
@@ -247,9 +185,7 @@ pub(super) fn perform(
         if !options.check {
             if let Some(connection) = host.connection.as_mut() {
                 if let Err(message) = pending(connection, &project, &step.notices, &[]) {
-                    problems.push(format!(
-                        "could not remember the notified handlers: {message}"
-                    ));
+                    problems.push(Problem::NotRemembered(message));
                 }
             }
         }
@@ -260,18 +196,18 @@ pub(super) fn perform(
             host.pending.retain(|entry| entry.notice != info.notice());
             if let Some(connection) = host.connection.as_mut() {
                 if let Err(message) = pending(connection, &project, &[], &[info.notice()]) {
-                    problems.push(format!("could not clear the pending handler: {message}"));
+                    problems.push(Problem::NotCleared(message));
                 }
             }
         }
     }
-    let origins = if status == Status::Failed && !step.ignore_errors {
-        origins(&templar, step, vars)
+    let sources = if status == Status::Failed && !step.ignore_errors {
+        sources(&templar, step, vars)
     } else {
         Vec::new()
     };
     let tally = &mut host.tally;
-    if status == Status::Skipped && shown_items.iter().any(|item| item.unknown) {
+    if status == Status::Skipped && entries.iter().any(|entry| entry.outcome.unknown()) {
         tally.unknown += 1;
     }
     match status {
@@ -285,11 +221,11 @@ pub(super) fn perform(
         host: host.name.clone(),
         name,
         status,
-        items: shown_items,
+        entries,
         problems,
         lost: None,
         elapsed: started.elapsed(),
-        origins,
+        sources,
     }
 }
 
@@ -298,15 +234,15 @@ pub(super) fn lost_report(host: &str, name: &str, message: String) -> Report {
         host: host.to_owned(),
         name: name.to_owned(),
         status: Status::Failed,
-        items: Vec::new(),
+        entries: Vec::new(),
         problems: Vec::new(),
         lost: Some(message),
         elapsed: std::time::Duration::ZERO,
-        origins: Vec::new(),
+        sources: Vec::new(),
     }
 }
 
-fn origins(templar: &Templar<'_>, step: &Step, vars: &Map) -> Vec<show::Source> {
+fn sources(templar: &Templar<'_>, step: &Step, vars: &Map) -> Vec<Source> {
     let mut paths = templar.references(&step.args);
     if let Some(items) = &step.items {
         paths.extend(templar.references(items));
@@ -316,7 +252,7 @@ fn origins(templar: &Templar<'_>, step: &Step, vars: &Map) -> Vec<show::Source> 
             paths.extend(templar.condition_references(expression));
         }
     }
-    let mut found: Vec<show::Source> = Vec::new();
+    let mut found: Vec<Source> = Vec::new();
     for path in paths {
         let mut parts = path.split('.');
         let Some(mut node) = parts.next().and_then(|name| vars.get(name)) else {
@@ -335,7 +271,7 @@ fn origins(templar: &Templar<'_>, step: &Step, vars: &Map) -> Vec<show::Source> 
                 _ => break,
             }
         }
-        let source = show::Source {
+        let source = Source {
             path: reached.join("."),
             place: format!("{}:{}", node.origin.file, node.origin.line),
         };
@@ -353,14 +289,14 @@ enum Target<'a> {
 }
 
 impl Target<'_> {
-    pub(super) fn call(&mut self, request: &Request) -> Result<Result<Reply, Failure>, String> {
+    pub(super) fn call(&mut self, request: &Request) -> Result<Result<Reply, Refused>, String> {
         match self {
             Self::Remote(connection) => connection.call(request),
             Self::Local(session) => match request {
                 Request::Module { name, args, check } => Ok(session
                     .run(name, args, *check)
                     .map(Reply::from)
-                    .map_err(|message| Failure { message })),
+                    .map_err(|message| Refused { message })),
                 _ => Err("only modules run on localhost".to_owned()),
             },
         }
@@ -381,7 +317,7 @@ fn run_item(
     options: Options,
 ) -> Result<Item, String> {
     let mut item = attempt(templar, step, connection, options)?;
-    if step.until.is_empty() || item.status == Status::Skipped {
+    if step.until.is_empty() || item.status() == Status::Skipped {
         return Ok(item);
     }
     let Some(register) = &step.register else {
@@ -395,14 +331,11 @@ fn run_item(
             match templar.condition(condition) {
                 Ok((true, _)) => {}
                 Ok((false, _)) => {
-                    unmet = Some(match &condition.value {
-                        Value::Str(expression) => format!("`{expression}` is still false"),
-                        _ => "the condition is still false".to_owned(),
-                    });
+                    unmet = Some(Unmet::Still(condition_of(condition)));
                     break;
                 }
                 Err(error) => {
-                    unmet = Some(error.to_string());
+                    unmet = Some(Unmet::Error(error.to_string()));
                     break;
                 }
             }
@@ -413,31 +346,20 @@ fn run_item(
             "attempts",
             plan::int(attempts, &step.origin),
         );
+        item.entry.attempts = attempts;
         let Some(unmet) = unmet else {
             return Ok(item);
         };
         if options.check {
-            let reason = match step.retries {
-                0 => format!("{unmet}; the run would not retry"),
-                1 => format!("{unmet}; the run would retry once"),
-                retries => format!("{unmet}; the run would retry up to {retries} times"),
+            let skip = Skip::WouldRetry {
+                unmet,
+                retries: step.retries,
             };
-            insert(&mut item.result, "skipped", boolean(true, &step.origin));
-            insert(&mut item.result, "skip_reason", text(&reason, &step.origin));
-            item.status = Status::Skipped;
-            item.reason = Some(reason);
-            return Ok(item);
+            return Ok(item.settle(Outcome::Skipped(skip), &step.origin));
         }
         if attempts > step.retries as usize {
-            let reason = format!(
-                "{unmet} after {attempts} {}",
-                if attempts == 1 { "attempt" } else { "attempts" }
-            );
-            insert(&mut item.result, "failed", boolean(true, &step.origin));
-            insert(&mut item.result, "msg", text(&reason, &step.origin));
-            item.status = Status::Failed;
-            item.reason = Some(reason);
-            return Ok(item);
+            let failure = Failure::Retries { unmet, attempts };
+            return Ok(item.settle(Outcome::Failed(failure), &step.origin));
         }
         std::thread::sleep(std::time::Duration::from_secs(step.delay));
         attempts += 1;
@@ -455,13 +377,10 @@ fn attempt(
         match templar.condition(condition) {
             Ok((true, _)) => {}
             Ok((false, _)) => {
-                let reason = match &condition.value {
-                    Value::Str(expression) => format!("`{expression}` is false"),
-                    _ => "the condition is false".to_owned(),
-                };
-                return Ok(Item::skipped(reason, &step.origin));
+                let skip = Skip::Condition(condition_of(condition));
+                return Ok(Item::skipped(skip, &step.origin));
             }
-            Err(error) => return Ok(Item::failed(error.to_string(), &step.origin)),
+            Err(error) => return Ok(Item::error(error.to_string(), &step.origin)),
         }
     }
     if step.module == plan::SET_FACT {
@@ -472,12 +391,12 @@ fn attempt(
     }
     let args = match templar.render(&step.args) {
         Ok(rendered) => rendered.unwrap_or_else(|| plan::empty(&step.args.origin)),
-        Err(error) => return Ok(Item::failed(error.to_string(), &step.origin)),
+        Err(error) => return Ok(Item::error(error.to_string(), &step.origin)),
     };
     let transfer = if crate::transfer::handles(&step.module) {
         match crate::transfer::prepare(templar, step, &args, options.diff) {
             Ok(prepared) => Some(prepared),
-            Err(error) => return Ok(Item::failed(error.to_string(), &step.origin)),
+            Err(error) => return Ok(Item::error(error.to_string(), &step.origin)),
         }
     } else {
         None
@@ -485,7 +404,7 @@ fn attempt(
     let archive = if step.module == ember_modules::unpack::NAME {
         match crate::transfer::archive(step, &args) {
             Ok(archive) => archive,
-            Err(message) => return Ok(Item::failed(message, &step.origin)),
+            Err(message) => return Ok(Item::error(message, &step.origin)),
         }
     } else {
         None
@@ -512,7 +431,7 @@ fn attempt(
     };
     let bytes = match bytes {
         Ok(bytes) => bytes,
-        Err(message) => return Ok(Item::failed(message, &step.origin)),
+        Err(message) => return Ok(Item::error(message, &step.origin)),
     };
     let mut request = Request::Module {
         name: name.to_owned(),
@@ -523,7 +442,7 @@ fn attempt(
     let (reply, mut data) = loop {
         let reply = match connection.call(&request)? {
             Ok(reply) => reply,
-            Err(failure) => return Ok(Item::failed(failure.message, &step.origin)),
+            Err(failure) => return Ok(Item::error(failure.message, &step.origin)),
         };
         let data = reply
             .data
@@ -534,7 +453,7 @@ fn attempt(
             match &archive {
                 Some(archive) if !uploaded => {
                     if let Err(message) = connection.upload_file(&archive.sha256, &archive.path) {
-                        return Ok(Item::failed(message, &step.origin));
+                        return Ok(Item::error(message, &step.origin));
                     }
                     uploaded = true;
                     continue;
@@ -557,47 +476,31 @@ fn attempt(
             (_, false) => break (reply, data),
         }
     };
-    let mut diff = Vec::new();
-    if let (Some(prepared), true) = (&transfer, options.diff && reply.changed) {
-        if prepared.secret || step.secret {
-            diff.push("content hidden because it contains secrets".to_owned());
+    let mut diff = None;
+    if let (Some(prepared), true) = (&transfer, options.diff && reply.changed && !step.secret) {
+        if prepared.secret {
+            diff = Some(Diff::Hidden);
         } else {
             let before = match (data_field(&data, "before"), data_field(&data, "created")) {
                 (Some(Data::Str(before)), _) => Some(before.clone()),
                 (_, Some(Data::Bool(true))) => Some(String::new()),
                 _ => None,
             };
-            if let Some(before) = before {
-                diff = crate::transfer::diff(&before, &prepared.content, &prepared.args.dest);
-            }
+            diff = before.map(|before| {
+                crate::transfer::diff(&before, &prepared.content, &prepared.args.dest)
+            });
         }
     }
     if let Data::Map(entries) = &mut data {
         entries.retain(|(key, _)| key != "before" && key != "created");
     }
     let mut result = to_node(&ember_modules::registered(&step.module, data), &step.origin);
-    let skipped = reply.skipped.clone();
-    insert(&mut result, "changed", boolean(reply.changed, &step.origin));
-    insert(&mut result, "failed", boolean(reply.failed, &step.origin));
-    insert(
-        &mut result,
-        "skipped",
-        boolean(skipped.is_some(), &step.origin),
-    );
-    if let Some(skip) = &skipped {
-        let reason = skip.reason().to_string();
-        insert(&mut result, "skip_reason", text(&reason, &step.origin));
-        return Ok(Item {
-            status: Status::Skipped,
-            reason: Some(reason),
-            result,
-            changes: Vec::new(),
-            diff: Vec::new(),
-            label: None,
-            facts: Vec::new(),
-            unknown: matches!(skip, Skip::Unknown(_)),
-            hidden: false,
-        });
+    if let Some(skipped) = reply.skipped {
+        let skip = match skipped {
+            Skipped::Because(reason) => Skip::Module(reason),
+            Skipped::Unknown(reason) => Skip::Unknown(reason),
+        };
+        return Ok(Item::new(Outcome::Skipped(skip), result, &step.origin));
     }
     let mut changed = reply.changed;
     let mut failed = reply.failed;
@@ -628,26 +531,34 @@ fn attempt(
         insert(&mut result, "changed", boolean(changed, &step.origin));
         insert(&mut result, "failed", boolean(failed, &step.origin));
     }
-    let status = match (failed, changed) {
-        (true, _) => Status::Failed,
-        (false, true) => Status::Changed,
-        (false, false) => Status::Ok,
+    let outcome = match (failed, changed) {
+        (true, _) => Outcome::Failed(failure(&result, reason)),
+        (false, true) => Outcome::Changed,
+        (false, false) => Outcome::Ok(None),
     };
-    if let Some(message) = &reason {
-        insert(&mut result, "msg", text(message, &step.origin));
+    let mut item = Item::new(outcome, result, &step.origin);
+    item.entry.changes = if ember_modules::args::secret(&args) && !reply.changes.is_empty() {
+        Changes::Hidden
+    } else {
+        Changes::Listed(reply.changes)
+    };
+    item.entry.diff = diff;
+    Ok(item)
+}
+
+fn failure(result: &Node, reason: Option<String>) -> Failure {
+    let message = match field(result, "msg") {
+        Some(Value::Str(message)) => Some(message.clone()),
+        _ => None,
+    };
+    match (field(result, "rc"), reason) {
+        (Some(Value::Int(code)), reason) if *code != 0 || reason.is_none() => Failure::Exit {
+            code: *code,
+            message,
+        },
+        (_, Some(reason)) => Failure::Error(reason),
+        (_, None) => message.map_or(Failure::Unexplained, Failure::Error),
     }
-    let hidden = ember_modules::args::secret(&args) && !reply.changes.is_empty();
-    Ok(Item {
-        status,
-        reason,
-        result,
-        hidden,
-        changes: if hidden { Vec::new() } else { reply.changes },
-        diff,
-        label: None,
-        facts: Vec::new(),
-        unknown: false,
-    })
 }
 
 fn environment_of(
@@ -676,39 +587,29 @@ fn environment_of(
 }
 
 fn action(templar: &Templar<'_>, step: &Step) -> Item {
-    let text = |key: &str| -> Result<Option<(String, bool)>, String> {
+    let said = |key: &str| -> Result<Option<Said>, String> {
         let Some(node) = plan::action_field(step, key) else {
             return Ok(None);
         };
         match templar.render(node) {
-            Ok(Some(rendered)) => {
-                let secret = rendered.tag.is_some();
-                let shown = match rendered.value {
-                    Value::Str(text) => text,
-                    other => compact(&other),
-                };
-                Ok(Some((shown, secret)))
-            }
+            Ok(Some(rendered)) if rendered.tag.is_some() || step.secret => Ok(Some(Said::Hidden)),
+            Ok(Some(rendered)) => Ok(Some(Said::Shown(match rendered.value {
+                Value::Str(text) => text,
+                other => compact(&other),
+            }))),
             Ok(None) => Ok(None),
             Err(error) => Err(error.to_string()),
         }
     };
-    let hidden = |found: Option<(String, bool)>| {
-        found.map(|(text, secret)| {
-            if secret || step.secret {
-                "the message is hidden because it contains secrets".to_owned()
-            } else {
-                text
-            }
-        })
-    };
+    let origin = &step.origin;
     match step.module.as_str() {
-        plan::FAIL => match text("msg") {
-            Ok(found) => Item::failed(
-                hidden(found).unwrap_or_else(|| "the task fails on purpose".to_owned()),
-                &step.origin,
+        plan::FAIL => match said("msg") {
+            Ok(message) => Item::new(
+                Outcome::Failed(Failure::Fail(message)),
+                plan::empty(origin),
+                origin,
             ),
-            Err(message) => Item::failed(message, &step.origin),
+            Err(message) => Item::error(message, origin),
         },
         plan::DEBUG => {
             let rendered = match plan::action_field(step, "var") {
@@ -719,22 +620,20 @@ fn action(templar: &Templar<'_>, step: &Step) -> Item {
             };
             match rendered {
                 Ok(value) => {
-                    let value = value.unwrap_or_else(|| node(Value::Null, &step.origin));
-                    let secret = step.secret || value.tag.is_some();
-                    let shown = if secret {
-                        "hidden".to_owned()
+                    let value = value.unwrap_or_else(|| node(Value::Null, origin));
+                    let shown = if step.secret || value.tag.is_some() {
+                        Said::Hidden
                     } else {
-                        match &value.value {
+                        Said::Shown(match &value.value {
                             Value::Str(text) => text.clone(),
                             other => compact(other),
-                        }
+                        })
                     };
-                    let mut item = ok_item(step);
+                    let mut item = Item::new(Outcome::Ok(Some(shown)), plan::empty(origin), origin);
                     insert(&mut item.result, "msg", value);
-                    item.reason = Some(shown);
                     item
                 }
-                Err(error) => Item::failed(error.to_string(), &step.origin),
+                Err(error) => Item::error(error.to_string(), origin),
             }
         }
         _ => {
@@ -748,52 +647,40 @@ fn action(templar: &Templar<'_>, step: &Step) -> Item {
                 match templar.condition(condition) {
                     Ok((true, _)) => {}
                     Ok((false, _)) => {
-                        let shown = match &condition.value {
-                            Value::Str(text) => format!("`{text}` is false"),
-                            _ => "the condition is false".to_owned(),
+                        let message = said("fail_msg").and_then(|found| match found {
+                            Some(found) => Ok(Some(found)),
+                            None => said("msg"),
+                        });
+                        return match message {
+                            Ok(message) => Item::new(
+                                Outcome::Failed(Failure::Assertion {
+                                    condition: condition_of(condition),
+                                    message,
+                                }),
+                                plan::empty(origin),
+                                origin,
+                            ),
+                            Err(error) => Item::error(error, origin),
                         };
-                        let message = text("fail_msg")
-                            .and_then(|found| match found {
-                                Some(found) => Ok(Some(found)),
-                                None => text("msg"),
-                            })
-                            .map(hidden);
-                        let message = match message {
-                            Ok(Some(message)) => format!("{message} ({shown})"),
-                            Ok(None) => format!("assertion failed: {shown}"),
-                            Err(error) => error,
-                        };
-                        return Item::failed(message, &step.origin);
                     }
-                    Err(error) => return Item::failed(error.to_string(), &step.origin),
+                    Err(error) => return Item::error(error.to_string(), origin),
                 }
             }
-            ok_item(step)
+            Item::new(Outcome::Ok(None), plan::empty(origin), origin)
         }
     }
 }
 
-fn ok_item(step: &Step) -> Item {
-    let mut result = plan::empty(&step.origin);
-    insert(&mut result, "changed", boolean(false, &step.origin));
-    insert(&mut result, "failed", boolean(false, &step.origin));
-    insert(&mut result, "skipped", boolean(false, &step.origin));
-    Item {
-        status: Status::Ok,
-        reason: None,
-        result,
-        changes: Vec::new(),
-        diff: Vec::new(),
-        label: None,
-        facts: Vec::new(),
-        unknown: false,
-        hidden: false,
+fn condition_of(condition: &Node) -> Condition {
+    match &condition.value {
+        Value::Str(expression) => Condition::Expression(expression.clone()),
+        _ => Condition::Value,
     }
 }
 
 fn set_facts(templar: &Templar<'_>, step: &Step) -> Item {
     let Value::Map(entries) = &step.args.value else {
-        return Item::failed("`set_fact` takes a map".to_owned(), &step.origin);
+        return Item::error("`set_fact` takes a map".to_owned(), &step.origin);
     };
     let mut facts = Vec::new();
     for (name, value) in entries {
@@ -804,24 +691,12 @@ fn set_facts(templar: &Templar<'_>, step: &Step) -> Item {
                 facts.push((name.clone(), rendered, secret));
             }
             Ok(None) => {}
-            Err(error) => return Item::failed(error.to_string(), &step.origin),
+            Err(error) => return Item::error(error.to_string(), &step.origin),
         }
     }
-    let mut result = plan::empty(&step.origin);
-    insert(&mut result, "changed", boolean(false, &step.origin));
-    insert(&mut result, "failed", boolean(false, &step.origin));
-    insert(&mut result, "skipped", boolean(false, &step.origin));
-    Item {
-        status: Status::Ok,
-        reason: None,
-        result,
-        changes: Vec::new(),
-        diff: Vec::new(),
-        label: None,
-        facts,
-        unknown: false,
-        hidden: false,
-    }
+    let mut item = Item::new(Outcome::Ok(None), plan::empty(&step.origin), &step.origin);
+    item.facts = facts;
+    item
 }
 
 pub(super) fn all(templar: &Templar<'_>, conditions: &[Node]) -> Result<Option<bool>, String> {
@@ -840,90 +715,87 @@ pub(super) fn all(templar: &Templar<'_>, conditions: &[Node]) -> Result<Option<b
 }
 
 impl Item {
-    pub(super) fn failed(message: String, origin: &Origin) -> Self {
-        let mut result = plan::empty(origin);
-        insert(&mut result, "changed", boolean(false, origin));
-        insert(&mut result, "failed", boolean(true, origin));
-        insert(&mut result, "skipped", boolean(false, origin));
-        insert(&mut result, "msg", text(&message, origin));
+    fn new(outcome: Outcome, mut result: Node, origin: &Origin) -> Self {
+        insert(
+            &mut result,
+            "changed",
+            boolean(outcome.status() == Status::Changed, origin),
+        );
+        insert(
+            &mut result,
+            "failed",
+            boolean(outcome.status() == Status::Failed, origin),
+        );
+        insert(
+            &mut result,
+            "skipped",
+            boolean(outcome.status() == Status::Skipped, origin),
+        );
+        match &outcome {
+            Outcome::Skipped(skip) => {
+                insert(
+                    &mut result,
+                    "skip_reason",
+                    text(&skip.text().to_string(), origin),
+                );
+            }
+            Outcome::Failed(failure) if !matches!(failure, Failure::Exit { .. }) => {
+                insert(
+                    &mut result,
+                    "msg",
+                    text(&failure.text().to_string(), origin),
+                );
+            }
+            _ => {}
+        }
         Self {
-            status: Status::Failed,
-            reason: Some(message),
+            entry: Entry::new(outcome),
             result,
-            changes: Vec::new(),
-            diff: Vec::new(),
-            label: None,
             facts: Vec::new(),
-            unknown: false,
-            hidden: false,
         }
     }
 
-    pub(super) fn skipped(reason: String, origin: &Origin) -> Self {
-        let mut result = plan::empty(origin);
-        insert(&mut result, "changed", boolean(false, origin));
-        insert(&mut result, "failed", boolean(false, origin));
-        insert(&mut result, "skipped", boolean(true, origin));
-        insert(&mut result, "skip_reason", text(&reason, origin));
-        Self {
-            status: Status::Skipped,
-            reason: Some(reason),
-            result,
-            changes: Vec::new(),
-            diff: Vec::new(),
-            label: None,
-            facts: Vec::new(),
-            unknown: false,
-            hidden: false,
-        }
+    fn error(message: String, origin: &Origin) -> Self {
+        Self::new(
+            Outcome::Failed(Failure::Error(message)),
+            plan::empty(origin),
+            origin,
+        )
+    }
+
+    fn skipped(skip: Skip, origin: &Origin) -> Self {
+        Self::new(Outcome::Skipped(skip), plan::empty(origin), origin)
+    }
+
+    fn status(&self) -> Status {
+        self.entry.outcome.status()
+    }
+
+    fn settle(self, outcome: Outcome, origin: &Origin) -> Self {
+        let mut settled = Self::new(outcome, self.result, origin);
+        settled.entry.attempts = self.entry.attempts;
+        settled.facts = self.facts;
+        settled
     }
 }
 
-fn label(templar: &Templar<'_>, step: &Step, item: &Node, secret: bool) -> String {
+fn label(templar: &Templar<'_>, step: &Step, item: &Node, secret: bool) -> Label {
     if secret {
-        return "hidden".to_owned();
+        return Label::Hidden;
     }
     let shown = step
         .label
         .as_ref()
         .and_then(|label| templar.render(label).ok().flatten())
         .unwrap_or_else(|| item.clone());
-    let mut out = compact(&shown.value);
-    if out.chars().count() > LABEL_WIDTH {
-        out = out.chars().take(LABEL_WIDTH).collect::<String>() + "…";
-    }
-    out
+    Label::Shown(compact(&shown.value))
 }
 
-fn retried(result: &Node) -> String {
-    match field(result, "attempts") {
-        Some(Value::Int(attempts)) if *attempts > 1 => format!(" after {attempts} attempts"),
-        _ => String::new(),
-    }
-}
-
-fn details(result: &Node, secret: bool) -> Vec<String> {
-    if secret {
-        return vec!["output hidden because the task is secret".to_owned()];
-    }
-    let output = ["stderr", "stdout"]
+fn output(result: &Node) -> Option<String> {
+    ["stderr", "stdout"]
         .into_iter()
         .find_map(|key| match field(result, key) {
-            Some(Value::Str(content)) if !content.is_empty() => Some(content.as_str()),
+            Some(Value::Str(content)) if !content.is_empty() => Some(content.clone()),
             _ => None,
-        });
-    let Some(output) = output else {
-        return Vec::new();
-    };
-    let all: Vec<&str> = output.lines().collect();
-    let skipped = all.len().saturating_sub(SHOWN_LINES);
-    let mut lines: Vec<String> = all
-        .iter()
-        .skip(skipped)
-        .map(|line| format!("| {line}"))
-        .collect();
-    if skipped > 0 {
-        lines.insert(0, format!("| … {skipped} earlier lines"));
-    }
-    lines
+        })
 }

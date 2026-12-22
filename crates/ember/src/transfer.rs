@@ -9,6 +9,7 @@ use ember_template::Templar;
 use sha2::{Digest, Sha256};
 
 use crate::plan::Step;
+use crate::report::Diff;
 
 const DIFF_LINES: usize = 200;
 
@@ -132,9 +133,9 @@ fn shown(path: &Path, root: &Path) -> String {
         .to_string()
 }
 
-pub fn diff(before: &str, after: &[u8], dest: &str) -> Vec<String> {
+pub fn diff(before: &str, after: &[u8], dest: &str) -> Diff {
     let Ok(after) = std::str::from_utf8(after) else {
-        return vec!["binary content changed".to_owned()];
+        return Diff::Binary;
     };
     let text = similar::TextDiff::from_lines(before, after);
     let unified = text
@@ -143,15 +144,14 @@ pub fn diff(before: &str, after: &[u8], dest: &str) -> Vec<String> {
         .header(&format!("{dest} (before)"), &format!("{dest} (after)"))
         .to_string();
     let lines: Vec<&str> = unified.lines().collect();
-    let mut out: Vec<String> = lines
-        .iter()
-        .take(DIFF_LINES)
-        .map(|line| (*line).to_owned())
-        .collect();
-    if lines.len() > DIFF_LINES {
-        out.push(format!("… {} more lines", lines.len() - DIFF_LINES));
+    Diff::Lines {
+        lines: lines
+            .iter()
+            .take(DIFF_LINES)
+            .map(|line| (*line).to_owned())
+            .collect(),
+        more: lines.len().saturating_sub(DIFF_LINES),
     }
-    out
 }
 
 pub struct Archive {

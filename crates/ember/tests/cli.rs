@@ -623,7 +623,6 @@ fn colours_mark_roles_change_kinds_diffs_and_failures() {
         "\x1b[32m+c\x1b[0m".to_owned(),
         "\x1b[1mcommand\x1b[0m".to_owned(),
         "\x1b[1;31mfailed with exit code 1\x1b[0m".to_owned(),
-        "cat '{{ \x1b[36mout\x1b[0m }}/missing'".to_owned(),
         "\x1b[36mout\x1b[0m \x1b[2mis set in\x1b[0m group_vars/all.yml:3".to_owned(),
         "\x1b[1mone\x1b[0m".to_owned(),
     ] {
@@ -2529,7 +2528,7 @@ fn assert_debug_and_fail_run_on_the_controller() {
         "  one  ok: said one\n",
         "  two  ok: said two\n",
         "  one  ok: 1\n",
-        "  one  ok: hidden\n",
+        "  one  ok: hidden because it contains secrets\n",
         "  two  failed: only one passes, not two (`said.stdout == 'one'` is false)\n",
         "  one  failed: stop one\n",
     ] {

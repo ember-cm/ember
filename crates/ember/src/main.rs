@@ -5,6 +5,7 @@ mod destination;
 mod plan;
 mod project;
 mod render;
+mod report;
 mod run;
 mod scope;
 mod show;
@@ -133,6 +134,7 @@ fn main() -> ExitCode {
                         confirm,
                     },
                 )
+                .map(|()| Vec::new())
             })
         }
         Command::Init { dir } => project::init(&dir),

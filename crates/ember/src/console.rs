@@ -114,57 +114,68 @@ fn utf8_locale() -> bool {
         })
 }
 
-pub fn colored() -> bool {
-    get().color
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Style {
+    pub color: bool,
+    pub unicode: bool,
+}
+
+impl Style {
+    pub fn paint(self, paint: Paint, text: &str) -> String {
+        if !self.color || text.is_empty() {
+            return text.to_owned();
+        }
+        let code = match paint {
+            Paint::Ok => "32",
+            Paint::Changed => "33",
+            Paint::Failed => "31",
+            Paint::Unknown => "36",
+            Paint::Dim => "2",
+            Paint::Bold => "1",
+            Paint::Role => "34",
+            Paint::Error => "1;31",
+            Paint::Frame => "1;34",
+            Paint::Name => "36",
+        };
+        format!("\x1b[{code}m{text}\x1b[0m")
+    }
+
+    pub fn symbol(self, symbol: Symbol) -> &'static str {
+        match (symbol, self.unicode) {
+            (Symbol::Ok, true) => "✓",
+            (Symbol::Ok, false) => "v",
+            (Symbol::Changed, _) => "~",
+            (Symbol::Failed, true) => "✗",
+            (Symbol::Failed, false) => "x",
+            (Symbol::Unknown, _) => "?",
+            (Symbol::Info, true) => "•",
+            (Symbol::Info, false) => "*",
+            (Symbol::Quiet, true) => "·",
+            (Symbol::Quiet, false) => "-",
+            (Symbol::Role, true) => "›",
+            (Symbol::Role, false) => ">",
+            (Symbol::Top, true) => "╭─",
+            (Symbol::Top, false) => ",-",
+            (Symbol::Bar, true) => "│",
+            (Symbol::Bar, false) => "|",
+            (Symbol::Bottom, true) => "╰─",
+            (Symbol::Bottom, false) => "`-",
+            (Symbol::More, true) => "…",
+            (Symbol::More, false) => "...",
+        }
+    }
+}
+
+pub fn style() -> Style {
+    let console = get();
+    Style {
+        color: console.color,
+        unicode: console.unicode,
+    }
 }
 
 pub fn verbose() -> bool {
     get().verbose
-}
-
-pub fn symbol(symbol: Symbol) -> &'static str {
-    let unicode = get().unicode;
-    match (symbol, unicode) {
-        (Symbol::Ok, true) => "✓",
-        (Symbol::Ok, false) => "v",
-        (Symbol::Changed, _) => "~",
-        (Symbol::Failed, true) => "✗",
-        (Symbol::Failed, false) => "x",
-        (Symbol::Unknown, _) => "?",
-        (Symbol::Info, true) => "•",
-        (Symbol::Info, false) => "*",
-        (Symbol::Quiet, true) => "·",
-        (Symbol::Quiet, false) => "-",
-        (Symbol::Role, true) => "›",
-        (Symbol::Role, false) => ">",
-        (Symbol::Top, true) => "╭─",
-        (Symbol::Top, false) => ",-",
-        (Symbol::Bar, true) => "│",
-        (Symbol::Bar, false) => "|",
-        (Symbol::Bottom, true) => "╰─",
-        (Symbol::Bottom, false) => "`-",
-        (Symbol::More, true) => "…",
-        (Symbol::More, false) => "...",
-    }
-}
-
-pub fn paint(paint: Paint, text: &str) -> String {
-    if !get().color || text.is_empty() {
-        return text.to_owned();
-    }
-    let code = match paint {
-        Paint::Ok => "32",
-        Paint::Changed => "33",
-        Paint::Failed => "31",
-        Paint::Unknown => "36",
-        Paint::Dim => "2",
-        Paint::Bold => "1",
-        Paint::Role => "34",
-        Paint::Error => "1;31",
-        Paint::Frame => "1;34",
-        Paint::Name => "36",
-    };
-    format!("\x1b[{code}m{text}\x1b[0m")
 }
 
 pub fn seconds(elapsed: Duration) -> String {
@@ -206,7 +217,7 @@ pub fn progress(title: &str, count: usize, total: usize) {
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut shown: String = title.chars().take(TITLE_WIDTH).collect();
     if title.chars().count() > TITLE_WIDTH {
-        shown.push_str(symbol(Symbol::More));
+        shown.push_str(style().symbol(Symbol::More));
     }
     let frame = live.as_ref().map_or(0, |old| old.frame);
     let state = live.insert(Live {
@@ -253,7 +264,25 @@ fn draw(console: &Console, out: &mut impl Write, state: &Live) {
         out,
         "\r\x1b[2K{frame} {}  {}",
         state.title,
-        paint(Paint::Dim, &counter)
+        style().paint(Paint::Dim, &counter)
     );
     let _ = out.flush();
+}
+
+pub fn ask(question: &str) -> bool {
+    idle();
+    {
+        let mut out = std::io::stdout().lock();
+        let _ = write!(out, "{question} [y/N] ");
+        let _ = out.flush();
+    }
+    let mut answer = String::new();
+    let read = std::io::stdin().read_line(&mut answer);
+    if !std::io::stdin().is_terminal() {
+        say(answer.trim());
+    }
+    match read {
+        Ok(0) | Err(_) => false,
+        Ok(_) => matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes"),
+    }
 }

@@ -4,22 +4,12 @@ use ember_model::{Node, Origin};
 use ember_protocol::{Data, Notice, Request};
 
 use crate::connection::{Agents, Connection, Destination, Transport};
-use crate::console::{self, say};
 use crate::plan::{self, Plan, PlayPlan, Step};
+use crate::report::{Earlier, Fate, Tally};
+use crate::show;
 
 use super::value::{data_field, to_node};
 use super::{Options, View};
-
-#[derive(Debug, Default)]
-pub(super) struct Tally {
-    pub(super) ok: usize,
-    pub(super) changed: usize,
-    pub(super) skipped: usize,
-    pub(super) failed: usize,
-    pub(super) ignored: usize,
-    pub(super) rescued: usize,
-    pub(super) unknown: usize,
-}
 
 #[derive(Clone, Debug)]
 pub(super) enum Unwind {
@@ -221,7 +211,7 @@ pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
         let (connection, pending, elevated, unreachable) = match result {
             Ok((connection, pending, elevated)) => (Some(connection), pending, elevated, None),
             Err(error) => {
-                say(&format!("unreachable: {error}"));
+                show::unreachable(&error);
                 (None, Vec::new(), Vec::new(), Some(error))
             }
         };
@@ -247,11 +237,7 @@ pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
         .iter()
         .filter(|host| host.connection.is_some())
         .count();
-    say(&format!(
-        "connected to {reached} of {} hosts in {}",
-        hosts.len(),
-        console::seconds(started.elapsed())
-    ));
+    show::connected(reached, hosts.len(), started.elapsed());
     hosts
 }
 
@@ -291,7 +277,7 @@ pub(super) fn gather(play: &PlayPlan, hosts: &mut [Host], view: &View) {
             .collect()
     });
     let count = wanted.len();
-    let mut lines = Vec::new();
+    let mut lost = Vec::new();
     for (host, result) in wanted.into_iter().zip(results) {
         match result {
             Ok(facts) => {
@@ -299,22 +285,13 @@ pub(super) fn gather(play: &PlayPlan, hosts: &mut [Host], view: &View) {
                 host.registered.push(("facts".to_owned(), facts, false));
             }
             Err(message) => {
-                lines.push(format!("  {:width$}  unreachable: {message}", host.name));
+                lost.push((host.name.clone(), message.clone()));
                 host.unreachable = Some(message);
                 host.connection = None;
             }
         }
     }
-    if console::verbose() {
-        say(&format!(
-            "facts from {count} host{} in {}",
-            if count == 1 { "" } else { "s" },
-            console::seconds(started.elapsed())
-        ));
-    }
-    for line in lines {
-        say(&line);
-    }
+    show::facts(count, started.elapsed(), &lost, width);
 }
 
 pub(super) fn facts(connection: &mut Connection) -> Result<Node, String> {
@@ -378,7 +355,8 @@ pub(super) fn pending(
 }
 
 pub(super) fn review(plan: &Plan, hosts: &mut [Host], options: Options, width: usize, print: bool) {
-    let mut lines = Vec::new();
+    let mut earlier = Vec::new();
+    let mut problems = Vec::new();
     for host in hosts.iter_mut() {
         let plays: Vec<&PlayPlan> = plan
             .plays
@@ -396,24 +374,22 @@ pub(super) fn review(plan: &Plan, hosts: &mut [Host], options: Options, width: u
             let covered = plays
                 .iter()
                 .any(|play| play.scopes.contains(&entry.notice.scope));
-            let what = if runs {
-                String::new()
+            let fate = if runs {
+                Fate::Runs
             } else if covered {
                 forget.push(entry.notice.clone());
-                if options.check {
-                    ", which no longer exists; it would be forgotten".to_owned()
-                } else {
-                    ", which no longer exists; forgotten".to_owned()
+                Fate::Forgotten {
+                    check: options.check,
                 }
             } else {
-                ", which this run does not include; it stays pending".to_owned()
+                Fate::Stays
             };
-            lines.push(format!(
-                "  {:width$}  since {}: handler {}{what}",
-                host.name,
-                utc(entry.notified),
-                shown(&entry.notice)
-            ));
+            earlier.push(Earlier {
+                host: host.name.clone(),
+                notified: entry.notified,
+                handler: entry.notice.clone(),
+                fate,
+            });
         }
         if forget.is_empty() || options.check {
             continue;
@@ -422,50 +398,13 @@ pub(super) fn review(plan: &Plan, hosts: &mut [Host], options: Options, width: u
         let project = host.project.clone();
         if let Some(connection) = host.connection.as_mut() {
             if let Err(message) = pending(connection, &project, &[], &forget) {
-                lines.push(format!(
-                    "  {:width$}  could not forget the pending handlers: {message}",
-                    host.name
-                ));
+                problems.push((host.name.clone(), message));
             }
         }
     }
-    if print && !lines.is_empty() {
-        say("\nhandlers notified by earlier runs that did not finish");
-        for line in lines {
-            say(&line);
-        }
+    if print {
+        show::earlier(&earlier, &problems, width);
     }
-}
-
-pub(super) fn shown(notice: &Notice) -> String {
-    match notice.scope.split_once('/') {
-        Some(("role", role)) => format!("{role}.{}", notice.name),
-        Some((_, file)) => format!("{} ({file})", notice.name),
-        None => notice.name.clone(),
-    }
-}
-
-fn utc(seconds: i64) -> String {
-    let days = seconds.div_euclid(86_400);
-    let rest = seconds.rem_euclid(86_400);
-    let era = (days + 719_468).div_euclid(146_097);
-    let day_of_era = days + 719_468 - era * 146_097;
-    let year_of_era =
-        (day_of_era - day_of_era / 1460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let shifted = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * shifted + 2) / 5 + 1;
-    let month = if shifted < 10 {
-        shifted + 3
-    } else {
-        shifted - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02} {:02}:{:02} UTC",
-        rest / 3600,
-        rest % 3600 / 60
-    )
 }
 
 pub(super) fn connection_for<'a>(
@@ -488,16 +427,4 @@ pub(super) fn connection_for<'a>(
         .find(|(known, _)| known == user)
         .map(|(_, connection)| connection)
         .ok_or_else(|| "the become agent is gone".to_owned())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::utc;
-
-    #[test]
-    fn times_are_shown_in_utc() {
-        assert_eq!(utc(0), "1970-01-01 00:00 UTC");
-        assert_eq!(utc(951_782_400), "2000-02-29 00:00 UTC");
-        assert_eq!(utc(1_798_000_000), "2026-12-23 04:26 UTC");
-    }
 }
