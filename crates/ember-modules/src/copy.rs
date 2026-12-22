@@ -266,17 +266,23 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
         None => false,
     };
     let write = !same && (meta.is_none() || args.force);
-    let mut changes = Vec::new();
+    let mut lead = Vec::new();
     let mut actions = Vec::new();
     if write {
-        changes.push(match meta {
-            None => format!("create {shown} ({} bytes)", args.size),
-            Some(_) => format!("replace the content of {shown} ({} bytes)", args.size),
+        lead.push(match meta {
+            None => (
+                Some(path.clone()),
+                format!("create {shown} ({} bytes)", args.size),
+            ),
+            Some(_) => (
+                None,
+                format!("replace the content of {shown} ({} bytes)", args.size),
+            ),
         });
     }
     let current = meta.unwrap_or_else(Meta::created);
     attributes(&wanted, &path, Some(current), false, &mut actions);
-    changes.extend(actions.iter().map(crate::file::Action::describe));
+    let changes = crate::file::summarize(lead, &actions);
     let mut data = vec![
         ("dest", Data::Str(args.dest.clone())),
         ("checksum", Data::Str(args.sha256.clone())),

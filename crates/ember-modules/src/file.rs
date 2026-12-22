@@ -337,12 +337,12 @@ pub(crate) enum Action {
         uid: Option<u32>,
         gid: Option<u32>,
         link: bool,
-        change: String,
+        what: String,
     },
     Mode {
         path: PathBuf,
         mode: u32,
-        change: String,
+        what: String,
     },
 }
 
@@ -363,7 +363,9 @@ impl Action {
                 target,
                 replaces: Some(what),
             } => format!("replace {what} {} with a link -> {target}", path.display()),
-            Self::Own { change, .. } | Self::Mode { change, .. } => change.clone(),
+            Self::Own { path, what, .. } | Self::Mode { path, what, .. } => {
+                format!("{what} of {}", path.display())
+            }
         }
     }
 
@@ -570,7 +572,7 @@ pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String
         changed: !actions.is_empty(),
         failed: false,
         skipped: None,
-        changes: actions.iter().map(Action::describe).collect(),
+        changes: summarize(Vec::new(), &actions),
         data: map(vec![
             ("path", Data::Str(args.path.clone())),
             ("state", Data::Str(state.to_owned())),
@@ -756,6 +758,33 @@ fn plan(
     Ok(actions)
 }
 
+pub(crate) fn summarize(lead: Vec<(Option<PathBuf>, String)>, actions: &[Action]) -> Vec<String> {
+    let mut lines = lead;
+    for action in actions {
+        let created = match action {
+            Action::CreateDirectory(path)
+            | Action::CreateFile(path)
+            | Action::Link { path, .. } => Some(path.clone()),
+            Action::Own { path, what, .. } | Action::Mode { path, what, .. } => {
+                let made = lines
+                    .iter_mut()
+                    .find(|(created, _)| created.as_deref() == Some(path.as_path()));
+                if let Some((_, line)) = made {
+                    match line.strip_suffix(')') {
+                        Some(open) => *line = format!("{open}, {what})"),
+                        None => line.push_str(&format!(" ({what})")),
+                    }
+                    continue;
+                }
+                None
+            }
+            Action::Touch(_) | Action::Remove(..) => None,
+        };
+        lines.push((created, action.describe()));
+    }
+    lines.into_iter().map(|(_, line)| line).collect()
+}
+
 pub(crate) fn parent_exists(path: &Path, view: Option<&Overlay>) -> Result<(), String> {
     match path.parent() {
         Some(parent) if !matches!(follow(parent, view)?, Found::Directory(_)) => Err(format!(
@@ -792,21 +821,17 @@ pub(crate) fn attributes(
             uid,
             gid,
             link,
-            change: format!("{} of {}", parts.join(", "), path.display()),
+            what: parts.join(", "),
         });
     }
     if let Some(mode) = wanted.mode.filter(|mode| current.mode != Some(*mode)) {
         actions.push(Action::Mode {
             path: path.to_owned(),
             mode,
-            change: format!(
-                "{} of {}",
-                change(
-                    "mode",
-                    current.mode.map(|mode| format!("{mode:04o}")),
-                    format!("{mode:04o}")
-                ),
-                path.display()
+            what: change(
+                "mode",
+                current.mode.map(|mode| format!("{mode:04o}")),
+                format!("{mode:04o}"),
             ),
         });
     }
@@ -913,7 +938,7 @@ mod tests {
         wanted.mode = Some(0o750);
         let planned = run(&wanted, true).unwrap();
         assert!(planned.changed);
-        assert_eq!(planned.changes.len(), 6, "{:?}", planned.changes);
+        assert_eq!(planned.changes.len(), 3, "{:?}", planned.changes);
         assert!(!target.exists());
         let done = run(&wanted, false).unwrap();
         assert_eq!(done.changes, planned.changes);
@@ -1069,7 +1094,7 @@ mod check_mode {
         let mut config = args(&app.join("current/config"), State::Directory);
         config.mode = Some(0o750);
         let planned = run(&config, Some(&mut overlay)).unwrap();
-        assert_eq!(planned.changes.len(), 2, "{:?}", planned.changes);
+        assert_eq!(planned.changes.len(), 1, "{:?}", planned.changes);
         assert!(!run(&release, Some(&mut overlay)).unwrap().changed);
         assert!(!run(&current, Some(&mut overlay)).unwrap().changed);
         let fresh = args(&app.join("releases/r1/old"), State::File);

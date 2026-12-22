@@ -830,7 +830,7 @@ fn run_works_over_ssh_in_the_lab() {
         "{checked}"
     );
     assert!(
-        checked.contains("    ~ mode 0750 of /tmp/ember-run/releases/r1\n"),
+        checked.contains("    ~ create directory /tmp/ember-run/releases/r1 (mode 0750)\n"),
         "{checked}"
     );
     assert!(!checked.contains("owner ops"), "{checked}");
@@ -866,10 +866,7 @@ fn files_are_checked_then_changed_once() {
         "{out}"
     );
     assert!(out.contains("    ~ create directory "), "{out}");
-    assert!(
-        out.contains("/app/releases/r1\n    ~ mode 0750 of "),
-        "{out}"
-    );
+    assert!(out.contains("/app/releases/r1 (mode 0750)\n"), "{out}");
     assert!(out.contains("  one  skipped: check mode"), "{out}");
     assert!(out.contains("(check mode)"), "{out}");
     assert!(site.made().is_empty());
