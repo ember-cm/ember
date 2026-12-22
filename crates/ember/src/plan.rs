@@ -11,20 +11,41 @@ use crate::connection::Destination;
 use crate::project::Project;
 use crate::{builtins, destination, scope};
 
-const NOT_YET: &[&str] = &[
-    "check_mode",
-    "environment",
-    "delegate_to",
-    "run_once",
-    "vars",
-    "any_errors_fatal",
-];
+const NOT_YET: &[&str] = &["run_once", "vars", "any_errors_fatal"];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Part {
+    Body,
+    Rescue,
+    Always,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Frame {
+    pub id: usize,
+    pub part: Part,
+    pub rescue: bool,
+    pub always: bool,
+}
+
+pub fn catcher(frames: &[Frame]) -> Option<(usize, bool)> {
+    frames.iter().rev().find_map(|frame| match frame.part {
+        Part::Body if frame.rescue || frame.always => Some((frame.id, frame.rescue)),
+        Part::Rescue if frame.always => Some((frame.id, false)),
+        _ => None,
+    })
+}
+
+static FRAMES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[derive(Clone, Debug, Default)]
 pub struct Inherited {
     when: Vec<Node>,
     elevate: Option<bool>,
     user: Option<Node>,
+    frames: Vec<Frame>,
+    check_mode: Option<bool>,
+    environment: Map,
 }
 
 impl Inherited {
@@ -51,6 +72,41 @@ impl Inherited {
             ("become_user", _) => Err(Error::new(
                 value.origin.clone(),
                 "`become_user` must be a user name",
+            )),
+            ("environment", Value::Map(entries)) => {
+                for (name, entry) in entries {
+                    let valid = name
+                        .chars()
+                        .next()
+                        .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+                        && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+                    if !valid {
+                        return Some(Err(Error::new(
+                            entry.origin.clone(),
+                            format!("`{name}` is not an environment variable name"),
+                        )));
+                    }
+                    if matches!(entry.value, Value::List(_) | Value::Map(_) | Value::Null) {
+                        return Some(Err(Error::new(
+                            entry.origin.clone(),
+                            format!("the value of `{name}` must be text"),
+                        )));
+                    }
+                    self.environment.insert(name.clone(), entry.clone());
+                }
+                Ok(())
+            }
+            ("environment", _) => Err(Error::new(
+                value.origin.clone(),
+                "`environment` must be a map of variable names and values",
+            )),
+            ("check_mode", Value::Bool(flag)) => {
+                self.check_mode = Some(*flag);
+                Ok(())
+            }
+            ("check_mode", _) => Err(Error::new(
+                value.origin.clone(),
+                "`check_mode` must be true or false",
             )),
             ("become_method", Value::Str(method)) if method == "sudo" => Ok(()),
             ("become_method", _) => Err(Error::new(
@@ -150,6 +206,10 @@ pub struct Step {
     pub delay: u64,
     pub ignore_errors: bool,
     pub secret: bool,
+    pub frames: Vec<Frame>,
+    pub check_mode: Option<bool>,
+    pub environment: Option<Node>,
+    pub delegate: bool,
 }
 
 impl Step {
@@ -422,7 +482,25 @@ fn collect(
             Task::Block(block) => {
                 let mut inner = inherited.clone();
                 block_checks(block, &mut inner, problems);
-                collect(root, &block.block, &inner, steps, problems);
+                if block.rescue.is_empty() && block.always.is_empty() {
+                    collect(root, &block.block, &inner, steps, problems);
+                    continue;
+                }
+                let id = FRAMES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                for (part, tasks) in [
+                    (Part::Body, &block.block),
+                    (Part::Rescue, &block.rescue),
+                    (Part::Always, &block.always),
+                ] {
+                    let mut framed = inner.clone();
+                    framed.frames.push(Frame {
+                        id,
+                        part,
+                        rescue: !block.rescue.is_empty(),
+                        always: !block.always.is_empty(),
+                    });
+                    collect(root, tasks, &framed, steps, problems);
+                }
             }
         }
     }
@@ -445,14 +523,6 @@ fn block_checks(block: &Block, inherited: &mut Inherited, problems: &mut Problem
             },
             "tags" => {}
             _ => problems.error(&not_yet(key, value), None),
-        }
-    }
-    for (key, list) in [("rescue", &block.rescue), ("always", &block.always)] {
-        if !list.is_empty() {
-            problems.add(
-                format!("{}: `{key}` is not supported yet", block.origin),
-                None,
-            );
         }
     }
 }
@@ -491,6 +561,10 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
         delay: 5,
         ignore_errors: false,
         secret: false,
+        frames: inherited.frames.clone(),
+        check_mode: None,
+        environment: None,
+        delegate: false,
     };
     let mut retrying = None;
     for (key, value) in &task.keywords {
@@ -524,6 +598,16 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
             "tags" => Ok(()),
             "notify" => names(value).map(|found| step.notify = found),
             "listen" => Ok(()),
+            "delegate_to" => match &value.value {
+                Value::Str(target) if target == "localhost" || target == "127.0.0.1" => {
+                    step.delegate = true;
+                    Ok(())
+                }
+                _ => Err(Error::new(
+                    value.origin.clone(),
+                    "only `delegate_to: localhost` is supported for now",
+                )),
+            },
             _ => Err(not_yet(key, value)),
         };
         if let Err(error) = result {
@@ -615,6 +699,45 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
         }
     }
     step.run_as = privilege.user(&task.origin);
+    step.check_mode = privilege.check_mode;
+    if let (true, Some(node)) = (step.delegate, task.keywords.get("delegate_to")) {
+        if step.run_as.is_some() {
+            errors.push(
+                Error::new(
+                    node.origin.clone(),
+                    "a task delegated to localhost runs as you, without `become`",
+                )
+                .hint("set `become: false` on the task"),
+            );
+        }
+        if CONTROLLER.contains(&task.module.as_str())
+            || crate::transfer::handles(&task.module)
+            || task.module == ember_modules::unpack::NAME
+        {
+            errors.push(Error::new(
+                node.origin.clone(),
+                format!("`{}` cannot be delegated to localhost yet", task.module),
+            ));
+        }
+    }
+    if let Some(own) = task.keywords.get("environment") {
+        if task.module != ember_modules::command::NAME {
+            errors.push(Error::new(
+                own.origin.clone(),
+                format!(
+                    "`environment` only applies to `command`, not `{}`",
+                    task.module
+                ),
+            ));
+        }
+    }
+    if task.module == ember_modules::command::NAME && !privilege.environment.is_empty() {
+        step.environment = Some(Node {
+            value: Value::Map(privilege.environment.clone()),
+            tag: None,
+            origin: task.origin.clone(),
+        });
+    }
     if errors.is_empty() {
         Ok(step)
     } else {
@@ -775,6 +898,7 @@ fn host_plan(
     {
         let templar = Templar::new(&vars).with_hosts(std::sync::Arc::clone(hostvars));
         templar.bind_shape("facts", ember_modules::facts::shape());
+        templar.bind_shape("check_mode", Shape::Unknown);
         for (name, shape) in registered.iter() {
             templar.bind_shape(name, shape.clone());
         }
@@ -888,7 +1012,7 @@ fn check_item(
     deferred: &std::cell::Cell<bool>,
     report: &mut impl FnMut(Error),
 ) {
-    let mut unknown_when = false;
+    let mut unknown_when = step.frames.iter().any(|frame| frame.part == Part::Rescue);
     for condition in &step.when {
         templar.forget_shapes();
         match templar.condition(condition) {

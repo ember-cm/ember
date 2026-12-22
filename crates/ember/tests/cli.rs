@@ -442,6 +442,169 @@ impl Site {
 }
 
 #[test]
+fn environment_reaches_commands_and_inner_values_win() {
+    let site = Site::new(
+        "- hosts: one
+  environment:
+    PLAY_LEVEL: play
+    SHARED: play
+  tasks:
+    - block:
+        - command:
+            argv: [sh, -c, 'touch \"{{ out }}/$PLAY_LEVEL-$BLOCK_LEVEL-$SHARED-$TASK_LEVEL\"']
+          environment:
+            TASK_LEVEL: '{{ 40 + 2 }}'
+            SHARED: task
+      environment:
+        BLOCK_LEVEL: block
+",
+    );
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    assert_eq!(site.made(), ["play-block-task-42"]);
+    let wrong = Site::new(
+        "- hosts: one\n  tasks:\n    - file:\n        path: /tmp\n        state: directory\n      environment:\n        A: b\n",
+    )
+    .run();
+    assert!(
+        wrong
+            .2
+            .contains("`environment` only applies to `command`, not `file`"),
+        "{}",
+        wrong.2
+    );
+}
+
+#[test]
+fn delegation_is_checked_before_the_run() {
+    let site = Site::new(
+        "- hosts: one
+  become: true
+  tasks:
+    - stat:
+        path: /
+      delegate_to: localhost
+    - copy:
+        content: x
+        dest: /tmp/x
+      delegate_to: localhost
+      become: false
+    - stat:
+        path: /
+      delegate_to: two
+",
+    );
+    let (ok, _, err) = site.run();
+    assert!(!ok);
+    for expected in [
+        "a task delegated to localhost runs as you, without `become`",
+        "set `become: false` on the task",
+        "`copy` cannot be delegated to localhost yet",
+        "only `delegate_to: localhost` is supported for now",
+    ] {
+        assert!(err.contains(expected), "missing {expected:?} in:\n{err}");
+    }
+}
+
+#[test]
+fn check_mode_can_be_set_per_task_and_read() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - command: touch '{{ out }}/real-{{ check_mode }}'
+      check_mode: false
+    - command: touch '{{ out }}/normal-{{ check_mode }}'
+    - block:
+        - command: touch '{{ out }}/pretend-{{ check_mode }}'
+      check_mode: true
+",
+    );
+    let (ok, out, err) = site.run_with(&["--check"]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(site.made(), ["real-True"]);
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    assert_eq!(site.made(), ["normal-False", "real-False", "real-True"]);
+    let message =
+        Site::new("- hosts: one\n  tasks:\n    - command: echo '{{ ansible_check_mode }}'\n").run();
+    assert!(message.2.contains("use `check_mode`"), "{}", message.2);
+}
+
+#[test]
+fn a_failure_inside_rescue_is_not_reported_by_check() {
+    let site = Site::new(
+        "- hosts: all
+  tasks:
+    - block:
+        - command: 'true'
+      rescue:
+        - fail:
+            msg: the release did not start
+      always:
+        - debug:
+            msg: done
+",
+    );
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+}
+
+#[test]
+fn rescue_and_always_catch_failures_per_host() {
+    let site = Site::new(
+        "- hosts: all
+  tasks:
+    - block:
+        - block:
+            - command: 'false'
+              when: inventory_hostname == 'one'
+            - command: touch '{{ out }}/inner-{{ inventory_hostname }}'
+          always:
+            - command: touch '{{ out }}/inner-always-{{ inventory_hostname }}'
+        - command: touch '{{ out }}/body-{{ inventory_hostname }}'
+      rescue:
+        - command: touch '{{ out }}/rescue-{{ inventory_hostname }}'
+      always:
+        - command: touch '{{ out }}/always-{{ inventory_hostname }}'
+    - command: touch '{{ out }}/after-{{ inventory_hostname }}'
+    - block:
+        - command: 'false'
+          when: inventory_hostname == 'two'
+      always:
+        - command: touch '{{ out }}/last-always-{{ inventory_hostname }}'
+    - command: touch '{{ out }}/end-{{ inventory_hostname }}'
+",
+    );
+    let (ok, out, err) = site.run_with(&[]);
+    assert!(!ok, "{out}{err}");
+    assert_eq!(
+        site.made(),
+        [
+            "after-one",
+            "after-two",
+            "always-one",
+            "always-two",
+            "body-two",
+            "end-one",
+            "inner-always-one",
+            "inner-always-two",
+            "inner-two",
+            "last-always-one",
+            "last-always-two",
+            "rescue-one",
+        ]
+    );
+    assert!(
+        out.contains("  one  ok 0  changed 6  skipped 1  failed 0  rescued 1"),
+        "{out}"
+    );
+    assert!(
+        out.contains("  two  ok 0  changed 6  skipped 1  failed 1"),
+        "{out}"
+    );
+}
+
+#[test]
 fn run_executes_every_task_on_every_host() {
     let site = Site::new(
         "- name: Local
@@ -1605,6 +1768,64 @@ impl LabSite {
             String::from_utf8(output.stderr).unwrap(),
         )
     }
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn delegation_uri_environment_and_rescue_work_over_ssh() {
+    let marker = tempfile::NamedTempFile::new().unwrap();
+    let (base, hits) = http_server(b"pong");
+    let lab = LabSite::new(&format!(
+        "- hosts: lab
+  tasks:
+    - stat:
+        path: {marker}
+      delegate_to: localhost
+      register: here
+    - stat:
+        path: {marker}
+      register: there
+    - uri:
+        url: {base}/ping
+        return_content: true
+      delegate_to: localhost
+      register: ping
+    - command: sh -c 'echo $GREETING'
+      environment:
+        GREETING: hello
+      register: greeting
+      changed_when: false
+    - block:
+        - command: 'false'
+      rescue:
+        - command: echo rescued
+          register: rescued
+          changed_when: false
+    - command: echo real
+      check_mode: false
+      register: real
+      changed_when: false
+    - assert:
+        that:
+          - here.stat.exists
+          - not there.stat.exists
+          - ping.status == 200
+          - ping.content == 'pong'
+          - real.stdout == 'real'
+    - assert:
+        that:
+          - greeting.stdout == 'hello'
+          - rescued.stdout == 'rescued'
+      when: not check_mode
+",
+        marker = marker.path().display()
+    ));
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("rescued 1"), "{out}");
+    let (ok, out, err) = lab.run(&["--check"]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(hits.load(std::sync::atomic::Ordering::SeqCst), 2);
 }
 
 #[test]

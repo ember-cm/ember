@@ -2,7 +2,7 @@ use std::io::Write;
 use std::time::Instant;
 
 use ember_model::{Map, Node, Origin, Value};
-use ember_protocol::{Data, Notice, Request};
+use ember_protocol::{Data, Failure, Notice, Reply, Request};
 use ember_template::Templar;
 
 use crate::connection::{Agents, Connection, Destination, Transport};
@@ -24,6 +24,19 @@ struct Tally {
     skipped: usize,
     failed: usize,
     ignored: usize,
+    rescued: usize,
+}
+
+#[derive(Clone, Debug)]
+enum Unwind {
+    To {
+        frame: usize,
+        rescue: bool,
+    },
+    Reraise {
+        frame: usize,
+        outer: Vec<plan::Frame>,
+    },
 }
 
 struct Host {
@@ -38,6 +51,70 @@ struct Host {
     transport: Transport,
     elevated: Vec<(String, Connection)>,
     tally: Tally,
+    unwind: Option<Unwind>,
+    rescuing: Vec<usize>,
+    takes_part: bool,
+}
+
+impl Host {
+    fn fail_at(&mut self, frames: &[plan::Frame]) {
+        match plan::catcher(frames) {
+            Some((frame, rescue)) => self.unwind = Some(Unwind::To { frame, rescue }),
+            None => self.stop(),
+        }
+    }
+
+    fn stop(&mut self) {
+        self.unwind = None;
+        self.rescuing.clear();
+        self.tally.failed += 1;
+        if let Some(connection) = self.connection.take() {
+            let _ = connection.close();
+        }
+    }
+
+    fn joins(&mut self, step: &Step) -> bool {
+        let inside = |id: usize| step.frames.iter().any(|frame| frame.id == id);
+        self.rescuing.retain(|id| inside(*id));
+        if let Some(Unwind::Reraise { frame, outer }) = &self.unwind {
+            if !inside(*frame) {
+                let outer = outer.clone();
+                self.unwind = None;
+                self.fail_at(&outer);
+                if self.connection.is_none() {
+                    return false;
+                }
+            }
+        }
+        match self.unwind.clone() {
+            Some(Unwind::To { frame, rescue }) => {
+                let Some(position) = step.frames.iter().position(|found| found.id == frame) else {
+                    return false;
+                };
+                match step.frames.get(position).map(|found| found.part) {
+                    Some(plan::Part::Rescue) if rescue => {
+                        self.unwind = None;
+                        self.rescuing.push(frame);
+                        self.tally.rescued += 1;
+                        true
+                    }
+                    Some(plan::Part::Always) => {
+                        self.unwind = Some(Unwind::Reraise {
+                            frame,
+                            outer: step.frames.get(..position).unwrap_or_default().to_vec(),
+                        });
+                        true
+                    }
+                    _ => false,
+                }
+            }
+            Some(Unwind::Reraise { .. }) => true,
+            None => step
+                .frames
+                .iter()
+                .all(|frame| frame.part != plan::Part::Rescue || self.rescuing.contains(&frame.id)),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -104,6 +181,12 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<Vec<String>
                 execute(play, step, &mut hosts, agents, options, width);
             }
         }
+        for host in &mut hosts {
+            if host.unwind.is_some() && host.connection.is_some() {
+                host.stop();
+            }
+            host.rescuing.clear();
+        }
         flush(play, &mut hosts, agents, options, width);
     }
     let mut lines = vec![format!(
@@ -131,11 +214,14 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<Vec<String>
             troubled += 1;
         }
         let tally = &host.tally;
-        let ignored = if tally.ignored > 0 {
+        let mut ignored = if tally.ignored > 0 {
             format!("  ignored {}", tally.ignored)
         } else {
             String::new()
         };
+        if tally.rescued > 0 {
+            ignored.push_str(&format!("  rescued {}", tally.rescued));
+        }
         lines.push(format!(
             "  {name}  ok {}  changed {}  skipped {}  failed {}{ignored}",
             tally.ok, tally.changed, tally.skipped, tally.failed
@@ -244,6 +330,9 @@ fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
             pending,
             notified: std::collections::BTreeSet::new(),
             tally: Tally::default(),
+            unwind: None,
+            rescuing: Vec::new(),
+            takes_part: true,
         });
     }
     let reached = hosts
@@ -345,9 +434,15 @@ fn execute(
     width: usize,
 ) {
     let index = step.handler.as_ref().map(|info| info.index);
+    for host in hosts.iter_mut() {
+        host.takes_part = index.is_some()
+            || (host.connection.is_some()
+                && play.hosts.iter().any(|planned| planned.host == host.name)
+                && host.joins(step));
+    }
     let mut active: Vec<(&mut Host, &HostPlan)> = hosts
         .iter_mut()
-        .filter(|host| host.connection.is_some())
+        .filter(|host| host.connection.is_some() && host.takes_part)
         .filter(|host| index.is_none_or(|index| host.notified.contains(&index)))
         .filter_map(|host| {
             let planned = play
@@ -553,6 +648,11 @@ fn perform(
     width: usize,
 ) -> Report {
     let shown = format!("{:width$}", host.name);
+    let run_check = options.check;
+    let options = Options {
+        check: step.check_mode.unwrap_or(options.check),
+        ..options
+    };
     if host.connection.is_none() {
         return Report {
             name: step.title.clone(),
@@ -564,6 +664,7 @@ fn perform(
     for (name, node, secret) in &host.registered {
         templar.bind(name, node, *secret);
     }
+    templar.bind("check_mode", &boolean(run_check, &step.origin), false);
     let name = step
         .name
         .as_ref()
@@ -588,44 +689,53 @@ fn perform(
     };
     match user.and_then(|user| connection_for(host, user.as_deref(), agents)) {
         Err(message) => items.push(Item::failed(message, &step.origin)),
-        Ok(connection) => match &step.items {
-            None => match run_item(&templar, step, connection, options) {
-                Ok(item) => items.push(item),
-                Err(message) => lost = Some(message),
-            },
-            Some(list) => match templar.render(list) {
-                Err(error) => items.push(Item::failed(error.to_string(), &step.origin)),
-                Ok(None) => {}
-                Ok(Some(Node {
-                    value: Value::List(values),
-                    tag,
-                    ..
-                })) => {
-                    let secret = step.secret || tag.is_some();
-                    for (index, value) in values.iter().enumerate() {
-                        templar.bind(&step.loop_var, value, secret);
-                        if let Some(index_var) = &step.index_var {
-                            templar.bind(index_var, &plan::int(index, &step.origin), false);
-                        }
-                        match run_item(&templar, step, connection, options) {
-                            Ok(mut item) => {
-                                item.label = Some(label(&templar, step, value, secret));
-                                insert(&mut item.result, &step.loop_var, value.clone());
-                                items.push(item);
+        Ok(connection) => {
+            let mut session = ember_modules::Session::default();
+            let mut target = if step.delegate {
+                Target::Local(&mut session)
+            } else {
+                Target::Remote(connection)
+            };
+            let connection = &mut target;
+            match &step.items {
+                None => match run_item(&templar, step, connection, options) {
+                    Ok(item) => items.push(item),
+                    Err(message) => lost = Some(message),
+                },
+                Some(list) => match templar.render(list) {
+                    Err(error) => items.push(Item::failed(error.to_string(), &step.origin)),
+                    Ok(None) => {}
+                    Ok(Some(Node {
+                        value: Value::List(values),
+                        tag,
+                        ..
+                    })) => {
+                        let secret = step.secret || tag.is_some();
+                        for (index, value) in values.iter().enumerate() {
+                            templar.bind(&step.loop_var, value, secret);
+                            if let Some(index_var) = &step.index_var {
+                                templar.bind(index_var, &plan::int(index, &step.origin), false);
                             }
-                            Err(message) => {
-                                lost = Some(message);
-                                break;
+                            match run_item(&templar, step, connection, options) {
+                                Ok(mut item) => {
+                                    item.label = Some(label(&templar, step, value, secret));
+                                    insert(&mut item.result, &step.loop_var, value.clone());
+                                    items.push(item);
+                                }
+                                Err(message) => {
+                                    lost = Some(message);
+                                    break;
+                                }
                             }
                         }
                     }
-                }
-                Ok(Some(other)) => items.push(Item::failed(
-                    format!("`loop` must be a list, not {}", kind(&other.value)),
-                    &step.origin,
-                )),
-            },
-        },
+                    Ok(Some(other)) => items.push(Item::failed(
+                        format!("`loop` must be a list, not {}", kind(&other.value)),
+                        &step.origin,
+                    )),
+                },
+            }
+        }
     }
     if lost.is_some() {
         return Report {
@@ -756,12 +866,7 @@ fn perform(
         Status::Changed => tally.changed += 1,
         Status::Skipped => tally.skipped += 1,
         Status::Failed if step.ignore_errors => tally.ignored += 1,
-        Status::Failed => {
-            tally.failed += 1;
-            if let Some(connection) = host.connection.take() {
-                let _ = connection.close();
-            }
-        }
+        Status::Failed => host.fail_at(&step.frames),
     }
     Report {
         name,
@@ -770,10 +875,37 @@ fn perform(
     }
 }
 
+enum Target<'a> {
+    Remote(&'a mut Connection),
+    Local(&'a mut ember_modules::Session),
+}
+
+impl Target<'_> {
+    fn call(&mut self, request: &Request) -> Result<Result<Reply, Failure>, String> {
+        match self {
+            Self::Remote(connection) => connection.call(request),
+            Self::Local(session) => match request {
+                Request::Module { name, args, check } => Ok(session
+                    .run(name, args, *check)
+                    .map(Reply::from)
+                    .map_err(|message| Failure { message })),
+                _ => Err("only modules run on localhost".to_owned()),
+            },
+        }
+    }
+
+    fn upload_file(&mut self, hash: &str, path: &std::path::Path) -> Result<(), String> {
+        match self {
+            Self::Remote(connection) => connection.upload_file(hash, path),
+            Self::Local(_) => Err("files are not uploaded to localhost".to_owned()),
+        }
+    }
+}
+
 fn run_item(
     templar: &Templar<'_>,
     step: &Step,
-    connection: &mut Connection,
+    connection: &mut Target<'_>,
     options: Options,
 ) -> Result<Item, String> {
     let mut item = attempt(templar, step, connection, options)?;
@@ -844,7 +976,7 @@ fn run_item(
 fn attempt(
     templar: &Templar<'_>,
     step: &Step,
-    connection: &mut Connection,
+    connection: &mut Target<'_>,
     options: Options,
 ) -> Result<Item, String> {
     for condition in &step.when {
@@ -892,10 +1024,19 @@ fn attempt(
             ember_protocol::to_body(&prepared.args).map_err(|error| error.to_string()),
         ),
         (None, Some(archive)) => (step.module.as_str(), Ok(archive.args.clone())),
-        (None, None) => (
-            step.module.as_str(),
-            ember_modules::prepare(&step.module, &args).map_err(|error| error.to_string()),
-        ),
+        (None, None) => match &step.environment {
+            Some(environment) => (
+                step.module.as_str(),
+                environment_of(templar, environment).and_then(|pairs| {
+                    ember_modules::command::with_environment(&args, pairs)
+                        .map_err(|error| error.to_string())
+                }),
+            ),
+            None => (
+                step.module.as_str(),
+                ember_modules::prepare(&step.module, &args).map_err(|error| error.to_string()),
+            ),
+        },
     };
     let bytes = match bytes {
         Ok(bytes) => bytes,
@@ -1029,6 +1170,31 @@ fn attempt(
         label: None,
         facts: Vec::new(),
     })
+}
+
+fn environment_of(
+    templar: &Templar<'_>,
+    environment: &Node,
+) -> Result<Vec<(String, String)>, String> {
+    let rendered = templar
+        .render(environment)
+        .map_err(|error| error.to_string())?
+        .map(|node| node.value);
+    let Some(Value::Map(entries)) = rendered else {
+        return Err("`environment` must be a map".to_owned());
+    };
+    entries
+        .into_iter()
+        .map(|(name, value)| match value.value {
+            Value::Str(text) => Ok((name, text)),
+            Value::Int(number) => Ok((name, number.to_string())),
+            Value::Float(number) => Ok((name, number.to_string())),
+            Value::Bool(flag) => Ok((name, flag.to_string())),
+            _ => Err(format!(
+                "the value of `{name}` in `environment` must be text"
+            )),
+        })
+        .collect()
 }
 
 fn action(templar: &Templar<'_>, step: &Step) -> Item {

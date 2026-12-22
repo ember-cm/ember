@@ -20,6 +20,14 @@ pub struct Args {
     pub creates: Option<String>,
     pub removes: Option<String>,
     pub stdin: Option<String>,
+    pub environment: Vec<(String, String)>,
+}
+
+pub fn with_environment(node: &Node, environment: Vec<(String, String)>) -> Result<Vec<u8>, Error> {
+    let mut args = from_node(node)?;
+    args.environment = environment;
+    ember_protocol::to_body(&args)
+        .map_err(|error| Error::new(node.origin.clone(), error.to_string()))
 }
 
 const ARGUMENTS: &[&str] = &["cmd", "argv", "chdir", "creates", "removes", "stdin"];
@@ -144,6 +152,7 @@ pub fn run(args: Args) -> Result<Outcome, String> {
     if let Some(dir) = &args.chdir {
         command.current_dir(dir);
     }
+    command.envs(args.environment.iter().map(|(key, value)| (key, value)));
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(error) => {

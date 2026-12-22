@@ -585,6 +585,9 @@ fn renamed(name: &str) -> Option<String> {
     if name == "ansible_facts" {
         return Some("facts are under `facts`, such as `facts.os.codename`".to_owned());
     }
+    if name == "ansible_check_mode" {
+        return Some("use `check_mode`, which is true in `ember run --check`".to_owned());
+    }
     if name == "ansible_host" {
         return Some("a host's address is `connection.host`".to_owned());
     }
