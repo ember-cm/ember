@@ -419,7 +419,7 @@ fn attempt(
             Some(environment) => (
                 step.module.as_str(),
                 environment_of(templar, environment).and_then(|pairs| {
-                    ember_modules::command::with_environment(&args, pairs)
+                    ember_modules::command::with_environment(&step.module, &args, pairs)
                         .map_err(|error| error.to_string())
                 }),
             ),

@@ -1,7 +1,6 @@
 use ember_protocol::{Change, Text};
 use std::fs;
 use std::io::ErrorKind;
-use std::os::unix::fs::MetadataExt;
 use std::path::PathBuf;
 
 use ember_model::{Error, Node, Value};
@@ -278,11 +277,7 @@ pub(crate) fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome,
     let after = edit(before.as_deref().unwrap_or_default(), args)?;
     let write = before.as_deref() != Some(after.as_str());
     let wanted = Wanted::from_parts(args.owner.as_deref(), args.group.as_deref(), args.mode)?;
-    let current = fs::metadata(&path).ok().map(|meta| Meta {
-        uid: Some(meta.uid()),
-        gid: Some(meta.gid()),
-        mode: Some(meta.mode() & 0o7777),
-    });
+    let current = fs::metadata(&path).ok().map(|meta| Meta::of(&meta));
     let mut actions = Vec::new();
     attributes(
         &wanted,

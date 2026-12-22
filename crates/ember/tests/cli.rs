@@ -340,7 +340,7 @@ fn check_reports_every_problem_before_anything_runs() {
         "check_bad.yml:6:15: no handler answers to `restart`",
         "unknown module `comand`",
         "did you mean `command`?",
-        "check_bad.yml:9:9: module `mount` is not available yet",
+        "check_bad.yml:9:9: module `reboot` is not available yet",
         "module `mysql.user` is external",
         "check_bad.yml:12:16: a value is undefined",
         "not defined: `missing`",
@@ -491,7 +491,7 @@ fn environment_reaches_commands_and_inner_values_win() {
     assert!(
         wrong
             .2
-            .contains("`environment` only applies to `command`, not `file`"),
+            .contains("`environment` only applies to `command` and `shell`, not `file`"),
         "{}",
         wrong.2
     );
@@ -644,6 +644,38 @@ fn colours_mark_roles_change_kinds_diffs_and_failures() {
     assert!(
         plain.contains("╰─ `out` is set in group_vars/all.yml:3"),
         "{plain}"
+    );
+}
+
+#[test]
+fn shell_runs_scripts_with_pipes_and_environment() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - shell: |
+        printf 'b\\na\\n' | sort
+        echo \"$GREETING\" > {{ out }}/greeting
+      environment:
+        GREETING: hello
+      register: sorted
+      changed_when: false
+    - debug:
+        msg: \"{{ sorted.stdout_lines | join(',') }}\"
+",
+    );
+    let (ok, out, err) = site.run_raw("site.yml", &["-v"], None);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("  one  ok: a,b\n"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(site.dir.path().join("out/greeting")).unwrap(),
+        "hello\n"
+    );
+    let (_, out, _) = site.run_raw("site.yml", &["--check", "-v"], None);
+    assert!(
+        out.contains(
+            "task shell  (site.yml:3:7)\n  one  skipped: commands do not run in check mode\n"
+        ),
+        "{out}"
     );
 }
 
@@ -2567,6 +2599,79 @@ fn apt_installs_and_removes_packages_in_the_lab() {
     );
     let (_, out, _) = lab.run(&[]);
     assert!(out.contains("task apt  (site.yml:7:7)\n  lab  ok"), "{out}");
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn mount_keeps_fstab_and_mounts_in_the_lab() {
+    let mount = |state: &str, extra: &str| {
+        format!(
+            "- hosts: lab
+  become: true
+  tasks:
+    - mount:
+        path: /mnt/ember
+        state: {state}
+        fstab: /tmp/ember-fstab{extra}
+"
+        )
+    };
+    let entry = "\n        src: tmpfs\n        fstype: tmpfs";
+    let clean = "- hosts: lab
+  become: true
+  tasks:
+    - file:
+        path: '{{ item }}'
+        state: absent
+      loop: [/mnt/ember, /tmp/ember-fstab]
+";
+    let lab = LabSite::new(clean);
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok, "{out}{err}");
+    write(lab.site.path(), "site.yml", &mount("present", entry));
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("    + add /mnt/ember to /tmp/ember-fstab (tmpfs tmpfs defaults)\n"),
+        "{out}"
+    );
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("  lab  ok\n"), "{out}{err}");
+    write(
+        lab.site.path(),
+        "site.yml",
+        &mount("present", &format!("{entry}\n        opts: size=1m")),
+    );
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("    ~ update /mnt/ember in /tmp/ember-fstab (opts defaults -> size=1m)\n"),
+        "{out}"
+    );
+    write(
+        lab.site.path(),
+        "site.yml",
+        &mount("mounted", &format!("{entry}\n        opts: size=1m")),
+    );
+    let (ok, out, err) = lab.run(&["--check"]);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("    + create directory /mnt/ember\n    + mount tmpfs on /mnt/ember\n"),
+        "{out}"
+    );
+    let (ok, out, _) = lab.run(&[]);
+    assert!(!ok);
+    assert!(out.contains("`mount` failed: "), "{out}");
+    write(lab.site.path(), "site.yml", &mount("absent", ""));
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("    - remove /mnt/ember from /tmp/ember-fstab\n"),
+        "{out}"
+    );
+    write(lab.site.path(), "site.yml", clean);
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok, "{out}{err}");
 }
 
 #[test]

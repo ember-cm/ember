@@ -191,7 +191,7 @@ impl Meta {
         }
     }
 
-    fn of(metadata: &fs::Metadata) -> Self {
+    pub(crate) fn of(metadata: &fs::Metadata) -> Self {
         Self {
             uid: Some(metadata.uid()),
             gid: Some(metadata.gid()),

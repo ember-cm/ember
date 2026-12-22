@@ -721,17 +721,19 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
         }
     }
     if let Some(own) = task.keywords.get("environment") {
-        if task.module != ember_modules::command::NAME {
+        if !ember_modules::command::RUNNERS.contains(&task.module.as_str()) {
             errors.push(Error::new(
                 own.origin.clone(),
                 format!(
-                    "`environment` only applies to `command`, not `{}`",
+                    "`environment` only applies to `command` and `shell`, not `{}`",
                     task.module
                 ),
             ));
         }
     }
-    if task.module == ember_modules::command::NAME && !privilege.environment.is_empty() {
+    if ember_modules::command::RUNNERS.contains(&task.module.as_str())
+        && !privilege.environment.is_empty()
+    {
         step.environment = Some(Node {
             value: Value::Map(privilege.environment.clone()),
             tag: None,

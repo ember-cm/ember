@@ -5,8 +5,8 @@
     - command: echo hi
       notify: restart
     - comand: echo typo
-    - mount:
-        path: /srv
+    - reboot:
+        msg: bye
     - mysql.user:
         name: app
     - command: "echo {{ missing }}"

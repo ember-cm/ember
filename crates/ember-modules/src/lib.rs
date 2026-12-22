@@ -11,7 +11,9 @@ pub mod fetch;
 pub mod file;
 mod http;
 pub mod inspect;
+pub mod mount;
 pub mod pending;
+mod process;
 pub mod sources;
 pub mod system;
 pub mod systemd;
@@ -25,6 +27,7 @@ use ember_protocol::{Change, Data, Packed, Reply, Skip, Text, from_body, to_body
 
 pub const AVAILABLE: &[&str] = &[
     command::NAME,
+    command::SHELL,
     file::NAME,
     copy::NAME,
     copy::TEMPLATE,
@@ -44,15 +47,10 @@ pub const AVAILABLE: &[&str] = &[
     block::NAME,
     sources::NAME,
     web::NAME,
+    mount::NAME,
 ];
 
-pub const PLANNED: &[&str] = &[
-    "shell",
-    "deb822_repository",
-    "lineinfile",
-    "mount",
-    "reboot",
-];
+pub const PLANNED: &[&str] = &["deb822_repository", "lineinfile", "reboot"];
 
 pub fn shape(name: &str) -> Shape {
     if !AVAILABLE.contains(&name) {
@@ -67,7 +65,7 @@ pub fn shape(name: &str) -> Shape {
     ];
     let lines = || Shape::List(Box::new(Shape::Unknown));
     match name {
-        command::NAME => fields.extend([
+        command::NAME | command::SHELL => fields.extend([
             ("rc", Shape::Unknown),
             ("stdout", Shape::Unknown),
             ("stderr", Shape::Unknown),
@@ -94,6 +92,7 @@ pub fn shape(name: &str) -> Shape {
             fields.extend([("user", Shape::Unknown), ("path", Shape::Unknown)])
         }
         system::HOSTNAME => fields.push(("name", Shape::Unknown)),
+        mount::NAME => fields.extend([("path", Shape::Unknown), ("fstab", Shape::Unknown)]),
         block::NAME => fields.push(("path", Shape::Unknown)),
         web::NAME => fields.extend([
             ("status", Shape::Unknown),
@@ -183,7 +182,7 @@ pub fn registered(name: &str, data: Data) -> Data {
     let Data::Map(mut entries) = data else {
         return data;
     };
-    if name == command::NAME {
+    if command::RUNNERS.contains(&name) {
         for stream in ["stdout", "stderr"] {
             let lines = entries
                 .iter()
@@ -207,6 +206,7 @@ pub fn registered(name: &str, data: Data) -> Data {
 pub fn prepare(name: &str, args: &Node) -> Result<Vec<u8>, Error> {
     let encoded = match name {
         command::NAME => to_body(&command::from_node(args)?),
+        command::SHELL => to_body(&command::shell_from_node(args)?),
         file::NAME => to_body(&file::from_node(args)?),
         systemd::NAME => to_body(&systemd::from_node(args)?),
         apt::NAME => to_body(&apt::from_node(args)?),
@@ -224,6 +224,7 @@ pub fn prepare(name: &str, args: &Node) -> Result<Vec<u8>, Error> {
         block::NAME => to_body(&block::from_node(args)?),
         sources::NAME => to_body(&sources::from_node(args)?),
         web::NAME => to_body(&web::from_node(args)?),
+        mount::NAME => to_body(&mount::from_node(args)?),
         other => {
             return Err(Error::new(
                 args.origin.clone(),
@@ -334,10 +335,10 @@ impl Session {
 
 fn run(name: &str, args: &[u8], overlay: Option<&mut file::Overlay>) -> Result<Outcome, String> {
     match name {
-        command::NAME if overlay.is_some() => {
+        command::NAME | command::SHELL if overlay.is_some() => {
             Ok(Outcome::unknown("commands do not run in check mode"))
         }
-        command::NAME => command::run(decode(args)?),
+        command::NAME | command::SHELL => command::run(decode(args)?),
         file::NAME => settle(file::run(&decode(args)?, overlay)),
         copy::NAME => settle(copy::run(&decode(args)?, overlay)),
         systemd::NAME => systemd::run(&decode(args)?, overlay.is_some()),
@@ -353,6 +354,7 @@ fn run(name: &str, args: &[u8], overlay: Option<&mut file::Overlay>) -> Result<O
         accounts::AUTHORIZED_KEY => accounts::authorized_key(&decode(args)?, overlay.is_some()),
         system::HOSTNAME => system::hostname(&decode(args)?, overlay.is_some()),
         block::NAME => settle(block::run(&decode(args)?, overlay)),
+        mount::NAME => settle(mount::run(&decode(args)?, overlay)),
         sources::NAME => sources::run(&decode(args)?, overlay.is_some()),
         web::NAME => web::run(&decode(args)?, overlay.is_some()),
         other => Err(format!("unknown module `{other}`")),

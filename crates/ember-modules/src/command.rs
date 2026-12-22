@@ -4,7 +4,7 @@ use std::os::unix::process::ExitStatusExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
 
-use ember_model::{Error, Node, Value};
+use ember_model::{Error, Map, Node, Value};
 use ember_protocol::Data;
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +12,8 @@ use crate::args::{fields, secret, text, texts};
 use crate::{Outcome, map};
 
 pub const NAME: &str = "command";
+pub const SHELL: &str = "shell";
+pub const RUNNERS: &[&str] = &[NAME, SHELL];
 pub const MAX_OUTPUT: usize = 400 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -24,14 +26,23 @@ pub struct Args {
     pub environment: Vec<(String, String)>,
 }
 
-pub fn with_environment(node: &Node, environment: Vec<(String, String)>) -> Result<Vec<u8>, Error> {
-    let mut args = from_node(node)?;
+pub fn with_environment(
+    module: &str,
+    node: &Node,
+    environment: Vec<(String, String)>,
+) -> Result<Vec<u8>, Error> {
+    let mut args = if module == SHELL {
+        shell_from_node(node)?
+    } else {
+        from_node(node)?
+    };
     args.environment = environment;
     ember_protocol::to_body(&args)
         .map_err(|error| Error::new(node.origin.clone(), error.to_string()))
 }
 
 const ARGUMENTS: &[&str] = &["cmd", "argv", "chdir", "creates", "removes", "stdin"];
+const SHELL_ARGUMENTS: &[&str] = &["cmd", "chdir", "creates", "removes", "stdin", "executable"];
 
 pub fn from_node(node: &Node) -> Result<Args, Error> {
     if let Value::Str(_) = &node.value {
@@ -64,12 +75,62 @@ pub fn from_node(node: &Node) -> Result<Args, Error> {
             ));
         }
     }
+    options(entries, &mut args)?;
+    Ok(args)
+}
+
+pub fn shell_from_node(node: &Node) -> Result<Args, Error> {
+    let mut args = Args::default();
+    let (script, executable) = if let Value::Str(_) = &node.value {
+        (node, None)
+    } else {
+        let entries = fields(SHELL, node, SHELL_ARGUMENTS)?;
+        let Some(script) = entries.get("cmd") else {
+            return Err(Error::new(node.origin.clone(), "`shell` needs `cmd`"));
+        };
+        options(entries, &mut args)?;
+        let executable = entries
+            .get("executable")
+            .map(|value| {
+                let path = text(value, "executable")?;
+                if path.starts_with('/') {
+                    Ok(path)
+                } else {
+                    Err(Error::new(
+                        value.origin.clone(),
+                        "`executable` must be an absolute path, such as /bin/bash",
+                    ))
+                }
+            })
+            .transpose()?;
+        (script, executable)
+    };
+    if secret(script) {
+        return Err(Error::new(
+            script.origin.clone(),
+            "the script contains a secret, and it is passed on a command line visible to other users",
+        )
+        .hint("pass the secret in `environment` and use it as `$NAME` in the script"));
+    }
+    let text = text(script, "cmd")?;
+    if text.trim().is_empty() {
+        return Err(Error::new(script.origin.clone(), "the script is empty"));
+    }
+    args.argv = vec![
+        executable.unwrap_or_else(|| "/bin/sh".to_owned()),
+        "-c".to_owned(),
+        text,
+    ];
+    Ok(args)
+}
+
+fn options(entries: &Map, args: &mut Args) -> Result<(), Error> {
     let optional = |key: &str| entries.get(key).map(|value| text(value, key)).transpose();
     args.chdir = optional("chdir")?;
     args.creates = optional("creates")?;
     args.removes = optional("removes")?;
     args.stdin = optional("stdin")?;
-    Ok(args)
+    Ok(())
 }
 
 fn refuse_secret(node: &Node, path: &str) -> Result<(), Error> {
@@ -96,7 +157,7 @@ fn split(node: &Node) -> Result<Vec<String>, Error> {
             node.origin.clone(),
             format!("`{operator}` is shell syntax, but `command` runs the program without a shell"),
         )
-        .hint("quote it if the program should get it as an argument"));
+        .hint("use `shell` to run it through a shell, or quote it if the program should get it as an argument"));
     }
     Ok(words)
 }
@@ -232,7 +293,7 @@ fn output_text(bytes: &[u8]) -> (String, bool) {
 
 #[cfg(test)]
 mod tests {
-    use super::{Args, MAX_OUTPUT, from_node, run};
+    use super::{Args, MAX_OUTPUT, from_node, run, shell_from_node};
     use ember_model::{Node, Tag, Value};
     use ember_protocol::Data;
 
@@ -275,6 +336,33 @@ mod tests {
         assert!(message.contains("`|` is shell syntax"), "{message}");
         assert!(from_node(&node("echo '|' \\; \"a>b\"")).is_ok());
         assert!(parse_error("run 2>&1").contains("`>` is shell syntax"));
+    }
+
+    #[test]
+    fn a_shell_script_runs_through_the_shell() {
+        let args = shell_from_node(&node("ls | wc -l")).unwrap();
+        assert_eq!(args.argv, ["/bin/sh", "-c", "ls | wc -l"]);
+        let args = shell_from_node(&node(
+            "{cmd: 'echo $0 && pwd', executable: /bin/bash, chdir: /tmp, creates: /x}",
+        ))
+        .unwrap();
+        assert_eq!(args.argv, ["/bin/bash", "-c", "echo $0 && pwd"]);
+        assert_eq!(args.chdir.as_deref(), Some("/tmp"));
+        assert_eq!(args.creates.as_deref(), Some("/x"));
+        let out = run(shell_from_node(&node("printf 'a\\nb\\n' | wc -l")).unwrap()).unwrap();
+        assert_eq!(field(&out.data, "stdout"), &Data::Str("2".to_owned()));
+        let error = |source: &str| shell_from_node(&node(source)).unwrap_err().to_string();
+        assert!(error("{executable: bash, cmd: ls}").contains("absolute path"));
+        assert!(error("{chdir: /tmp}").contains("`shell` needs `cmd`"));
+        assert!(error("{cmd: '  '}").contains("the script is empty"));
+        assert!(error("{cmd: ls, argv: [ls]}").contains("argv"));
+        let mut task = node("{cmd: 'curl -u $TOKEN x'}");
+        if let Value::Map(entries) = &mut task.value {
+            entries.get_mut("cmd").unwrap().tag = Some(Tag::Secret);
+        }
+        let message = shell_from_node(&task).unwrap_err().to_string();
+        assert!(message.contains("visible to other users"), "{message}");
+        assert!(message.contains("`environment`"), "{message}");
     }
 
     #[test]

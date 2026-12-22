@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use crate::args::{closest, text};
 use crate::fetch::download;
 use crate::http::{Client, no_roots_hint};
+use crate::process::program;
 use crate::unpack::Download;
 use crate::{Outcome, Stop, map};
 
@@ -563,23 +564,6 @@ pub(crate) fn run_apt(args: &[String]) -> Result<String, String> {
         message.push_str(" (run the task with `become: true`)");
     }
     Err(message)
-}
-
-fn program(name: &str, args: &[&str]) -> Result<String, String> {
-    let output = Command::new(name)
-        .args(args)
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| format!("cannot run `{name}`: {error}"))?;
-    if output.status.success() {
-        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
-    } else {
-        Err(format!(
-            "`{name}` failed: {}",
-            String::from_utf8_lossy(&output.stderr).trim()
-        ))
-    }
 }
 
 fn planned(text: &str) -> Vec<Change> {
