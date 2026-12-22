@@ -24,6 +24,12 @@ impl Probe {
         }
     }
 
+    pub(crate) fn miss(&self, message: String) {
+        if let Ok(mut missed) = self.missed.lock() {
+            *missed = Some(message);
+        }
+    }
+
     pub(crate) fn take_missed(&self) -> Option<String> {
         self.missed.lock().ok().and_then(|mut missed| missed.take())
     }

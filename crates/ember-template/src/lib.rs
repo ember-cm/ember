@@ -3,14 +3,15 @@
 mod crypt;
 mod filters;
 mod hostvars;
+mod lazy;
 mod pyrandom;
 mod shape;
 
 use std::borrow::Cow;
-use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::marker::PhantomData;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 pub use ember_model::Error;
 use ember_model::{Map, Node, Origin, Shape, Tag, Value};
@@ -29,18 +30,35 @@ struct Resolved {
 }
 
 #[derive(Debug)]
-pub struct Templar<'a> {
-    vars: &'a Map,
+pub(crate) struct Core {
+    vars: Arc<Map>,
     env: Environment<'static>,
-    bound: RefCell<HashMap<String, Resolved>>,
+    bound: Mutex<HashMap<String, Resolved>>,
     probe: Arc<shape::Probe>,
-    cache: RefCell<HashMap<String, Resolved>>,
-    stack: RefCell<Vec<String>>,
-    read_environment: Arc<AtomicBool>,
+    cache: Mutex<HashMap<String, Resolved>>,
+    stack: Mutex<Vec<String>>,
+    tainted: Arc<AtomicBool>,
+    failure: Mutex<Option<Error>>,
+}
+
+#[derive(Debug)]
+pub struct Templar<'a> {
+    core: Arc<Core>,
+    vars: PhantomData<&'a Map>,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 impl<'a> Templar<'a> {
     pub fn new(vars: &'a Map) -> Self {
+        Self::shared(Arc::new(vars.clone()))
+    }
+
+    pub fn shared(vars: Arc<Map>) -> Self {
         let mut env = Environment::new();
         env.set_undefined_behavior(UndefinedBehavior::Strict);
         env.set_syntax(
@@ -53,27 +71,33 @@ impl<'a> Templar<'a> {
         env.add_global("omit", OMIT);
         env.add_global("managed", MANAGED);
         filters::register(&mut env);
-        let read_environment = Arc::new(AtomicBool::new(false));
-        filters::register_env(&mut env, Arc::clone(&read_environment));
+        let tainted = Arc::new(AtomicBool::new(false));
+        filters::register_env(&mut env, Arc::clone(&tainted));
         Self {
-            vars,
-            env,
-            read_environment,
-            bound: RefCell::new(HashMap::new()),
-            probe: Arc::new(shape::Probe::default()),
-            cache: RefCell::new(HashMap::new()),
-            stack: RefCell::new(Vec::new()),
+            core: Arc::new(Core {
+                vars,
+                env,
+                tainted,
+                bound: Mutex::new(HashMap::new()),
+                probe: Arc::new(shape::Probe::default()),
+                cache: Mutex::new(HashMap::new()),
+                stack: Mutex::new(Vec::new()),
+                failure: Mutex::new(None),
+            }),
+            vars: PhantomData,
         }
     }
 
     #[must_use]
     pub fn with_hosts(mut self, hosts: Arc<Hosts>) -> Self {
-        let object = hostvars::HostVars {
-            hosts,
-            secret: Arc::clone(&self.read_environment),
-            probe: Arc::clone(&self.probe),
-        };
-        self.env.add_global("hostvars", Jinja::from_object(object));
+        if let Some(core) = Arc::get_mut(&mut self.core) {
+            let object = hostvars::HostVars {
+                hosts,
+                secret: Arc::clone(&core.tainted),
+                probe: Arc::clone(&core.probe),
+            };
+            core.env.add_global("hostvars", Jinja::from_object(object));
+        }
         self
     }
 
@@ -82,37 +106,131 @@ impl<'a> Templar<'a> {
             value: to_jinja(&node.value),
             secret: secret || matches!(node.tag, Some(Tag::Secret | Tag::Encrypted)),
         };
-        self.bound.borrow_mut().insert(name.to_owned(), resolved);
-        self.cache.borrow_mut().clear();
+        lock(&self.core.bound).insert(name.to_owned(), resolved);
+        lock(&self.core.cache).clear();
     }
 
     pub fn bind_shape(&self, name: &str, shape: Shape) {
         let resolved = Resolved {
-            value: shape::Placeholder::value(shape, name.to_owned(), &self.probe),
+            value: shape::Placeholder::value(shape, name.to_owned(), &self.core.probe),
             secret: false,
         };
-        self.bound.borrow_mut().insert(name.to_owned(), resolved);
-        self.cache.borrow_mut().clear();
+        lock(&self.core.bound).insert(name.to_owned(), resolved);
+        lock(&self.core.cache).clear();
     }
 
     pub fn unbind(&self, name: &str) {
-        self.bound.borrow_mut().remove(name);
-        self.cache.borrow_mut().clear();
+        lock(&self.core.bound).remove(name);
+        lock(&self.core.cache).clear();
     }
 
     pub fn used_shapes(&self) -> bool {
-        self.probe.touched.load(Ordering::Relaxed)
+        self.core.probe.touched.load(Ordering::Relaxed)
     }
 
     pub fn used(&self, name: &str) -> bool {
-        self.probe
+        self.core
+            .probe
             .roots
             .lock()
             .is_ok_and(|roots| roots.contains(name))
     }
 
     pub fn forget_shapes(&self) {
-        self.probe.touched.store(false, Ordering::Relaxed);
+        self.core.probe.touched.store(false, Ordering::Relaxed);
+    }
+
+    pub fn render(&self, node: &Node) -> Result<Option<Node>, Error> {
+        self.core.render(node)
+    }
+
+    pub fn variable(&self, name: &str, origin: &Origin) -> Result<Option<Node>, Error> {
+        let core = &self.core;
+        let outer = core.tainted.swap(false, Ordering::Relaxed);
+        let result = core.resolve(name, origin).and_then(|resolved| {
+            resolved
+                .map(|resolved| {
+                    from_jinja(&resolved.value, origin).map(|value| (value, resolved.secret))
+                })
+                .transpose()
+        });
+        let late = core.tainted.swap(outer, Ordering::Relaxed);
+        if let Some(error) = core.take_failure() {
+            return Err(error);
+        }
+        Ok(result?.map(|(value, secret)| Node {
+            value,
+            tag: (secret || late).then_some(Tag::Secret),
+            origin: core
+                .vars
+                .get(name)
+                .map_or_else(|| origin.clone(), |node| node.origin.clone()),
+        }))
+    }
+
+    pub fn references(&self, node: &Node) -> Vec<String> {
+        let mut found = Vec::new();
+        self.collect_references(node, &mut found);
+        found.sort();
+        found.dedup();
+        found
+    }
+
+    pub fn condition_references(&self, expression: &str) -> Vec<String> {
+        let mut found: Vec<String> = self
+            .core
+            .env
+            .compile_expression(expression)
+            .map(|compiled| compiled.undeclared_variables(true).into_iter().collect())
+            .unwrap_or_default();
+        found.sort();
+        found
+    }
+
+    fn collect_references(&self, node: &Node, found: &mut Vec<String>) {
+        match &node.value {
+            Value::Str(text) if has_template(text) => {
+                if let Ok(template) = self.core.env.template_from_str(text) {
+                    found.extend(template.undeclared_variables(true));
+                }
+            }
+            Value::List(items) => {
+                for item in items {
+                    self.collect_references(item, found);
+                }
+            }
+            Value::Map(entries) => {
+                for entry in entries.values() {
+                    self.collect_references(entry, found);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub fn template(&self, text: &str, origin: &Origin) -> Result<(String, bool), Error> {
+        self.core.template(text, origin)
+    }
+
+    pub fn condition(&self, node: &Node) -> Result<(bool, bool), Error> {
+        self.core.condition(node)
+    }
+}
+
+impl Core {
+    pub(crate) fn taint(&self) {
+        self.tainted.store(true, Ordering::Relaxed);
+    }
+
+    pub(crate) fn fail(&self, error: Error) {
+        let mut failure = lock(&self.failure);
+        if failure.is_none() {
+            *failure = Some(error);
+        }
+    }
+
+    fn take_failure(&self) -> Option<Error> {
+        lock(&self.failure).take()
     }
 
     fn watch<T>(
@@ -126,15 +244,24 @@ impl<'a> Templar<'a> {
         let result = run();
         let here = self.probe.touched.load(Ordering::Relaxed);
         self.probe.touched.store(before || here, Ordering::Relaxed);
+        if let Some(error) = self.take_failure() {
+            return Err(error);
+        }
         match result {
             Ok(value) => Ok(Some(value)),
             Err(error) if here && error.kind() != minijinja::ErrorKind::UndefinedError => Ok(None),
             Err(error) => {
+                let missed = if error.kind() == minijinja::ErrorKind::UndefinedError {
+                    self.probe.take_missed()
+                } else {
+                    None
+                };
+                if here && missed.is_none() && missing.is_empty() && error.detail().is_none() {
+                    return Ok(None);
+                }
                 let mut out = convert_error(&error, origin, missing);
-                if error.kind() == minijinja::ErrorKind::UndefinedError {
-                    if let Some(missed) = self.probe.take_missed() {
-                        out.hint = Some(missed);
-                    }
+                if missed.is_some() {
+                    out.hint = missed;
                 }
                 Err(out)
             }
@@ -146,23 +273,33 @@ impl<'a> Templar<'a> {
         shape::Placeholder::value(Shape::Unknown, format!("value at {origin}"), &self.probe)
     }
 
-    pub fn render(&self, node: &Node) -> Result<Option<Node>, Error> {
+    fn render(self: &Arc<Self>, node: &Node) -> Result<Option<Node>, Error> {
         if node.tag == Some(Tag::Encrypted) {
             return Ok(Some(node.clone()));
         }
         let value = match &node.value {
             Value::Str(text) if has_template(text) => {
-                let (value, secret) = self.string(text, &node.origin)?;
-                if value.as_str() == Some(OMIT) {
-                    return Ok(None);
+                let outer = self.tainted.swap(false, Ordering::Relaxed);
+                let result = self.string(text, &node.origin).and_then(|(value, secret)| {
+                    if value.as_str() == Some(OMIT) {
+                        return Ok(None);
+                    }
+                    from_jinja(&value, &node.origin).map(|plain| Some((plain, secret)))
+                });
+                let late = self.tainted.swap(outer, Ordering::Relaxed);
+                if let Some(error) = self.take_failure() {
+                    return Err(error);
                 }
-                let tag = if secret || node.tag == Some(Tag::Secret) {
+                let Some((value, secret)) = result? else {
+                    return Ok(None);
+                };
+                let tag = if secret || late || node.tag == Some(Tag::Secret) {
                     Some(Tag::Secret)
                 } else {
                     None
                 };
                 return Ok(Some(Node {
-                    value: from_jinja(&value, &node.origin)?,
+                    value,
                     tag,
                     origin: node.origin.clone(),
                 }));
@@ -194,70 +331,22 @@ impl<'a> Templar<'a> {
         }))
     }
 
-    pub fn variable(&self, name: &str, origin: &Origin) -> Result<Option<Node>, Error> {
-        Ok(match self.resolve(name, origin)? {
-            Some(resolved) => Some(Node {
-                value: from_jinja(&resolved.value, origin)?,
-                tag: resolved.secret.then_some(Tag::Secret),
-                origin: self
-                    .vars
-                    .get(name)
-                    .map_or_else(|| origin.clone(), |node| node.origin.clone()),
-            }),
-            None => None,
-        })
-    }
-
-    pub fn references(&self, node: &Node) -> Vec<String> {
-        let mut found = Vec::new();
-        self.collect_references(node, &mut found);
-        found.sort();
-        found.dedup();
-        found
-    }
-
-    pub fn condition_references(&self, expression: &str) -> Vec<String> {
-        let mut found: Vec<String> = self
-            .env
-            .compile_expression(expression)
-            .map(|compiled| compiled.undeclared_variables(true).into_iter().collect())
-            .unwrap_or_default();
-        found.sort();
-        found
-    }
-
-    fn collect_references(&self, node: &Node, found: &mut Vec<String>) {
-        match &node.value {
-            Value::Str(text) if has_template(text) => {
-                if let Ok(template) = self.env.template_from_str(text) {
-                    found.extend(template.undeclared_variables(true));
-                }
-            }
-            Value::List(items) => {
-                for item in items {
-                    self.collect_references(item, found);
-                }
-            }
-            Value::Map(entries) => {
-                for entry in entries.values() {
-                    self.collect_references(entry, found);
-                }
-            }
-            _ => {}
-        }
-    }
-
-    pub fn template(&self, text: &str, origin: &Origin) -> Result<(String, bool), Error> {
+    fn template(self: &Arc<Self>, text: &str, origin: &Origin) -> Result<(String, bool), Error> {
         let template = self
             .env
             .template_from_str(text)
             .map_err(|error| convert_error(&error, origin, &[]))?;
         let names = template.undeclared_variables(false);
-        let (context, mut secret, missing) = self.context(&names, origin)?;
-        self.read_environment.store(false, Ordering::Relaxed);
-        let rendered = self.watch(origin, &missing, || template.render(context));
-        secret |= self.read_environment.swap(false, Ordering::Relaxed);
-        let Some(mut out) = rendered? else {
+        let outer = self.tainted.swap(false, Ordering::Relaxed);
+        let context = self.context(&names, origin);
+        let rendered = context.and_then(|(context, secret, missing)| {
+            self.watch(origin, &missing, || template.render(context))
+                .map(|rendered| (rendered, secret))
+        });
+        let read = self.tainted.swap(outer, Ordering::Relaxed);
+        let (rendered, secret) = rendered?;
+        let secret = secret || read;
+        let Some(mut out) = rendered else {
             return Ok((self.unknown(origin).to_string(), secret));
         };
         let wanted = trailing_newlines(text);
@@ -268,7 +357,7 @@ impl<'a> Templar<'a> {
         Ok((out, secret))
     }
 
-    pub fn condition(&self, node: &Node) -> Result<(bool, bool), Error> {
+    fn condition(self: &Arc<Self>, node: &Node) -> Result<(bool, bool), Error> {
         match &node.value {
             Value::Bool(flag) => Ok((*flag, false)),
             Value::Str(expression) => {
@@ -300,7 +389,7 @@ impl<'a> Templar<'a> {
         }
     }
 
-    fn string(&self, text: &str, origin: &Origin) -> Result<(Jinja, bool), Error> {
+    fn string(self: &Arc<Self>, text: &str, origin: &Origin) -> Result<(Jinja, bool), Error> {
         let text = literal_backslashes(text);
         if let Some(expression) = single_expression(&text) {
             return self.expression(expression, origin);
@@ -309,23 +398,38 @@ impl<'a> Templar<'a> {
         Ok((Jinja::from(out), secret))
     }
 
-    fn expression(&self, expression: &str, origin: &Origin) -> Result<(Jinja, bool), Error> {
+    fn expression(
+        self: &Arc<Self>,
+        expression: &str,
+        origin: &Origin,
+    ) -> Result<(Jinja, bool), Error> {
         let compiled = self
             .env
             .compile_expression(expression)
             .map_err(|error| convert_error(&error, origin, &[]))?;
         let names = compiled.undeclared_variables(false);
-        let (context, mut secret, missing) = self.context(&names, origin)?;
-        self.read_environment.store(false, Ordering::Relaxed);
-        let evaluated = self.watch(origin, &missing, || compiled.eval(context));
-        secret |= self.read_environment.swap(false, Ordering::Relaxed);
-        let Some(value) = evaluated? else {
+        let outer = self.tainted.swap(false, Ordering::Relaxed);
+        let touched = self.probe.touched.swap(false, Ordering::Relaxed);
+        let context = self.context(&names, origin);
+        let evaluated = context.and_then(|(context, secret, missing)| {
+            self.watch(origin, &missing, || compiled.eval(context))
+                .map(|evaluated| (evaluated, secret, missing))
+        });
+        let here = self.probe.touched.fetch_or(touched, Ordering::Relaxed);
+        let read = self.tainted.swap(outer, Ordering::Relaxed);
+        let (evaluated, secret, missing) = evaluated?;
+        let secret = secret || read;
+        let Some(value) = evaluated else {
             return Ok((self.unknown(origin), secret));
         };
         if value.is_undefined() {
+            let missed = self.probe.take_missed();
+            if here && missed.is_none() && missing.is_empty() {
+                return Ok((self.unknown(origin), secret));
+            }
             let mut error = undefined(origin, &missing, None);
-            if let Some(missed) = self.probe.take_missed() {
-                error.hint = Some(missed);
+            if missed.is_some() {
+                error.hint = missed;
             }
             return Err(error);
         }
@@ -333,7 +437,7 @@ impl<'a> Templar<'a> {
     }
 
     fn context(
-        &self,
+        self: &Arc<Self>,
         names: &HashSet<String>,
         origin: &Origin,
     ) -> Result<(Jinja, bool, Vec<String>), Error> {
@@ -362,70 +466,79 @@ impl<'a> Templar<'a> {
         Ok((Jinja::from_pairs(pairs), secret, missing))
     }
 
-    fn resolve(&self, name: &str, origin: &Origin) -> Result<Option<Resolved>, Error> {
-        if let Some(found) = self.bound.borrow().get(name) {
+    fn resolve(self: &Arc<Self>, name: &str, origin: &Origin) -> Result<Option<Resolved>, Error> {
+        if let Some(found) = lock(&self.bound).get(name) {
             return Ok(Some(found.clone()));
         }
-        if let Some(found) = self.cache.borrow().get(name) {
-            return Ok(Some(found.clone()));
-        }
-        let Some(node) = self.vars.get(name) else {
+        let vars = Arc::clone(&self.vars);
+        let Some(node) = vars.get(name) else {
             return Ok(None);
         };
-        if self.stack.borrow().iter().any(|entry| entry == name) {
-            let chain = {
-                let stack = self.stack.borrow();
-                let mut chain: Vec<&str> = stack.iter().map(String::as_str).collect();
-                chain.push(name);
-                chain.join(" -> ")
-            };
-            return Err(
-                Error::new(origin.clone(), format!("`{name}` refers to itself"))
-                    .hint(format!("the chain is {chain}")),
-            );
-        }
-        self.stack.borrow_mut().push(name.to_owned());
-        let result = self.convert(node);
-        self.stack.borrow_mut().pop();
-        let (value, secret) = result?;
-        let resolved = Resolved { value, secret };
-        self.cache
-            .borrow_mut()
-            .insert(name.to_owned(), resolved.clone());
-        Ok(Some(resolved))
+        self.value_at(vec![lazy::Part::Key(name.to_owned())], node, false)
+            .map(Some)
+            .map_err(|mut error| {
+                if error.origin.line == 0 {
+                    error.origin = origin.clone();
+                }
+                error
+            })
     }
 
-    fn convert(&self, node: &Node) -> Result<(Jinja, bool), Error> {
-        let marked = matches!(node.tag, Some(Tag::Encrypted | Tag::Secret));
+    pub(crate) fn value_at(
+        self: &Arc<Self>,
+        path: Vec<lazy::Part>,
+        node: &Node,
+        marked: bool,
+    ) -> Result<Resolved, Error> {
+        let marked = marked || matches!(node.tag, Some(Tag::Encrypted | Tag::Secret));
         match &node.value {
-            Value::Str(text) if node.tag == Some(Tag::Encrypted) => {
-                Ok((Jinja::from(text.as_str()), true))
-            }
+            Value::Map(_) | Value::List(_) => Ok(Resolved {
+                value: Jinja::from_object(lazy::Lazy {
+                    core: Arc::downgrade(self),
+                    list: matches!(node.value, Value::List(_)),
+                    path,
+                    marked,
+                }),
+                secret: false,
+            }),
+            Value::Str(text) if node.tag == Some(Tag::Encrypted) => Ok(Resolved {
+                value: Jinja::from(text.as_str()),
+                secret: true,
+            }),
             Value::Str(text) if has_template(text) => {
-                let (value, secret) = self.string(text, &node.origin)?;
-                Ok((value, secret || marked))
-            }
-            Value::List(items) => {
-                let mut secret = marked;
-                let mut out = Vec::with_capacity(items.len());
-                for item in items {
-                    let (value, item_secret) = self.convert(item)?;
-                    secret |= item_secret;
-                    out.push(value);
+                let key = lazy::shown(&path);
+                if let Some(found) = lock(&self.cache).get(&key) {
+                    return Ok(found.clone());
                 }
-                Ok((Jinja::from(out), secret))
-            }
-            Value::Map(entries) => {
-                let mut secret = marked;
-                let mut pairs = Vec::with_capacity(entries.len());
-                for (key, value) in entries {
-                    let (value, item_secret) = self.convert(value)?;
-                    secret |= item_secret;
-                    pairs.push((key.clone(), value));
+                let looping = lock(&self.stack).contains(&key);
+                if looping {
+                    let chain = {
+                        let stack = lock(&self.stack);
+                        let mut chain: Vec<&str> = stack.iter().map(String::as_str).collect();
+                        chain.push(&key);
+                        chain.join(" -> ")
+                    };
+                    return Err(Error::new(
+                        node.origin.clone(),
+                        format!("`{key}` refers to itself"),
+                    )
+                    .hint(format!("the chain is {chain}")));
                 }
-                Ok((Jinja::from_pairs(pairs), secret))
+                lock(&self.stack).push(key.clone());
+                let result = self.string(text, &node.origin);
+                lock(&self.stack).pop();
+                let (value, secret) = result?;
+                let resolved = Resolved {
+                    value,
+                    secret: secret || marked,
+                };
+                lock(&self.cache).insert(key, resolved.clone());
+                Ok(resolved)
             }
-            scalar => Ok((to_jinja(scalar), marked)),
+            scalar => Ok(Resolved {
+                value: to_jinja(scalar),
+                secret: marked,
+            }),
         }
     }
 }

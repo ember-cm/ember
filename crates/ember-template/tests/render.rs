@@ -531,3 +531,69 @@ fn bound_values_are_never_templated_again() {
     assert_eq!(rendered.value, Value::Str("second".to_owned()));
     assert_eq!(rendered.tag, Some(Tag::Secret));
 }
+
+const NESTED: &str = "system:
+  packages: [curl, git]
+  password: \"{{ env('EMBER_TEST_NEVER_SET') }}\"
+  token: \"{{ env('EMBER_TEST_NEVER_SET', 'fallback') }}\"
+nginx:
+  vhosts:
+    - name: shop
+      ssl:
+        cert: \"{{ env('EMBER_TEST_NEVER_SET') }}\"
+    - name: blog
+";
+
+#[test]
+fn nested_values_render_only_when_read() {
+    let out = render(NESTED, "'{{ system.packages | join(\",\") }}'");
+    assert_eq!(out.value, Value::Str("curl,git".to_owned()));
+    assert_eq!(out.tag, None);
+    let names = render(
+        NESTED,
+        "'{% for v in nginx.vhosts %}{{ v.name }} {% endfor %}'",
+    );
+    assert_eq!(names.value, Value::Str("shop blog ".to_owned()));
+    assert_eq!(names.tag, None);
+    let defined = render(
+        NESTED,
+        "'{{ nginx is defined and nginx.vhosts is defined }}'",
+    );
+    assert_eq!(defined.value, Value::Bool(true));
+}
+
+#[test]
+fn only_reading_a_secret_value_makes_a_result_secret() {
+    let token = render(NESTED, "'{{ system.token }}'");
+    assert_eq!(token.value, Value::Str("fallback".to_owned()));
+    assert_eq!(token.tag, Some(Tag::Secret));
+    let mixed = render(NESTED, "'{{ system.packages[0] }}-{{ system.token }}'");
+    assert_eq!(mixed.tag, Some(Tag::Secret));
+    let whole = error(NESTED, "'{{ system | dict2items | length }}'");
+    assert!(whole.contains("EMBER_TEST_NEVER_SET"), "{whole}");
+}
+
+#[test]
+fn a_missing_nested_key_names_the_keys_there_are() {
+    let message = error(NESTED, "'{{ system.pakages }}'");
+    assert!(
+        message.contains("`system` has no `pakages`; it has `packages`, `password`, `token`"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_nested_value_that_refers_to_itself_is_an_error() {
+    let message = error("a:\n  b: \"{{ a.b }}\"\n", "'{{ a.b }}'");
+    assert!(message.contains("`a.b` refers to itself"), "{message}");
+}
+
+#[test]
+fn a_lookup_by_an_unknown_key_is_unknown_at_check_time() {
+    let vars = vars("arch: \"{{ {'x86_64': 'amd64'}[facts.architecture] }}\"\n");
+    let templar = Templar::new(&vars);
+    templar.bind_shape("facts", ember_model::Shape::Unknown);
+    let out = templar.render(&node("'{{ arch }}'"));
+    assert!(out.is_ok(), "{out:?}");
+    assert!(templar.used_shapes());
+}
