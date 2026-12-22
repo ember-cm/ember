@@ -338,14 +338,10 @@ impl Core {
             .map_err(|error| convert_error(&error, origin, &[]))?;
         let names = template.undeclared_variables(false);
         let outer = self.tainted.swap(false, Ordering::Relaxed);
-        let context = self.context(&names, origin);
-        let rendered = context.and_then(|(context, secret, missing)| {
-            self.watch(origin, &missing, || template.render(context))
-                .map(|rendered| (rendered, secret))
-        });
-        let read = self.tainted.swap(outer, Ordering::Relaxed);
-        let (rendered, secret) = rendered?;
-        let secret = secret || read;
+        let (context, missing) = self.context(&names, origin);
+        let rendered = self.watch(origin, &missing, || template.render(context));
+        let secret = self.tainted.swap(outer, Ordering::Relaxed);
+        let rendered = rendered?;
         let Some(mut out) = rendered else {
             return Ok((self.unknown(origin).to_string(), secret));
         };
@@ -410,15 +406,11 @@ impl Core {
         let names = compiled.undeclared_variables(false);
         let outer = self.tainted.swap(false, Ordering::Relaxed);
         let touched = self.probe.touched.swap(false, Ordering::Relaxed);
-        let context = self.context(&names, origin);
-        let evaluated = context.and_then(|(context, secret, missing)| {
-            self.watch(origin, &missing, || compiled.eval(context))
-                .map(|evaluated| (evaluated, secret, missing))
-        });
+        let (context, missing) = self.context(&names, origin);
+        let evaluated = self.watch(origin, &missing, || compiled.eval(context));
         let here = self.probe.touched.fetch_or(touched, Ordering::Relaxed);
-        let read = self.tainted.swap(outer, Ordering::Relaxed);
-        let (evaluated, secret, missing) = evaluated?;
-        let secret = secret || read;
+        let secret = self.tainted.swap(outer, Ordering::Relaxed);
+        let evaluated = evaluated?;
         let Some(value) = evaluated else {
             return Ok((self.unknown(origin), secret));
         };
@@ -436,34 +428,42 @@ impl Core {
         Ok((value, secret))
     }
 
-    fn context(
-        self: &Arc<Self>,
-        names: &HashSet<String>,
-        origin: &Origin,
-    ) -> Result<(Jinja, bool, Vec<String>), Error> {
-        let mut secret = false;
-        let mut pairs = Vec::with_capacity(names.len());
-        let mut missing = Vec::new();
-        let mut sorted: Vec<&String> = names.iter().collect();
-        sorted.sort();
-        for name in sorted {
-            match self.resolve(name, origin)? {
-                Some(resolved) => {
-                    secret |= resolved.secret;
-                    pairs.push((name.clone(), resolved.value));
+    fn context(self: &Arc<Self>, names: &HashSet<String>, origin: &Origin) -> (Jinja, Vec<String>) {
+        let bound = lock(&self.bound);
+        let mut missing: Vec<String> = names
+            .iter()
+            .filter(|name| {
+                !bound.contains_key(name.as_str()) && !self.vars.contains_key(name.as_str())
+            })
+            .filter(|name| {
+                self.env
+                    .globals()
+                    .all(|(global, _)| global != name.as_str())
+            })
+            .cloned()
+            .collect();
+        missing.sort();
+        let scope = lazy::Scope {
+            core: Arc::downgrade(self),
+            origin: origin.clone(),
+        };
+        (Jinja::from_object(scope), missing)
+    }
+
+    pub(crate) fn resolve_read(self: &Arc<Self>, name: &str, origin: &Origin) -> Option<Jinja> {
+        match self.resolve(name, origin) {
+            Ok(Some(resolved)) => {
+                if resolved.secret {
+                    self.taint();
                 }
-                None => {
-                    if self
-                        .env
-                        .globals()
-                        .all(|(global, _)| global != name.as_str())
-                    {
-                        missing.push(name.clone());
-                    }
-                }
+                Some(resolved.value)
+            }
+            Ok(None) => None,
+            Err(error) => {
+                self.fail(error);
+                None
             }
         }
-        Ok((Jinja::from_pairs(pairs), secret, missing))
     }
 
     fn resolve(self: &Arc<Self>, name: &str, origin: &Origin) -> Result<Option<Resolved>, Error> {

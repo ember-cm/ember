@@ -1,6 +1,6 @@
 use std::sync::{Arc, Weak};
 
-use ember_model::{Node, Value};
+use ember_model::{Node, Origin, Value};
 use minijinja::value::{Enumerator, Object, ObjectRepr, Value as Jinja};
 
 use crate::Core;
@@ -125,5 +125,26 @@ impl Object for Lazy {
             ),
             _ => Enumerator::Empty,
         }
+    }
+}
+
+#[derive(Debug)]
+pub(crate) struct Scope {
+    pub(crate) core: Weak<Core>,
+    pub(crate) origin: Origin,
+}
+
+impl Object for Scope {
+    fn repr(self: &Arc<Self>) -> ObjectRepr {
+        ObjectRepr::Map
+    }
+
+    fn get_value(self: &Arc<Self>, key: &Jinja) -> Option<Jinja> {
+        let core = self.core.upgrade()?;
+        core.resolve_read(key.as_str()?, &self.origin)
+    }
+
+    fn enumerate(self: &Arc<Self>) -> Enumerator {
+        Enumerator::NonEnumerable
     }
 }

@@ -105,6 +105,25 @@ fn omit_removes_the_key() {
 }
 
 #[test]
+fn slices_read_the_variable_they_slice() {
+    let source = "numbers: [1, 2, 3, 4]\nkeep: 1\ntokens: [!encrypted a, !encrypted b]\n";
+    assert_eq!(
+        text(source, "'{{ numbers[keep:] | join(\",\") }}'"),
+        "2,3,4"
+    );
+    assert_eq!(text(source, "'{{ numbers[:2] | join(\",\") }}'"), "1,2");
+    assert_eq!(
+        text(
+            source,
+            "'{{ (numbers | reverse | list)[keep:] | join(\",\") }}'"
+        ),
+        "3,2,1"
+    );
+    assert_eq!(render(source, "'{{ tokens[1:] }}'").tag, Some(Tag::Secret));
+    assert_eq!(render(source, "'{{ numbers[keep:] }}'").tag, None);
+}
+
+#[test]
 fn secrets_spread_to_what_uses_them() {
     let source = "password: !encrypted hunter2\nurl: 'mysql://root:{{ password }}@db'\nname: db\n";
     assert_eq!(render(source, "'{{ url }}'").tag, Some(Tag::Secret));
