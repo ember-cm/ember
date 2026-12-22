@@ -562,13 +562,28 @@ fn the_default_view_shows_changes_failures_and_where_values_come_from() {
     );
     let (ok, out, _) = site.run_raw("site.yml", &[], None);
     assert!(!ok);
+    let out: String = out
+        .lines()
+        .map(|line| {
+            let mut words: Vec<&str> = line.split("  ").collect();
+            if words.len() > 1
+                && words.last().is_some_and(|last| {
+                    last.strip_suffix(" s")
+                        .is_some_and(|number| number.parse::<f64>().is_ok())
+                })
+            {
+                words.pop();
+            }
+            words.join("  ") + "\n"
+        })
+        .collect();
     for expected in [
         "~ command  site.yml:5\n",
         "• debug  site.yml:6\n    hello\n",
         "✗ command  site.yml:8\n    failed with exit code 1\n    | cat: ",
         "╭─ site.yml:8\n    8 │     - command: cat '{{ out }}/missing'\n",
         "╰─ `out` is set in group_vars/all.yml:3",
-        "· 1 unchanged (1 ok)",
+        "✓ command  site.yml:3\n~ command  site.yml:5\n",
         "  one  ok 2  changed 1  skipped 0  failed 1",
     ] {
         assert!(out.contains(expected), "missing {expected:?} in:\n{out}");

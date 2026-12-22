@@ -38,13 +38,6 @@ pub struct Report {
     pub origins: Vec<String>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Outcome {
-    Shown,
-    Ok,
-    Skipped,
-}
-
 pub struct Task<'a> {
     pub step: &'a Step,
     pub header: String,
@@ -54,12 +47,11 @@ pub struct Task<'a> {
     pub single: bool,
 }
 
-pub fn task(task: &Task<'_>, reports: &[Report]) -> Outcome {
+pub fn task(task: &Task<'_>, reports: &[Report]) {
     if console::verbose() {
         verbose(task, reports);
-        Outcome::Shown
     } else {
-        quiet(task, reports)
+        quiet(task, reports);
     }
 }
 
@@ -113,17 +105,50 @@ fn worth(report: &Report) -> bool {
             .any(|item| item.unknown || item.message.is_some())
 }
 
-fn quiet(task: &Task<'_>, reports: &[Report]) -> Outcome {
+fn quiet(task: &Task<'_>, reports: &[Report]) {
     let shown: Vec<&Report> = reports.iter().filter(|report| worth(report)).collect();
     if shown.is_empty() {
-        return if reports
+        let elapsed = reports
             .iter()
-            .all(|report| report.status == Status::Skipped)
-        {
-            Outcome::Skipped
-        } else {
-            Outcome::Ok
+            .map(|report| report.elapsed)
+            .max()
+            .unwrap_or_default();
+        let mut place = format!("{}:{}", task.step.origin.file, task.step.origin.line);
+        if elapsed >= SLOW {
+            place.push_str(&format!("  {}", console::seconds(elapsed)));
+        }
+        let skipped = reports
+            .iter()
+            .all(|report| report.status == Status::Skipped);
+        if !skipped {
+            say(&format!(
+                "{} {}{}  {}",
+                paint(Paint::Ok, symbol(Symbol::Ok)),
+                task.name,
+                handler(task),
+                paint(Paint::Dim, &place)
+            ));
+            return;
+        }
+        let reasons: Vec<&str> = reports
+            .iter()
+            .filter_map(|report| report.items.first())
+            .map(|item| item.text.as_str())
+            .collect();
+        let reason = match reasons.split_first() {
+            Some((first, rest)) if rest.iter().all(|other| other == first) => format!("  {first}"),
+            _ => "  skipped".to_owned(),
         };
+        say(&paint(
+            Paint::Dim,
+            &format!(
+                "{} {}{}  {place}{reason}",
+                symbol(Symbol::Quiet),
+                task.name,
+                handler(task)
+            ),
+        ));
+        return;
     }
     let ignore = task.step.ignore_errors;
     let failed = shown
@@ -153,10 +178,12 @@ fn quiet(task: &Task<'_>, reports: &[Report]) -> Outcome {
         .max()
         .unwrap_or_default();
     let origin = &task.step.origin;
-    let mut header = format!("{} {}", paint(tone, symbol(mark)), task.name);
-    if task.step.handler.is_some() {
-        header.push_str(&paint(Paint::Dim, " (handler)"));
-    }
+    let header = format!(
+        "{} {}{}",
+        paint(tone, symbol(mark)),
+        task.name,
+        handler(task)
+    );
     let mut place = format!("{}:{}", origin.file, origin.line);
     if elapsed >= SLOW {
         place.push_str(&format!("  {}", console::seconds(elapsed)));
@@ -174,7 +201,14 @@ fn quiet(task: &Task<'_>, reports: &[Report]) -> Outcome {
     if failed {
         context(task, reports, "    ");
     }
-    Outcome::Shown
+}
+
+fn handler(task: &Task<'_>) -> String {
+    if task.step.handler.is_some() {
+        paint(Paint::Dim, " (handler)")
+    } else {
+        String::new()
+    }
 }
 
 fn host_lines(task: &Task<'_>, report: &Report, indent: &str) {

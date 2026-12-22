@@ -8,7 +8,7 @@ use ember_template::Templar;
 use crate::connection::{Agents, Connection, Destination, Transport};
 use crate::console::{self, Paint, paint, say};
 use crate::plan::{self, HostPlan, Plan, PlayPlan, Step};
-use crate::show::{self, Outcome, Report, Shown, Status};
+use crate::show::{self, Report, Shown, Status};
 
 const SHOWN_LINES: usize = 20;
 const LABEL_WIDTH: usize = 60;
@@ -173,22 +173,6 @@ struct View {
     root: std::path::PathBuf,
 }
 
-#[derive(Default)]
-struct Quiet {
-    ok: usize,
-    skipped: usize,
-}
-
-impl Quiet {
-    fn count(&mut self, outcome: Option<Outcome>) {
-        match outcome {
-            Some(Outcome::Ok) => self.ok += 1,
-            Some(Outcome::Skipped) => self.skipped += 1,
-            Some(Outcome::Shown) | None => {}
-        }
-    }
-}
-
 pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<Vec<String>, String> {
     let started = Instant::now();
     if options.check {
@@ -289,14 +273,13 @@ fn pass(plan: &Plan, hosts: &mut [Host], agents: &Agents, options: Options, view
             }
         }
         gather(play, hosts, view);
-        let mut quiet = Quiet::default();
         for step in &play.steps {
             if step.flush {
-                flush(play, hosts, agents, options, view, &mut quiet);
+                flush(play, hosts, agents, options, view);
             } else {
                 count += 1;
                 console::progress(&title(step), count, view.total);
-                quiet.count(execute(play, step, hosts, agents, options, view));
+                execute(play, step, hosts, agents, options, view);
             }
         }
         for host in hosts.iter_mut() {
@@ -305,24 +288,7 @@ fn pass(plan: &Plan, hosts: &mut [Host], agents: &Agents, options: Options, view
             }
             host.rescuing.clear();
         }
-        flush(play, hosts, agents, options, view, &mut quiet);
-        console::idle();
-        let unchanged = quiet.ok + quiet.skipped;
-        if unchanged > 0 && !console::verbose() {
-            let parts: Vec<String> = [(quiet.ok, "ok"), (quiet.skipped, "skipped")]
-                .into_iter()
-                .filter(|(number, _)| *number > 0)
-                .map(|(number, word)| format!("{number} {word}"))
-                .collect();
-            say(&paint(
-                Paint::Dim,
-                &format!(
-                    "{} {unchanged} unchanged ({})",
-                    console::symbol(console::Symbol::Quiet),
-                    parts.join(", ")
-                ),
-            ));
-        }
+        flush(play, hosts, agents, options, view);
     }
     console::idle();
 }
@@ -630,16 +596,9 @@ fn facts(connection: &mut Connection) -> Result<Node, String> {
     Ok(to_node(&data, &origin))
 }
 
-fn flush(
-    play: &PlayPlan,
-    hosts: &mut [Host],
-    agents: &Agents,
-    options: Options,
-    view: &View,
-    quiet: &mut Quiet,
-) {
+fn flush(play: &PlayPlan, hosts: &mut [Host], agents: &Agents, options: Options, view: &View) {
     for handler in &play.handlers {
-        quiet.count(execute(play, handler, hosts, agents, options, view));
+        execute(play, handler, hosts, agents, options, view);
     }
 }
 
@@ -650,7 +609,7 @@ fn execute(
     agents: &Agents,
     options: Options,
     view: &View,
-) -> Option<Outcome> {
+) {
     let index = step.handler.as_ref().map(|info| info.index);
     for host in hosts.iter_mut() {
         host.takes_part = index.is_some()
@@ -671,7 +630,7 @@ fn execute(
         })
         .collect();
     if active.is_empty() {
-        return None;
+        return;
     }
     let reports: Vec<Report> = std::thread::scope(|scope| {
         let handles: Vec<_> = active
@@ -717,14 +676,13 @@ fn execute(
         width: view.width,
         single: view.single,
     };
-    let outcome = show::task(&task, &reports);
+    show::task(&task, &reports);
     for ((host, _), report) in active.iter_mut().zip(reports) {
         if let Some(message) = report.lost {
             host.unreachable = Some(message);
             host.connection = None;
         }
     }
-    Some(outcome)
 }
 
 #[derive(Debug)]

@@ -17,6 +17,7 @@ pub enum Color {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Paint {
+    Ok,
     Changed,
     Failed,
     Unknown,
@@ -26,6 +27,7 @@ pub enum Paint {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Symbol {
+    Ok,
     Changed,
     Failed,
     Unknown,
@@ -115,6 +117,8 @@ pub fn verbose() -> bool {
 pub fn symbol(symbol: Symbol) -> &'static str {
     let unicode = get().unicode;
     match (symbol, unicode) {
+        (Symbol::Ok, true) => "✓",
+        (Symbol::Ok, false) => "v",
         (Symbol::Changed, _) => "~",
         (Symbol::Failed, true) => "✗",
         (Symbol::Failed, false) => "x",
@@ -141,6 +145,7 @@ pub fn paint(paint: Paint, text: &str) -> String {
         return text.to_owned();
     }
     let code = match paint {
+        Paint::Ok => "32",
         Paint::Changed => "33",
         Paint::Failed => "31",
         Paint::Unknown => "36",
