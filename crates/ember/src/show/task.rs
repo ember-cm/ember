@@ -36,13 +36,14 @@ fn detailed(canvas: &mut Canvas, task: &Task<'_>, reports: &[Report]) {
     for report in reports {
         let host = format!("{:width$}", report.host, width = task.width);
         for entry in &report.entries {
-            let line = format!(
-                "  {host}  {}{}",
-                outcome(canvas, &entry.outcome, entry.attempts, task),
-                label(canvas, entry.label.as_ref())
-            );
+            let mut lines = outcome(canvas, &entry.outcome, entry.attempts, task);
+            let head = if lines.is_empty() {
+                String::new()
+            } else {
+                lines.remove(0)
+            };
+            let line = format!("  {host}  {head}{}", label(canvas, entry.label.as_ref()));
             canvas.line(line);
-            let mut lines = Vec::new();
             match &entry.changes {
                 Changes::Listed(changes) => {
                     lines.extend(changes.iter().map(|found| change(canvas, found)));
@@ -169,11 +170,11 @@ fn summary(canvas: &Canvas, task: &Task<'_>, report: &Report) -> Vec<String> {
     for entry in &report.entries {
         match &entry.outcome {
             Outcome::Failed(found) => {
-                lines.push(format!(
-                    "{}{}",
-                    failure(canvas, found, task),
-                    label(canvas, entry.label.as_ref())
-                ));
+                let mut failed = failure(canvas, found, task);
+                if let Some(first) = failed.first_mut() {
+                    first.push_str(&label(canvas, entry.label.as_ref()));
+                }
+                lines.extend(failed);
                 lines.extend(details(canvas, task, entry));
             }
             Outcome::Changed => {

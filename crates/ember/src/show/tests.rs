@@ -414,3 +414,36 @@ fn earlier_handlers_say_what_happens_to_them() {
         ]
     );
 }
+
+#[test]
+fn messages_over_several_lines_keep_their_indent() {
+    let origin = origin();
+    let task = step(&origin, None);
+    let failed = Entry::new(Outcome::Failed(Failure::Error(
+        "`mount` failed: permission denied.\nsee dmesg".to_owned(),
+    )));
+    let said = Entry::new(Outcome::Ok(Some(Said::Shown("one\ntwo".to_owned()))));
+    let reports = [report(vec![said, failed])];
+    assert_eq!(
+        lines(PLAIN, &task, &reports, false).get(1..5),
+        Some(
+            &[
+                "    one".to_owned(),
+                "    two".to_owned(),
+                "    failed: `mount` failed: permission denied.".to_owned(),
+                "    see dmesg".to_owned(),
+            ][..]
+        )
+    );
+    assert_eq!(
+        lines(PLAIN, &task, &reports, true).get(1..5),
+        Some(
+            &[
+                "  one  ok: one".to_owned(),
+                "    two".to_owned(),
+                "  one  failed: `mount` failed: permission denied.".to_owned(),
+                "    see dmesg".to_owned(),
+            ][..]
+        )
+    );
+}

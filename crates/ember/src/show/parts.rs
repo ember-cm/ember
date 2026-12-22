@@ -192,7 +192,7 @@ pub(super) fn output(canvas: &Canvas, output: &str, secret: bool) -> Vec<String>
     lines
 }
 
-pub(super) fn failure(canvas: &Canvas, failure: &Failure, task: &Task<'_>) -> String {
+pub(super) fn failure(canvas: &Canvas, failure: &Failure, task: &Task<'_>) -> Vec<String> {
     let ignored = if task.ignore_errors { " (ignored)" } else { "" };
     let line = match failure {
         Failure::Exit { code, message } => match message {
@@ -206,7 +206,9 @@ pub(super) fn failure(canvas: &Canvas, failure: &Failure, task: &Task<'_>) -> St
         }
         other => format!("failed{ignored}: {}", other.text()),
     };
-    canvas.paint(Paint::Error, &line)
+    line.lines()
+        .map(|line| canvas.paint(Paint::Error, line))
+        .collect()
 }
 
 pub(super) fn outcome(
@@ -214,26 +216,29 @@ pub(super) fn outcome(
     outcome: &Outcome,
     attempts: usize,
     task: &Task<'_>,
-) -> String {
+) -> Vec<String> {
     let after = if attempts > 1 {
         format!(" after {attempts} attempts")
     } else {
         String::new()
     };
     match outcome {
-        Outcome::Ok(None) => canvas.paint(Paint::Ok, &format!("ok{after}")),
+        Outcome::Ok(None) => vec![canvas.paint(Paint::Ok, &format!("ok{after}"))],
         Outcome::Ok(Some(said)) => {
-            let message = said.text().replace('\n', "\n      ");
-            format!("{} {message}", canvas.paint(Paint::Ok, "ok:"))
+            let mut lines = self::said(said);
+            if let Some(first) = lines.first_mut() {
+                *first = format!("{} {first}", canvas.paint(Paint::Ok, "ok:"));
+            }
+            lines
         }
-        Outcome::Changed => canvas.paint(Paint::Changed, &format!("changed{after}")),
+        Outcome::Changed => vec![canvas.paint(Paint::Changed, &format!("changed{after}"))],
         Outcome::Skipped(skip) => {
             let tone = if outcome.unknown() {
                 Paint::Unknown
             } else {
                 Paint::Dim
             };
-            canvas.paint(tone, &format!("skipped: {}", skip.text()))
+            vec![canvas.paint(tone, &format!("skipped: {}", skip.text()))]
         }
         Outcome::Failed(failed) => failure(canvas, failed, task),
     }
