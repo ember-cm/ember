@@ -1165,7 +1165,11 @@ fn attempt(
         status,
         reason,
         result,
-        changes: reply.changes,
+        changes: if ember_modules::args::secret(&args) && !reply.changes.is_empty() {
+            vec!["details hidden because the arguments contain secrets".to_owned()]
+        } else {
+            reply.changes
+        },
         diff,
         label: None,
         facts: Vec::new(),

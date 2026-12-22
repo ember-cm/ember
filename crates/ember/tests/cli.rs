@@ -507,6 +507,25 @@ fn delegation_is_checked_before_the_run() {
 }
 
 #[test]
+fn change_lines_are_hidden_when_arguments_hold_secrets() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - file:
+        path: \"{{ out }}/plain{{ env('EMBER_TEST_UNSET_TOKEN', '') }}\"
+        state: directory
+",
+    );
+    let (ok, out, err) = site.run_with(&["--check", "--diff"]);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("details hidden because the arguments contain secrets"),
+        "{out}"
+    );
+    assert!(!out.contains("/plain"), "{out}");
+}
+
+#[test]
 fn check_mode_can_be_set_per_task_and_read() {
     let site = Site::new(
         "- hosts: one
