@@ -274,6 +274,10 @@ impl Session {
     pub fn run(&mut self, name: &str, args: &[u8], check: bool) -> Result<Outcome, String> {
         run(name, args, check.then_some(&mut self.overlay))
     }
+
+    pub fn forget(&mut self) {
+        self.overlay = file::Overlay::default();
+    }
 }
 
 fn run(name: &str, args: &[u8], overlay: Option<&mut file::Overlay>) -> Result<Outcome, String> {

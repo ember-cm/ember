@@ -1,0 +1,242 @@
+use std::io::{IsTerminal, Write};
+use std::sync::{Mutex, OnceLock};
+use std::time::{Duration, Instant};
+
+const TITLE_WIDTH: usize = 60;
+const TICK: Duration = Duration::from_millis(100);
+const SPINNER: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
+const SPINNER_ASCII: [&str; 4] = ["|", "/", "-", "\\"];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum Color {
+    #[default]
+    Auto,
+    Always,
+    Never,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Paint {
+    Changed,
+    Failed,
+    Unknown,
+    Dim,
+    Bold,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Symbol {
+    Changed,
+    Failed,
+    Unknown,
+    Info,
+    Quiet,
+    Role,
+    Top,
+    Bar,
+    Bottom,
+    More,
+}
+
+struct Live {
+    title: String,
+    count: usize,
+    total: usize,
+    started: Instant,
+    frame: usize,
+}
+
+struct Console {
+    color: bool,
+    unicode: bool,
+    verbose: bool,
+    live: Option<Mutex<Option<Live>>>,
+}
+
+static CONSOLE: OnceLock<Console> = OnceLock::new();
+
+pub fn init(color: Color, verbose: bool) {
+    let terminal = std::io::stdout().is_terminal();
+    let color = match color {
+        Color::Always => true,
+        Color::Never => false,
+        Color::Auto => {
+            terminal && std::env::var_os("NO_COLOR").is_none_or(|value| value.is_empty())
+        }
+    };
+    let console = Console {
+        color,
+        unicode: utf8_locale(),
+        verbose,
+        live: terminal.then(|| Mutex::new(None)),
+    };
+    if CONSOLE.set(console).is_ok() && terminal {
+        std::thread::spawn(|| {
+            loop {
+                std::thread::sleep(TICK);
+                let console = get();
+                if let Some(live) = &console.live {
+                    if let Ok(mut live) = live.lock() {
+                        if let Some(state) = live.as_mut() {
+                            state.frame = state.frame.wrapping_add(1);
+                            let mut out = std::io::stdout().lock();
+                            draw(console, &mut out, state);
+                        }
+                    }
+                }
+            }
+        });
+    }
+}
+
+fn get() -> &'static Console {
+    CONSOLE.get_or_init(|| Console {
+        color: false,
+        unicode: utf8_locale(),
+        verbose: false,
+        live: None,
+    })
+}
+
+fn utf8_locale() -> bool {
+    ["LC_ALL", "LC_CTYPE", "LANG"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok().filter(|value| !value.is_empty()))
+        .is_some_and(|value| {
+            let value = value.to_ascii_lowercase();
+            value.contains("utf-8") || value.contains("utf8")
+        })
+}
+
+pub fn verbose() -> bool {
+    get().verbose
+}
+
+pub fn symbol(symbol: Symbol) -> &'static str {
+    let unicode = get().unicode;
+    match (symbol, unicode) {
+        (Symbol::Changed, _) => "~",
+        (Symbol::Failed, true) => "✗",
+        (Symbol::Failed, false) => "x",
+        (Symbol::Unknown, _) => "?",
+        (Symbol::Info, true) => "•",
+        (Symbol::Info, false) => "*",
+        (Symbol::Quiet, true) => "·",
+        (Symbol::Quiet, false) => "-",
+        (Symbol::Role, true) => "›",
+        (Symbol::Role, false) => ">",
+        (Symbol::Top, true) => "╭─",
+        (Symbol::Top, false) => ",-",
+        (Symbol::Bar, true) => "│",
+        (Symbol::Bar, false) => "|",
+        (Symbol::Bottom, true) => "╰─",
+        (Symbol::Bottom, false) => "`-",
+        (Symbol::More, true) => "…",
+        (Symbol::More, false) => "...",
+    }
+}
+
+pub fn paint(paint: Paint, text: &str) -> String {
+    if !get().color || text.is_empty() {
+        return text.to_owned();
+    }
+    let code = match paint {
+        Paint::Changed => "33",
+        Paint::Failed => "31",
+        Paint::Unknown => "36",
+        Paint::Dim => "2",
+        Paint::Bold => "1",
+    };
+    format!("\x1b[{code}m{text}\x1b[0m")
+}
+
+pub fn seconds(elapsed: Duration) -> String {
+    let seconds = elapsed.as_secs_f64();
+    if seconds < 10.0 {
+        format!("{seconds:.1} s")
+    } else {
+        format!("{seconds:.0} s")
+    }
+}
+
+pub fn say(line: &str) {
+    let console = get();
+    let mut out = std::io::stdout().lock();
+    match &console.live {
+        Some(live) => {
+            let mut live = live
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let _ = write!(out, "\r\x1b[2K");
+            let _ = writeln!(out, "{line}");
+            if let Some(state) = live.as_mut() {
+                draw(console, &mut out, state);
+            }
+        }
+        None => {
+            let _ = writeln!(out, "{line}");
+        }
+    }
+}
+
+pub fn progress(title: &str, count: usize, total: usize) {
+    let console = get();
+    let Some(live) = &console.live else {
+        return;
+    };
+    let mut live = live
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut shown: String = title.chars().take(TITLE_WIDTH).collect();
+    if title.chars().count() > TITLE_WIDTH {
+        shown.push_str(symbol(Symbol::More));
+    }
+    let frame = live.as_ref().map_or(0, |old| old.frame);
+    let state = live.insert(Live {
+        title: shown,
+        count,
+        total,
+        started: Instant::now(),
+        frame,
+    });
+    let mut out = std::io::stdout().lock();
+    draw(console, &mut out, state);
+}
+
+pub fn idle() {
+    let Some(live) = &get().live else {
+        return;
+    };
+    let mut live = live
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if live.take().is_some() {
+        let mut out = std::io::stdout().lock();
+        let _ = write!(out, "\r\x1b[2K");
+        let _ = out.flush();
+    }
+}
+
+fn draw(console: &Console, out: &mut impl Write, state: &Live) {
+    let frames: &[&str] = if console.unicode {
+        &SPINNER
+    } else {
+        &SPINNER_ASCII
+    };
+    let frame = frames
+        .get(state.frame % frames.len())
+        .copied()
+        .unwrap_or_default();
+    let elapsed = state.started.elapsed();
+    let mut counter = format!("{}/{}", state.count, state.total);
+    if elapsed >= Duration::from_secs(1) {
+        counter.push_str(&format!("  {}", seconds(elapsed)));
+    }
+    let _ = write!(
+        out,
+        "\r\x1b[2K{frame} {}  {}",
+        state.title,
+        paint(Paint::Dim, &counter)
+    );
+    let _ = out.flush();
+}

@@ -408,12 +408,24 @@ impl Site {
     }
 
     fn run_playbook(&self, playbook: &str, flags: &[&str]) -> (bool, String, String) {
+        let mut all = vec!["-v"];
+        all.extend_from_slice(flags);
+        self.run_raw(playbook, &all, None)
+    }
+
+    fn run_raw(
+        &self,
+        playbook: &str,
+        flags: &[&str],
+        input: Option<&str>,
+    ) -> (bool, String, String) {
+        use std::io::Write;
         let agents = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/debug");
         assert!(
             agents.join("ember-agent").is_file(),
             "build the agent first: cargo build -p ember-agent"
         );
-        let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ember"))
             .arg("-i")
             .arg(self.dir.path().join("hosts.yml"))
             .arg("run")
@@ -422,12 +434,22 @@ impl Site {
             .env("EMBER_AGENT_DIR", agents)
             .env("XDG_CACHE_HOME", self.cache.path())
             .env("XDG_STATE_HOME", &self.state)
-            .output()
+            .env("LANG", "C.UTF-8")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
             .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        if let Some(input) = input {
+            stdin.write_all(input.as_bytes()).unwrap();
+        }
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
         (
             output.status.success(),
-            String::from_utf8(output.stdout).unwrap(),
-            String::from_utf8(output.stderr).unwrap(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
         )
     }
 
@@ -523,6 +545,68 @@ fn change_lines_are_hidden_when_arguments_hold_secrets() {
         "{out}"
     );
     assert!(!out.contains("/plain"), "{out}");
+}
+
+#[test]
+fn the_default_view_shows_changes_failures_and_where_values_come_from() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - command: 'true'
+      changed_when: false
+    - command: touch '{{ out }}/a'
+    - debug:
+        msg: hello
+    - command: cat '{{ out }}/missing'
+",
+    );
+    let (ok, out, _) = site.run_raw("site.yml", &[], None);
+    assert!(!ok);
+    for expected in [
+        "~ command  site.yml:5\n",
+        "• debug  site.yml:6\n    hello\n",
+        "✗ command  site.yml:8\n    failed with exit code 1\n    | cat: ",
+        "╭─ site.yml:8\n    8 │     - command: cat '{{ out }}/missing'\n",
+        "╰─ `out` is set in group_vars/all.yml:3",
+        "· 1 unchanged (1 ok)",
+        "  one  ok 2  changed 1  skipped 0  failed 1",
+    ] {
+        assert!(out.contains(expected), "missing {expected:?} in:\n{out}");
+    }
+    assert!(!out.contains("task command"), "{out}");
+}
+
+#[test]
+fn confirm_applies_only_after_yes() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - file:
+        path: '{{ out }}/made'
+        state: directory
+",
+    );
+    let made = site.dir.path().join("out/made");
+    let (ok, out, err) = site.run_raw("site.yml", &["--confirm"], Some("n\n"));
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("checking first: nothing is changed until you confirm"),
+        "{out}"
+    );
+    assert!(out.contains("apply the changes to one? [y/N] n\n"), "{out}");
+    assert!(out.contains("nothing was changed"), "{out}");
+    assert!(!made.exists());
+    let (ok, out, err) = site.run_raw("site.yml", &["--confirm"], Some("y\n"));
+    assert!(ok, "{out}{err}");
+    assert!(made.is_dir(), "{out}");
+    assert!(
+        out.ends_with("  one  ok 0  changed 1  skipped 0  failed 0\n"),
+        "{out}"
+    );
+    let (ok, out, err) = site.run_raw("site.yml", &["--confirm"], None);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("nothing to change"), "{out}");
+    assert!(!out.contains("[y/N]"), "{out}");
 }
 
 #[test]
@@ -809,6 +893,7 @@ fn run_works_over_ssh_in_the_lab() {
             .arg("-i")
             .arg(site.path().join("hosts.yml"))
             .arg("run")
+            .arg("-v")
             .arg(site.path().join("site.yml"))
             .args(flags)
             .env("EMBER_AGENT_DIR", agents.path())
@@ -1773,6 +1858,7 @@ impl LabSite {
             .arg("-i")
             .arg(self.site.path().join("hosts.yml"))
             .arg("run")
+            .arg("-v")
             .arg(self.site.path().join("site.yml"))
             .args(flags)
             .env("EMBER_AGENT_DIR", self.agents.path())

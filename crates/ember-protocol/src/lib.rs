@@ -48,6 +48,7 @@ pub enum Request {
         add: Vec<Notice>,
         clear: Vec<Notice>,
     },
+    Forget,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

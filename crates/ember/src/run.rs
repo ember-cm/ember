@@ -6,7 +6,9 @@ use ember_protocol::{Data, Failure, Notice, Reply, Request};
 use ember_template::Templar;
 
 use crate::connection::{Agents, Connection, Destination, Transport};
+use crate::console::{self, Paint, paint, say};
 use crate::plan::{self, HostPlan, Plan, PlayPlan, Step};
+use crate::show::{self, Outcome, Report, Shown, Status};
 
 const SHOWN_LINES: usize = 20;
 const LABEL_WIDTH: usize = 60;
@@ -15,6 +17,7 @@ const LABEL_WIDTH: usize = 60;
 pub struct Options {
     pub check: bool,
     pub diff: bool,
+    pub confirm: bool,
 }
 
 #[derive(Debug, Default)]
@@ -25,6 +28,7 @@ struct Tally {
     failed: usize,
     ignored: usize,
     rescued: usize,
+    unknown: usize,
 }
 
 #[derive(Clone, Debug)]
@@ -54,6 +58,7 @@ struct Host {
     unwind: Option<Unwind>,
     rescuing: Vec<usize>,
     takes_part: bool,
+    left_out: bool,
 }
 
 impl Host {
@@ -61,6 +66,40 @@ impl Host {
         match plan::catcher(frames) {
             Some((frame, rescue)) => self.unwind = Some(Unwind::To { frame, rescue }),
             None => self.stop(),
+        }
+    }
+
+    fn close(&mut self) -> Option<String> {
+        let mut problem = None;
+        for (_, connection) in std::mem::take(&mut self.elevated) {
+            if let Err(error) = connection.close() {
+                problem.get_or_insert(error);
+            }
+        }
+        if let Some(connection) = self.connection.take() {
+            if let Err(error) = connection.close() {
+                problem.get_or_insert(error);
+            }
+        }
+        problem
+    }
+
+    fn reset(&mut self) {
+        self.tally = Tally::default();
+        self.registered.retain(|(name, _, _)| name == "facts");
+        self.notified.clear();
+        self.unwind = None;
+        self.rescuing.clear();
+        self.takes_part = true;
+    }
+
+    fn forget(&mut self) {
+        let connections = self
+            .connection
+            .iter_mut()
+            .chain(self.elevated.iter_mut().map(|(_, connection)| connection));
+        for connection in connections {
+            let _ = connection.call(&Request::Forget);
         }
     }
 
@@ -117,14 +156,6 @@ impl Host {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Status {
-    Ok,
-    Changed,
-    Skipped,
-    Failed,
-}
-
 struct Item {
     status: Status,
     reason: Option<String>,
@@ -135,27 +166,111 @@ struct Item {
     facts: Vec<(String, Node, bool)>,
 }
 
-struct Report {
-    name: String,
-    lines: Vec<String>,
-    lost: Option<String>,
+struct View {
+    width: usize,
+    single: bool,
+    total: usize,
+    root: std::path::PathBuf,
+}
+
+#[derive(Default)]
+struct Quiet {
+    ok: usize,
+    skipped: usize,
+}
+
+impl Quiet {
+    fn count(&mut self, outcome: Option<Outcome>) {
+        match outcome {
+            Some(Outcome::Ok) => self.ok += 1,
+            Some(Outcome::Skipped) => self.skipped += 1,
+            Some(Outcome::Shown) | None => {}
+        }
+    }
 }
 
 pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<Vec<String>, String> {
     let started = Instant::now();
     if options.check {
         say("check mode: hosts are read, nothing is changed");
+    } else if options.confirm {
+        say("checking first: nothing is changed until you confirm");
     }
     let mut hosts = connect(plan, agents);
-    let width = hosts
+    let view = View {
+        width: hosts
+            .iter()
+            .map(|host| host.name.chars().count())
+            .max()
+            .unwrap_or(0),
+        single: hosts.len() == 1,
+        total: plan
+            .plays
+            .iter()
+            .map(|play| play.steps.iter().filter(|step| !step.flush).count())
+            .sum(),
+        root: plan.project.root.clone(),
+    };
+    if !options.confirm {
+        review(plan, &mut hosts, options, view.width, true);
+        pass(plan, &mut hosts, agents, options, &view);
+        return finish(hosts, started, options);
+    }
+    let checking = Options {
+        check: true,
+        ..options
+    };
+    review(plan, &mut hosts, checking, view.width, true);
+    pass(plan, &mut hosts, agents, checking, &view);
+    for line in summary(&hosts, started, checking, &[]) {
+        say(&line);
+    }
+    let ready: Vec<&Host> = hosts
         .iter()
-        .map(|host| host.name.chars().count())
-        .max()
-        .unwrap_or(0);
-    review(plan, &mut hosts, options, width);
-    for play in &plan.plays {
-        say(&format!("\nplay {}", play.name));
+        .filter(|host| host.connection.is_some())
+        .collect();
+    let changing = ready
+        .iter()
+        .filter(|host| host.tally.changed > 0 || host.tally.unknown > 0)
+        .count();
+    let failing = hosts.len() - ready.len();
+    if changing == 0 {
+        say("\nnothing to change");
+        return finish(hosts, started, checking).map(|_| Vec::new());
+    }
+    let mut question = match ready.as_slice() {
+        [only] => format!("\napply the changes to {}?", only.name),
+        _ => format!("\napply the changes to {} hosts?", ready.len()),
+    };
+    if failing > 0 {
+        question.push_str(&format!(
+            " {failing} host{} that did not pass the check {} left out.",
+            if failing == 1 { "" } else { "s" },
+            if failing == 1 { "is" } else { "are" }
+        ));
+    }
+    if !ask(&question) {
         for host in &mut hosts {
+            host.close();
+        }
+        return Ok(vec!["nothing was changed".to_owned()]);
+    }
+    for host in &mut hosts {
+        host.left_out = host.connection.is_none() && host.unreachable.is_none();
+        host.reset();
+        host.forget();
+    }
+    let started = Instant::now();
+    review(plan, &mut hosts, options, view.width, false);
+    pass(plan, &mut hosts, agents, options, &view);
+    finish(hosts, started, options)
+}
+
+fn pass(plan: &Plan, hosts: &mut [Host], agents: &Agents, options: Options, view: &View) {
+    let mut count = 0;
+    for play in &plan.plays {
+        say(&format!("\nplay {}", paint(Paint::Bold, &play.name)));
+        for host in hosts.iter_mut() {
             host.notified.clear();
             if play.hosts.iter().any(|planned| planned.host == host.name) {
                 for info in play
@@ -173,60 +288,133 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<Vec<String>
                 }
             }
         }
-        gather(play, &mut hosts, width);
+        gather(play, hosts, view);
+        let mut quiet = Quiet::default();
         for step in &play.steps {
             if step.flush {
-                flush(play, &mut hosts, agents, options, width);
+                flush(play, hosts, agents, options, view, &mut quiet);
             } else {
-                execute(play, step, &mut hosts, agents, options, width);
+                count += 1;
+                console::progress(&title(step), count, view.total);
+                quiet.count(execute(play, step, hosts, agents, options, view));
             }
         }
-        for host in &mut hosts {
+        for host in hosts.iter_mut() {
             if host.unwind.is_some() && host.connection.is_some() {
                 host.stop();
             }
             host.rescuing.clear();
         }
-        flush(play, &mut hosts, agents, options, width);
+        flush(play, hosts, agents, options, view, &mut quiet);
+        console::idle();
+        let unchanged = quiet.ok + quiet.skipped;
+        if unchanged > 0 && !console::verbose() {
+            let parts: Vec<String> = [(quiet.ok, "ok"), (quiet.skipped, "skipped")]
+                .into_iter()
+                .filter(|(number, _)| *number > 0)
+                .map(|(number, word)| format!("{number} {word}"))
+                .collect();
+            say(&paint(
+                Paint::Dim,
+                &format!(
+                    "{} {unchanged} unchanged ({})",
+                    console::symbol(console::Symbol::Quiet),
+                    parts.join(", ")
+                ),
+            ));
+        }
     }
+    console::idle();
+}
+
+fn title(step: &Step) -> String {
+    let name = match &step.handler {
+        Some(info) => info.name.clone(),
+        None => step.title.clone(),
+    };
+    match &step.role {
+        Some(role) => format!("{role} {} {name}", console::symbol(console::Symbol::Role)),
+        None => name,
+    }
+}
+
+fn summary(
+    hosts: &[Host],
+    started: Instant,
+    options: Options,
+    closing: &[Option<String>],
+) -> Vec<String> {
     let mut lines = vec![format!(
-        "\nsummary after {:.1} s{}",
-        started.elapsed().as_secs_f64(),
+        "\ndone in {}{}",
+        console::seconds(started.elapsed()),
         if options.check { " (check mode)" } else { "" }
     )];
-    let mut troubled = 0;
-    for host in hosts {
-        let name = format!("{:width$}", host.name);
-        let stopped = host.connection.is_none();
-        if let Some(connection) = host.connection {
-            if let Err(error) = connection.close() {
-                lines.push(format!("  {name}  closing failed: {error}"));
-                troubled += 1;
-                continue;
-            }
-        }
-        if host.unreachable.is_some() {
-            lines.push(format!("  {name}  unreachable"));
-            troubled += 1;
+    for (index, host) in hosts.iter().enumerate() {
+        let name = format!(
+            "{:width$}",
+            host.name,
+            width = hosts
+                .iter()
+                .map(|host| host.name.chars().count())
+                .max()
+                .unwrap_or(0)
+        );
+        if let Some(Some(error)) = closing.get(index) {
+            lines.push(format!(
+                "  {name}  {}",
+                paint(Paint::Failed, &format!("closing failed: {error}"))
+            ));
             continue;
         }
-        if stopped {
-            troubled += 1;
+        if host.unreachable.is_some() {
+            lines.push(format!("  {name}  {}", paint(Paint::Failed, "unreachable")));
+            continue;
+        }
+        if host.left_out {
+            lines.push(format!(
+                "  {name}  {}",
+                paint(Paint::Failed, "left out: it did not pass the check")
+            ));
+            continue;
         }
         let tally = &host.tally;
-        let mut ignored = if tally.ignored > 0 {
-            format!("  ignored {}", tally.ignored)
-        } else {
-            String::new()
+        let count = |word: &str, number: usize, tone: Paint| {
+            let text = format!("{word} {number}");
+            if number > 0 { paint(tone, &text) } else { text }
         };
-        if tally.rescued > 0 {
-            ignored.push_str(&format!("  rescued {}", tally.rescued));
+        let mut line = format!(
+            "  {name}  ok {}  {}  skipped {}  {}",
+            tally.ok,
+            count("changed", tally.changed, Paint::Changed),
+            tally.skipped,
+            count("failed", tally.failed, Paint::Failed)
+        );
+        if tally.ignored > 0 {
+            line.push_str(&format!("  ignored {}", tally.ignored));
         }
-        lines.push(format!(
-            "  {name}  ok {}  changed {}  skipped {}  failed {}{ignored}",
-            tally.ok, tally.changed, tally.skipped, tally.failed
-        ));
+        if tally.rescued > 0 {
+            line.push_str(&format!("  rescued {}", tally.rescued));
+        }
+        if tally.unknown > 0 {
+            line.push_str(&format!(
+                "  {}",
+                paint(Paint::Unknown, &format!("unknown {}", tally.unknown))
+            ));
+        }
+        lines.push(line);
     }
+    lines
+}
+
+fn finish(mut hosts: Vec<Host>, started: Instant, options: Options) -> Result<Vec<String>, String> {
+    let stopped: Vec<bool> = hosts.iter().map(|host| host.connection.is_none()).collect();
+    let closing: Vec<Option<String>> = hosts.iter_mut().map(Host::close).collect();
+    let lines = summary(&hosts, started, options, &closing);
+    let troubled = stopped
+        .iter()
+        .zip(&closing)
+        .filter(|(stopped, closed)| **stopped || closed.is_some())
+        .count();
     if troubled == 0 {
         return Ok(lines);
     }
@@ -237,6 +425,25 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<Vec<String>
         "{troubled} host{} did not finish",
         if troubled == 1 { "" } else { "s" }
     ))
+}
+
+fn ask(question: &str) -> bool {
+    use std::io::IsTerminal;
+    console::idle();
+    {
+        let mut out = std::io::stdout().lock();
+        let _ = write!(out, "{question} [y/N] ");
+        let _ = out.flush();
+    }
+    let mut answer = String::new();
+    let read = std::io::stdin().read_line(&mut answer);
+    if !std::io::stdin().is_terminal() {
+        say(answer.trim());
+    }
+    match read {
+        Ok(0) | Err(_) => false,
+        Ok(_) => matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes"),
+    }
 }
 
 fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
@@ -333,6 +540,7 @@ fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
             unwind: None,
             rescuing: Vec::new(),
             takes_part: true,
+            left_out: false,
         });
     }
     let reached = hosts
@@ -340,14 +548,15 @@ fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
         .filter(|host| host.connection.is_some())
         .count();
     say(&format!(
-        "connected to {reached} of {} hosts in {} ms",
+        "connected to {reached} of {} hosts in {}",
         hosts.len(),
-        started.elapsed().as_millis()
+        console::seconds(started.elapsed())
     ));
     hosts
 }
 
-fn gather(play: &PlayPlan, hosts: &mut [Host], width: usize) {
+fn gather(play: &PlayPlan, hosts: &mut [Host], view: &View) {
+    let width = view.width;
     let started = Instant::now();
     let mut wanted: Vec<&mut Host> = hosts
         .iter_mut()
@@ -396,11 +605,13 @@ fn gather(play: &PlayPlan, hosts: &mut [Host], width: usize) {
             }
         }
     }
-    say(&format!(
-        "facts from {count} host{} in {} ms",
-        if count == 1 { "" } else { "s" },
-        started.elapsed().as_millis()
-    ));
+    if console::verbose() {
+        say(&format!(
+            "facts from {count} host{} in {}",
+            if count == 1 { "" } else { "s" },
+            console::seconds(started.elapsed())
+        ));
+    }
     for line in lines {
         say(&line);
     }
@@ -419,9 +630,16 @@ fn facts(connection: &mut Connection) -> Result<Node, String> {
     Ok(to_node(&data, &origin))
 }
 
-fn flush(play: &PlayPlan, hosts: &mut [Host], agents: &Agents, options: Options, width: usize) {
+fn flush(
+    play: &PlayPlan,
+    hosts: &mut [Host],
+    agents: &Agents,
+    options: Options,
+    view: &View,
+    quiet: &mut Quiet,
+) {
     for handler in &play.handlers {
-        execute(play, handler, hosts, agents, options, width);
+        quiet.count(execute(play, handler, hosts, agents, options, view));
     }
 }
 
@@ -431,8 +649,8 @@ fn execute(
     hosts: &mut [Host],
     agents: &Agents,
     options: Options,
-    width: usize,
-) {
+    view: &View,
+) -> Option<Outcome> {
     let index = step.handler.as_ref().map(|info| info.index);
     for host in hosts.iter_mut() {
         host.takes_part = index.is_some()
@@ -453,7 +671,7 @@ fn execute(
         })
         .collect();
     if active.is_empty() {
-        return;
+        return None;
     }
     let reports: Vec<Report> = std::thread::scope(|scope| {
         let handles: Vec<_> = active
@@ -462,16 +680,14 @@ fn execute(
                 let host: &mut Host = host;
                 let vars = &planned.vars;
                 let hostvars = &play.hostvars;
-                scope.spawn(move || perform(host, vars, hostvars, agents, step, options, width))
+                scope.spawn(move || perform(host, vars, hostvars, agents, step, options))
             })
             .collect();
         handles
             .into_iter()
             .map(|handle| {
-                handle.join().unwrap_or_else(|_| Report {
-                    name: step.title.clone(),
-                    lines: Vec::new(),
-                    lost: Some("the task thread failed".to_owned()),
+                handle.join().unwrap_or_else(|_| {
+                    lost_report("", &step.title, "the task thread failed".to_owned())
                 })
             })
             .collect()
@@ -480,24 +696,35 @@ fn execute(
     let same = reports
         .iter()
         .all(|report| Some(report.name.as_str()) == first);
-    let shown = match &step.handler {
+    let name = first.filter(|_| same).unwrap_or(&step.title).to_owned();
+    let header = match &step.handler {
         Some(info) => match &step.role {
             Some(role) => format!("handler {role}.{}", info.name),
             None => format!("handler {}", info.name),
         },
-        None => format!("task {}", first.filter(|_| same).unwrap_or(&step.title)),
+        None => format!("task {name}"),
     };
-    say(&format!("{shown}  ({})", step.origin));
+    let shown_name = match (&step.handler, &step.role) {
+        (Some(_), _) => title(step),
+        (None, Some(role)) => format!("{role} {} {name}", console::symbol(console::Symbol::Role)),
+        (None, None) => name,
+    };
+    let task = show::Task {
+        step,
+        header,
+        name: shown_name,
+        root: &view.root,
+        width: view.width,
+        single: view.single,
+    };
+    let outcome = show::task(&task, &reports);
     for ((host, _), report) in active.iter_mut().zip(reports) {
-        for line in &report.lines {
-            say(line);
-        }
         if let Some(message) = report.lost {
-            say(&format!("  {:width$}  unreachable: {message}", host.name));
             host.unreachable = Some(message);
             host.connection = None;
         }
     }
+    Some(outcome)
 }
 
 #[derive(Debug)]
@@ -547,7 +774,7 @@ fn pending(
         .collect()
 }
 
-fn review(plan: &Plan, hosts: &mut [Host], options: Options, width: usize) {
+fn review(plan: &Plan, hosts: &mut [Host], options: Options, width: usize, print: bool) {
     let mut lines = Vec::new();
     for host in hosts.iter_mut() {
         let plays: Vec<&PlayPlan> = plan
@@ -599,7 +826,7 @@ fn review(plan: &Plan, hosts: &mut [Host], options: Options, width: usize) {
             }
         }
     }
-    if !lines.is_empty() {
+    if print && !lines.is_empty() {
         say("\nhandlers notified by earlier runs that did not finish");
         for line in lines {
             say(&line);
@@ -645,20 +872,15 @@ fn perform(
     agents: &Agents,
     step: &Step,
     options: Options,
-    width: usize,
 ) -> Report {
-    let shown = format!("{:width$}", host.name);
+    let started = Instant::now();
     let run_check = options.check;
     let options = Options {
         check: step.check_mode.unwrap_or(options.check),
         ..options
     };
     if host.connection.is_none() {
-        return Report {
-            name: step.title.clone(),
-            lines: Vec::new(),
-            lost: Some("not connected".to_owned()),
-        };
+        return lost_report(&host.name, &step.title, "not connected".to_owned());
     };
     let templar = Templar::new(vars).with_hosts(std::sync::Arc::clone(hostvars));
     for (name, node, secret) in &host.registered {
@@ -737,12 +959,8 @@ fn perform(
             }
         }
     }
-    if lost.is_some() {
-        return Report {
-            name,
-            lines: Vec::new(),
-            lost,
-        };
+    if let Some(message) = lost {
+        return lost_report(&host.name, &name, message);
     }
     let status = if items.iter().any(|item| item.status == Status::Failed) {
         Status::Failed
@@ -788,16 +1006,20 @@ fn perform(
         host.registered.retain(|(known, _, _)| known != register);
         host.registered.push((register.clone(), value, step.secret));
     }
-    let mut lines = Vec::new();
+    let mut shown_items = Vec::new();
     if items.is_empty() {
-        lines.push(format!("  {shown}  skipped: the loop has no items"));
+        shown_items.push(Shown {
+            status: Status::Skipped,
+            text: "skipped: the loop has no items".to_owned(),
+            label: None,
+            changes: Vec::new(),
+            diff: Vec::new(),
+            details: Vec::new(),
+            message: None,
+            unknown: false,
+        });
     }
     for item in &items {
-        let label = item
-            .label
-            .as_ref()
-            .map(|label| format!("  ({label})"))
-            .unwrap_or_default();
         let text = match (item.status, &item.reason) {
             (Status::Ok, Some(message)) => format!("ok: {}", message.replace('\n', "\n      ")),
             (Status::Ok, None) => format!("ok{}", retried(&item.result)),
@@ -826,22 +1048,42 @@ fn perform(
                 }
             }
         };
-        lines.push(format!("  {shown}  {text}{label}"));
-        if item.status == Status::Failed {
-            lines.extend(details(&item.result, step.secret));
-        } else if options.diff && !step.secret {
-            lines.extend(item.changes.iter().map(|change| format!("    ~ {change}")));
-            lines.extend(item.diff.iter().cloned());
-        }
+        let message = match (item.status, &item.reason) {
+            (Status::Ok, Some(message)) if step.module == plan::DEBUG => Some(message.clone()),
+            _ => None,
+        };
+        shown_items.push(Shown {
+            status: item.status,
+            text,
+            label: item.label.clone(),
+            changes: if step.secret {
+                Vec::new()
+            } else {
+                item.changes.clone()
+            },
+            diff: if options.diff && !step.secret {
+                item.diff.clone()
+            } else {
+                Vec::new()
+            },
+            details: if item.status == Status::Failed {
+                details(&item.result, step.secret)
+            } else {
+                Vec::new()
+            },
+            message,
+            unknown: item.status == Status::Skipped && item.reason.as_deref() == Some("check mode"),
+        });
     }
+    let mut problems = Vec::new();
     let project = host.project.clone();
     if status == Status::Changed && !step.notifies.is_empty() {
         host.notified.extend(step.notifies.iter().copied());
         if !options.check {
             if let Some(connection) = host.connection.as_mut() {
                 if let Err(message) = pending(connection, &project, &step.notices, &[]) {
-                    lines.push(format!(
-                        "  {shown}  could not remember the notified handlers: {message}"
+                    problems.push(format!(
+                        "could not remember the notified handlers: {message}"
                     ));
                 }
             }
@@ -853,14 +1095,20 @@ fn perform(
             host.pending.retain(|entry| entry.notice != info.notice());
             if let Some(connection) = host.connection.as_mut() {
                 if let Err(message) = pending(connection, &project, &[], &[info.notice()]) {
-                    lines.push(format!(
-                        "  {shown}  could not clear the pending handler: {message}"
-                    ));
+                    problems.push(format!("could not clear the pending handler: {message}"));
                 }
             }
         }
     }
+    let origins = if status == Status::Failed && !step.ignore_errors {
+        origins(&templar, step, vars)
+    } else {
+        Vec::new()
+    };
     let tally = &mut host.tally;
+    if status == Status::Skipped && shown_items.iter().any(|item| item.unknown) {
+        tally.unknown += 1;
+    }
     match status {
         Status::Ok => tally.ok += 1,
         Status::Changed => tally.changed += 1,
@@ -869,10 +1117,71 @@ fn perform(
         Status::Failed => host.fail_at(&step.frames),
     }
     Report {
+        host: host.name.clone(),
         name,
-        lines,
+        status,
+        items: shown_items,
+        problems,
         lost: None,
+        elapsed: started.elapsed(),
+        origins,
     }
+}
+
+fn lost_report(host: &str, name: &str, message: String) -> Report {
+    Report {
+        host: host.to_owned(),
+        name: name.to_owned(),
+        status: Status::Failed,
+        items: Vec::new(),
+        problems: Vec::new(),
+        lost: Some(message),
+        elapsed: std::time::Duration::ZERO,
+        origins: Vec::new(),
+    }
+}
+
+fn origins(templar: &Templar<'_>, step: &Step, vars: &Map) -> Vec<String> {
+    let mut paths = templar.references(&step.args);
+    if let Some(items) = &step.items {
+        paths.extend(templar.references(items));
+    }
+    for condition in &step.when {
+        if let Value::Str(expression) = &condition.value {
+            paths.extend(templar.condition_references(expression));
+        }
+    }
+    let mut found: Vec<String> = Vec::new();
+    for path in paths {
+        let mut parts = path.split('.');
+        let Some(mut node) = parts.next().and_then(|name| vars.get(name)) else {
+            continue;
+        };
+        let mut reached = vec![path.split('.').next().unwrap_or_default()];
+        for part in parts {
+            match &node.value {
+                Value::Map(entries) => match entries.get(part) {
+                    Some(next) => {
+                        node = next;
+                        reached.push(part);
+                    }
+                    None => break,
+                },
+                _ => break,
+            }
+        }
+        let line = format!(
+            "`{}` is set in {}:{}",
+            reached.join("."),
+            node.origin.file,
+            node.origin.line
+        );
+        if !found.contains(&line) {
+            found.push(line);
+        }
+    }
+    found.truncate(3);
+    found
 }
 
 enum Target<'a> {
@@ -1088,7 +1397,7 @@ fn attempt(
     let mut diff = Vec::new();
     if let (Some(prepared), true) = (&transfer, options.diff && reply.changed) {
         if prepared.secret || step.secret {
-            diff.push("    content hidden because it contains secrets".to_owned());
+            diff.push("content hidden because it contains secrets".to_owned());
         } else {
             let before = match (data_field(&data, "before"), data_field(&data, "created")) {
                 (Some(Data::Str(before)), _) => Some(before.clone()),
@@ -1517,7 +1826,7 @@ fn retried(result: &Node) -> String {
 
 fn details(result: &Node, secret: bool) -> Vec<String> {
     if secret {
-        return vec!["    output hidden because the task is secret".to_owned()];
+        return vec!["output hidden because the task is secret".to_owned()];
     }
     let output = ["stderr", "stdout"]
         .into_iter()
@@ -1533,16 +1842,12 @@ fn details(result: &Node, secret: bool) -> Vec<String> {
     let mut lines: Vec<String> = all
         .iter()
         .skip(skipped)
-        .map(|line| format!("    | {line}"))
+        .map(|line| format!("| {line}"))
         .collect();
     if skipped > 0 {
-        lines.insert(0, format!("    | … {skipped} earlier lines"));
+        lines.insert(0, format!("| … {skipped} earlier lines"));
     }
     lines
-}
-
-fn say(line: &str) {
-    let _ = writeln!(std::io::stdout().lock(), "{line}");
 }
 
 fn connection_for<'a>(

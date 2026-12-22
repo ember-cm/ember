@@ -208,6 +208,45 @@ impl<'a> Templar<'a> {
         })
     }
 
+    pub fn references(&self, node: &Node) -> Vec<String> {
+        let mut found = Vec::new();
+        self.collect_references(node, &mut found);
+        found.sort();
+        found.dedup();
+        found
+    }
+
+    pub fn condition_references(&self, expression: &str) -> Vec<String> {
+        let mut found: Vec<String> = self
+            .env
+            .compile_expression(expression)
+            .map(|compiled| compiled.undeclared_variables(true).into_iter().collect())
+            .unwrap_or_default();
+        found.sort();
+        found
+    }
+
+    fn collect_references(&self, node: &Node, found: &mut Vec<String>) {
+        match &node.value {
+            Value::Str(text) if has_template(text) => {
+                if let Ok(template) = self.env.template_from_str(text) {
+                    found.extend(template.undeclared_variables(true));
+                }
+            }
+            Value::List(items) => {
+                for item in items {
+                    self.collect_references(item, found);
+                }
+            }
+            Value::Map(entries) => {
+                for entry in entries.values() {
+                    self.collect_references(entry, found);
+                }
+            }
+            _ => {}
+        }
+    }
+
     pub fn template(&self, text: &str, origin: &Origin) -> Result<(String, bool), Error> {
         let template = self
             .env

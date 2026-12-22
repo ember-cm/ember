@@ -134,7 +134,7 @@ fn shown(path: &Path, root: &Path) -> String {
 
 pub fn diff(before: &str, after: &[u8], dest: &str) -> Vec<String> {
     let Ok(after) = std::str::from_utf8(after) else {
-        return vec!["    binary content changed".to_owned()];
+        return vec!["binary content changed".to_owned()];
     };
     let text = similar::TextDiff::from_lines(before, after);
     let unified = text
@@ -146,10 +146,10 @@ pub fn diff(before: &str, after: &[u8], dest: &str) -> Vec<String> {
     let mut out: Vec<String> = lines
         .iter()
         .take(DIFF_LINES)
-        .map(|line| format!("    {line}"))
+        .map(|line| (*line).to_owned())
         .collect();
     if lines.len() > DIFF_LINES {
-        out.push(format!("    … {} more lines", lines.len() - DIFF_LINES));
+        out.push(format!("… {} more lines", lines.len() - DIFF_LINES));
     }
     out
 }

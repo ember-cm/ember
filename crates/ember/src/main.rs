@@ -1,11 +1,13 @@
 mod builtins;
 mod connection;
+mod console;
 mod destination;
 mod plan;
 mod project;
 mod render;
 mod run;
 mod scope;
+mod show;
 mod transfer;
 
 use std::io::Write;
@@ -53,9 +55,18 @@ enum Command {
         /// Read the hosts and report what would change, without changing anything
         #[arg(long)]
         check: bool,
-        /// Show each change
+        /// Show the content changes of files
         #[arg(long)]
         diff: bool,
+        /// Check first, show what would change, and apply only after you confirm
+        #[arg(long, conflicts_with = "check")]
+        confirm: bool,
+        /// Show every task and item, not only changes and failures
+        #[arg(short, long)]
+        verbose: bool,
+        /// When to color the output
+        #[arg(long, value_enum, default_value_t = console::Color::Auto)]
+        color: console::Color,
     },
     /// Start a project: write ember.yml with a new project id
     Init {
@@ -107,8 +118,23 @@ fn main() -> ExitCode {
             playbook,
             check,
             diff,
-        } => planned(&cli.inventory, &playbook)
-            .and_then(|plan| run::run(&plan, &agents()?, run::Options { check, diff })),
+            confirm,
+            verbose,
+            color,
+        } => {
+            console::init(color, verbose);
+            planned(&cli.inventory, &playbook).and_then(|plan| {
+                run::run(
+                    &plan,
+                    &agents()?,
+                    run::Options {
+                        check,
+                        diff,
+                        confirm,
+                    },
+                )
+            })
+        }
         Command::Init { dir } => project::init(&dir),
         Command::Ping { hosts } => ping(&cli.inventory, &hosts),
         Command::Explain { name, target } => host_vars(&cli.inventory, &target)

@@ -78,6 +78,16 @@ fn handle(
 fn answer(session: &mut ember_modules::Session, request: Request) -> Result<Reply, String> {
     match request {
         Request::Module { name, args, check } => session.run(&name, &args, check).map(Reply::from),
+        Request::Forget => {
+            session.forget();
+            Ok(Reply::from(ember_modules::Outcome {
+                changed: false,
+                failed: false,
+                skipped: None,
+                changes: Vec::new(),
+                data: ember_protocol::Data::Null,
+            }))
+        }
         Request::Facts => Ok(Reply::from(ember_modules::Outcome {
             changed: false,
             failed: false,
