@@ -317,7 +317,13 @@ fn sysctl_in(args: &SysctlArgs, check: bool, proc: &Path) -> Result<Outcome, Str
     for line in text.lines() {
         if key(line).as_deref() == Some(args.name.as_str()) {
             if let (Some(wanted), false, true) = (&wanted, placed, args.present) {
-                lines.push(wanted.clone());
+                let held = line.split_once('=').map(|(_, value)| words(value));
+                let value = args.value.as_deref().map(words);
+                lines.push(if held == value {
+                    line.to_owned()
+                } else {
+                    wanted.clone()
+                });
                 placed = true;
             }
             continue;
@@ -386,6 +392,10 @@ fn sysctl_in(args: &SysctlArgs, check: bool, proc: &Path) -> Result<Outcome, Str
         changes,
         data: map(vec![("name", Data::Str(args.name.clone()))]),
     })
+}
+
+fn words(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
 pub fn timezone(args: &TimezoneArgs, check: bool) -> Result<Outcome, String> {
@@ -478,6 +488,24 @@ mod tests {
             reload: true,
             set: false,
         }
+    }
+
+    #[test]
+    fn sysctl_keeps_a_line_that_already_holds_the_value() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("99-hardening.conf");
+        std::fs::write(&file, "net.ipv4.ip_forward=0\nvm.swappiness=10\n").unwrap();
+        let proc = dir.path().join("proc");
+        std::fs::create_dir_all(proc.join("vm")).unwrap();
+        std::fs::write(proc.join("vm/swappiness"), "10\n").unwrap();
+        let outcome = sysctl_in(&args(&file, "vm.swappiness", "10"), false, &proc).unwrap();
+        assert!(!outcome.changed, "{:?}", outcome.changes);
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "net.ipv4.ip_forward=0\nvm.swappiness=10\n"
+        );
+        let outcome = sysctl_in(&args(&file, "vm.swappiness", "20"), true, &proc).unwrap();
+        assert!(outcome.changed);
     }
 
     #[test]
