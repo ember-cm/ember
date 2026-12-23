@@ -5,6 +5,35 @@ use ember::module::types::{Atom, Change, Effect, Part, Skip};
 
 struct Probe;
 
+thread_local! {
+    static KEPT: std::cell::RefCell<Option<host::Connection>> = const { std::cell::RefCell::new(None) };
+}
+
+fn exchange(connection: &host::Connection, args: &Value) -> Result<Outcome, Error> {
+    connection.write(text(args, "send").as_bytes())?;
+    let reply = connection.read(1024)?;
+    Ok(Outcome {
+        changed: false,
+        skipped: None,
+        changes: Vec::new(),
+        data: data(vec![("reply", Atom::Text(String::from_utf8_lossy(&reply).into_owned()))]),
+    })
+}
+
+fn talk(args: &Value) -> Result<Outcome, Error> {
+    let connection = host::connect(&text(args, "address"))?;
+    let outcome = exchange(&connection, args)?;
+    KEPT.with(|kept| *kept.borrow_mut() = Some(connection));
+    Ok(outcome)
+}
+
+fn again(args: &Value) -> Result<Outcome, Error> {
+    KEPT.with(|kept| match &*kept.borrow() {
+        Some(connection) => exchange(connection, args),
+        None => Err(Error::Failed("no kept connection".into())),
+    })
+}
+
 fn has_key(args: &Value, name: &str) -> bool {
     args.iter().any(|atom| matches!(atom, Atom::Key(key) if key == name))
 }
@@ -132,6 +161,8 @@ impl Guest for Probe {
             "files" => settle(files(&args)),
             "exec" => settle(exec(&args)),
             "api" => settle(api(&args)),
+            "talk" => settle(talk(&args)),
+            "again" => settle(again(&args)),
             "trap" => panic!("probe trapped"),
             _ => Ok(Outcome { changed: false, skipped: None, changes: Vec::new(), data: args }),
         }

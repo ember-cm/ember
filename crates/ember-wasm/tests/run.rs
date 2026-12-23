@@ -275,3 +275,91 @@ fn missing_or_altered_code_is_not_loaded() {
         .unwrap_err();
     assert!(error.contains("it is not loaded"), "{error}");
 }
+
+fn echo<S: std::io::Read + std::io::Write + Send + 'static>(mut stream: S) {
+    std::thread::spawn(move || {
+        let mut buffer = [0u8; 1024];
+        while let Ok(read) = stream.read(&mut buffer) {
+            if read == 0 || stream.write_all(&buffer[..read]).is_err() {
+                break;
+            }
+        }
+    });
+}
+
+fn echo_unix(listener: UnixListener) {
+    std::thread::spawn(move || listener.incoming().flatten().for_each(echo));
+}
+
+fn echo_tcp(listener: std::net::TcpListener) {
+    std::thread::spawn(move || listener.incoming().flatten().for_each(echo));
+}
+
+fn connects(addresses: &[&str]) -> Grants {
+    Grants {
+        connect: addresses
+            .iter()
+            .map(|address| (*address).to_owned())
+            .collect(),
+        ..Grants::default()
+    }
+}
+
+#[test]
+fn connections_reach_granted_unix_and_tcp_addresses() {
+    let mut host = Host::new();
+    let dir = tempfile::tempdir().unwrap();
+    let socket = dir.path().join("echo.sock");
+    let unix = UnixListener::bind(&socket).unwrap();
+    echo_unix(unix);
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = tcp.local_addr().unwrap().port();
+    echo_tcp(tcp);
+    let unix_address = socket.to_string_lossy().into_owned();
+    let tcp_address = format!("127.0.0.1:{port}");
+    for address in [&unix_address, &tcp_address] {
+        let args = map(&[("address", text(address)), ("send", text("ping"))]);
+        let reply = host
+            .run("talk", args.clone(), true, connects(&[address]))
+            .unwrap();
+        assert_eq!(field(&reply, "reply"), text("ping"));
+        let error = host
+            .run("talk", args, false, connects(&["127.0.0.1:1"]))
+            .unwrap_err();
+        assert!(error.contains("`connect` capability"), "{error}");
+    }
+    let sneaky = format!(
+        "{}/../{}/echo.sock",
+        dir.path().display(),
+        dir.path().file_name().unwrap().to_string_lossy()
+    );
+    let error = host
+        .run(
+            "talk",
+            map(&[("address", text(&sneaky)), ("send", text("x"))]),
+            false,
+            connects(&[&sneaky]),
+        )
+        .unwrap_err();
+    assert!(error.contains("without `.` or `..`"), "{error}");
+}
+
+#[test]
+fn a_kept_connection_works_only_while_the_task_grants_it() {
+    let mut host = Host::new();
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("127.0.0.1:{}", tcp.local_addr().unwrap().port());
+    echo_tcp(tcp);
+    let args = map(&[("address", text(&address)), ("send", text("one"))]);
+    host.run("talk", args, false, connects(&[&address]))
+        .unwrap();
+    let again = map(&[("send", text("two"))]);
+    let reply = host
+        .run("again", again.clone(), false, connects(&[&address]))
+        .unwrap();
+    assert_eq!(field(&reply, "reply"), text("two"));
+    let error = host
+        .run("again", again, false, Grants::default())
+        .unwrap_err();
+    assert!(error.contains("`connect` capability"), "{error}");
+}

@@ -15,7 +15,11 @@ use wasmtime::component::{Component, HasSelf, Linker};
 use wasmtime::{Config, Engine, Store};
 
 mod bindings {
-    wasmtime::component::bindgen!({ path: "wit", world: "module" });
+    wasmtime::component::bindgen!({
+        path: "wit",
+        world: "module",
+        with: { "ember:module/host.connection": crate::host::Connection },
+    });
 }
 
 use bindings::Module;
