@@ -182,22 +182,21 @@ pub(super) fn perform(
     let project = host.project.clone();
     if status == Status::Changed && !step.notifies.is_empty() {
         host.notified.extend(step.notifies.iter().copied());
-        if !options.check {
-            if let Some(connection) = host.connection.as_mut() {
-                if let Err(message) = pending(connection, &project, &step.notices, &[]) {
-                    problems.push(Problem::NotRemembered(message));
-                }
-            }
+        if !options.check
+            && let Some(connection) = host.connection.as_mut()
+            && let Err(message) = pending(connection, &project, &step.notices, &[])
+        {
+            problems.push(Problem::NotRemembered(message));
         }
     }
     if let (Some(info), false) = (&step.handler, status == Status::Failed) {
         host.notified.remove(&info.index);
         if !options.check {
             host.pending.retain(|entry| entry.notice != info.notice());
-            if let Some(connection) = host.connection.as_mut() {
-                if let Err(message) = pending(connection, &project, &[], &[info.notice()]) {
-                    problems.push(Problem::NotCleared(message));
-                }
+            if let Some(connection) = host.connection.as_mut()
+                && let Err(message) = pending(connection, &project, &[], &[info.notice()])
+            {
+                problems.push(Problem::NotCleared(message));
             }
         }
     }

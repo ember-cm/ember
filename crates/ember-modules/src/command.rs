@@ -373,10 +373,10 @@ mod tests {
         }
         assert!(from_node(&task).is_ok());
         let mut task = node("{argv: [mysql, pw]}");
-        if let Value::Map(entries) = &mut task.value {
-            if let Some(Value::List(items)) = entries.get_mut("argv").map(|n| &mut n.value) {
-                items[1].tag = Some(Tag::Secret);
-            }
+        if let Value::Map(entries) = &mut task.value
+            && let Some(Value::List(items)) = entries.get_mut("argv").map(|n| &mut n.value)
+        {
+            items[1].tag = Some(Tag::Secret);
         }
         let message = from_node(&task).unwrap_err().to_string();
         assert!(message.contains("visible to other users"), "{message}");

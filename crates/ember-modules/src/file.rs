@@ -38,13 +38,13 @@ pub struct Args {
 }
 
 pub fn from_node(node: &Node) -> Result<Args, Error> {
-    if let Value::Map(entries) = &node.value {
-        if let Some(dest) = entries.get("dest") {
-            return Err(
-                Error::new(dest.origin.clone(), "`file` has no argument `dest`")
-                    .hint("name the file or link with `path`"),
-            );
-        }
+    if let Value::Map(entries) = &node.value
+        && let Some(dest) = entries.get("dest")
+    {
+        return Err(
+            Error::new(dest.origin.clone(), "`file` has no argument `dest`")
+                .hint("name the file or link with `path`"),
+        );
     }
     let entries = fields(NAME, node, ARGUMENTS)?;
     let path_node = entries

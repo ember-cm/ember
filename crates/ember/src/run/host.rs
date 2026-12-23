@@ -56,10 +56,10 @@ impl Host {
                 problem.get_or_insert(error);
             }
         }
-        if let Some(connection) = self.connection.take() {
-            if let Err(error) = connection.close() {
-                problem.get_or_insert(error);
-            }
+        if let Some(connection) = self.connection.take()
+            && let Err(error) = connection.close()
+        {
+            problem.get_or_insert(error);
         }
         problem
     }
@@ -95,14 +95,14 @@ impl Host {
     pub(super) fn joins(&mut self, step: &Step) -> bool {
         let inside = |id: usize| step.frames.iter().any(|frame| frame.id == id);
         self.rescuing.retain(|id| inside(*id));
-        if let Some(Unwind::Reraise { frame, outer }) = &self.unwind {
-            if !inside(*frame) {
-                let outer = outer.clone();
-                self.unwind = None;
-                self.fail_at(&outer);
-                if self.connection.is_none() {
-                    return false;
-                }
+        if let Some(Unwind::Reraise { frame, outer }) = &self.unwind
+            && !inside(*frame)
+        {
+            let outer = outer.clone();
+            self.unwind = None;
+            self.fail_at(&outer);
+            if self.connection.is_none() {
+                return false;
             }
         }
         match self.unwind.clone() {
@@ -396,10 +396,10 @@ pub(super) fn review(plan: &Plan, hosts: &mut [Host], options: Options, width: u
         }
         host.pending.retain(|entry| !forget.contains(&entry.notice));
         let project = host.project.clone();
-        if let Some(connection) = host.connection.as_mut() {
-            if let Err(message) = pending(connection, &project, &[], &forget) {
-                problems.push((host.name.clone(), message));
-            }
+        if let Some(connection) = host.connection.as_mut()
+            && let Err(message) = pending(connection, &project, &[], &forget)
+        {
+            problems.push((host.name.clone(), message));
         }
     }
     if print {

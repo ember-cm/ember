@@ -17,10 +17,10 @@ impl Probe {
     fn touch(&self, path: &str) {
         self.touched.store(true, Ordering::Relaxed);
         let root = path.split(['.', '[']).next().unwrap_or(path);
-        if let Ok(mut roots) = self.roots.lock() {
-            if !roots.contains(root) {
-                roots.insert(root.to_owned());
-            }
+        if let Ok(mut roots) = self.roots.lock()
+            && !roots.contains(root)
+        {
+            roots.insert(root.to_owned());
         }
     }
 

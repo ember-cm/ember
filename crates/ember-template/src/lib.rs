@@ -691,10 +691,10 @@ fn undefined(origin: &Origin, missing: &[String], detail: Option<&str>) -> Error
         Some(name) => vec![name],
         None => missing.iter().map(String::as_str).collect(),
     };
-    if let [name] = names.as_slice() {
-        if let Some(hint) = renamed(name) {
-            return error.hint(hint);
-        }
+    if let [name] = names.as_slice()
+        && let Some(hint) = renamed(name)
+    {
+        return error.hint(hint);
     }
     match names.as_slice() {
         [] => error,

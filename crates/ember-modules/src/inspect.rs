@@ -104,13 +104,13 @@ pub fn stat_args(node: &Node) -> Result<StatArgs, Error> {
     if let Some(value) = entries.get("get_checksum") {
         args.checksum = flag(value, "get_checksum")?;
     }
-    if let Some(value) = entries.get("checksum_algorithm") {
-        if text(value, "checksum_algorithm")? != "sha256" {
-            return Err(Error::new(
-                value.origin.clone(),
-                "`checksum_algorithm` can only be `sha256`",
-            ));
-        }
+    if let Some(value) = entries.get("checksum_algorithm")
+        && text(value, "checksum_algorithm")? != "sha256"
+    {
+        return Err(Error::new(
+            value.origin.clone(),
+            "`checksum_algorithm` can only be `sha256`",
+        ));
     }
     Ok(args)
 }
@@ -420,12 +420,12 @@ fn matches(pattern: &[char], name: &[char]) -> bool {
             let mut hit = false;
             let mut index = 0;
             while let Some(c) = set.get(index) {
-                if set.get(index + 1) == Some(&'-') {
-                    if let Some(end) = set.get(index + 2) {
-                        hit |= (*c..=*end).contains(first);
-                        index += 3;
-                        continue;
-                    }
+                if set.get(index + 1) == Some(&'-')
+                    && let Some(end) = set.get(index + 2)
+                {
+                    hit |= (*c..=*end).contains(first);
+                    index += 3;
+                    continue;
                 }
                 hit |= c == first;
                 index += 1;

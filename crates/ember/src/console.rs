@@ -81,14 +81,13 @@ pub fn init(color: Color, verbose: bool) {
             loop {
                 std::thread::sleep(TICK);
                 let console = get();
-                if let Some(live) = &console.live {
-                    if let Ok(mut live) = live.lock() {
-                        if let Some(state) = live.as_mut() {
-                            state.frame = state.frame.wrapping_add(1);
-                            let mut out = std::io::stdout().lock();
-                            draw(console, &mut out, state);
-                        }
-                    }
+                if let Some(live) = &console.live
+                    && let Ok(mut live) = live.lock()
+                    && let Some(state) = live.as_mut()
+                {
+                    state.frame = state.frame.wrapping_add(1);
+                    let mut out = std::io::stdout().lock();
+                    draw(console, &mut out, state);
                 }
             }
         });

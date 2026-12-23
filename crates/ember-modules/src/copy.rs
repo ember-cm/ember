@@ -305,10 +305,13 @@ pub(crate) fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome,
     if write {
         data.push(("created", Data::Bool(meta.is_none())));
     }
-    if write && args.diff && meta.is_some() && !virtual_file {
-        if let Some(before) = before(&path) {
-            data.push(("before", Data::Str(before)));
-        }
+    if write
+        && args.diff
+        && meta.is_some()
+        && !virtual_file
+        && let Some(before) = before(&path)
+    {
+        data.push(("before", Data::Str(before)));
     }
     match overlay {
         Some(overlay) => {

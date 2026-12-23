@@ -353,12 +353,12 @@ fn open(args: &Args, view: Option<&Overlay>) -> Result<Opened, String> {
             fs::set_permissions(&path, fs::Permissions::from_mode(0o600))
                 .map_err(|error| format!("cannot protect `{}`: {error}", path.display()))?;
             let (hex, _) = download(&client, address, &shown, &mut file).map_err(hint)?;
-            if let Some(wanted) = wanted {
-                if wanted != hex {
-                    return Err(format!(
-                        "the download of {shown} has sha256 {hex}, but `checksum` expects {wanted}"
-                    ));
-                }
+            if let Some(wanted) = wanted
+                && wanted != hex
+            {
+                return Err(format!(
+                    "the download of {shown} has sha256 {hex}, but `checksum` expects {wanted}"
+                ));
             }
             Ok(Opened::Ready(Archive {
                 file,
@@ -432,10 +432,10 @@ fn same_file(entry: &mut impl Read, path: &Path, size: u64) -> io::Result<bool> 
 
 pub fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, String> {
     let view = overlay.as_deref();
-    if let Some(creates) = &args.creates {
-        if !matches!(look(Path::new(creates), view)?, Found::Missing) {
-            return Ok(Outcome::skipped(Text::new().path(creates).plain(" exists")));
-        }
+    if let Some(creates) = &args.creates
+        && !matches!(look(Path::new(creates), view)?, Found::Missing)
+    {
+        return Ok(Outcome::skipped(Text::new().path(creates).plain(" exists")));
     }
     let dest = PathBuf::from(&args.dest);
     match follow(&dest, view)? {

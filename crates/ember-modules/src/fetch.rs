@@ -275,12 +275,12 @@ pub(crate) fn download(
             .map_err(|error| format!("cannot write the download of {shown}: {error}"))?;
         size += read as u64;
     }
-    if let Some(length) = response.length {
-        if length != size {
-            return Err(format!(
-                "the download of {shown} stopped after {size} of {length} bytes"
-            ));
-        }
+    if let Some(length) = response.length
+        && length != size
+    {
+        return Err(format!(
+            "the download of {shown} stopped after {size} of {length} bytes"
+        ));
     }
     let hex = hasher
         .finalize()
@@ -355,12 +355,12 @@ pub(crate) fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome,
                 replaced = replace_with(&path, target, None, |file| {
                     let (hex, bytes) = download(&client, &args.url, &shown, file)
                         .map_err(|error| no_roots_hint(&error, args.ca_path.as_deref()))?;
-                    if let Some(wanted) = &expected {
-                        if *wanted != hex {
-                            return Err(format!(
-                                "the download of {shown} has sha256 {hex}, but `checksum` expects {wanted}"
-                            ));
-                        }
+                    if let Some(wanted) = &expected
+                        && *wanted != hex
+                    {
+                        return Err(format!(
+                            "the download of {shown} has sha256 {hex}, but `checksum` expects {wanted}"
+                        ));
                     }
                     let keep = current.as_ref() != Some(&hex);
                     got = Some((hex, bytes));

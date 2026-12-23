@@ -136,13 +136,13 @@ pub fn from_node(node: &Node) -> Result<Args, Error> {
         }
     };
     let marker = single("marker", DEFAULT_MARKER)?;
-    if !marker.contains("{mark}") {
-        if let Some(value) = entries.get("marker") {
-            return Err(Error::new(
-                value.origin.clone(),
-                "`marker` must contain {mark}, which becomes BEGIN and END",
-            ));
-        }
+    if !marker.contains("{mark}")
+        && let Some(value) = entries.get("marker")
+    {
+        return Err(Error::new(
+            value.origin.clone(),
+            "`marker` must contain {mark}, which becomes BEGIN and END",
+        ));
     }
     let begin = marker.replace("{mark}", &single("marker_begin", "BEGIN")?);
     let end = marker.replace("{mark}", &single("marker_end", "END")?);

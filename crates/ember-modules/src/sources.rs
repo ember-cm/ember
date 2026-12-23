@@ -223,16 +223,16 @@ fn run_in(
                     .flatten()
                     .is_some_and(|content| has(&content))
             });
-        if let Some(path) = elsewhere {
-            if before.as_deref().is_none_or(|content| !has(content)) {
-                return Ok(Outcome {
-                    changed: false,
-                    failed: false,
-                    skipped: None,
-                    changes: Vec::new(),
-                    data: data(args, &shown(root, &path), false),
-                });
-            }
+        if let Some(path) = elsewhere
+            && before.as_deref().is_none_or(|content| !has(content))
+        {
+            return Ok(Outcome {
+                changed: false,
+                failed: false,
+                skipped: None,
+                changes: Vec::new(),
+                data: data(args, &shown(root, &path), false),
+            });
         }
         match &before {
             Some(content) if has(content) => {}
@@ -266,18 +266,19 @@ fn run_in(
                 ));
             }
         }
-        if let Ok(meta) = fs::metadata(&target) {
-            if meta.mode() & 0o7777 != args.mode && writes.is_empty() {
-                changes.push(Change::update(
-                    "change",
-                    Text::new().path(shown(root, &target)).detail(format!(
-                        "mode {:04o} -> {:04o}",
-                        meta.mode() & 0o7777,
-                        args.mode
-                    )),
-                ));
-                writes.push((target.clone(), before.clone(), None));
-            }
+        if let Ok(meta) = fs::metadata(&target)
+            && meta.mode() & 0o7777 != args.mode
+            && writes.is_empty()
+        {
+            changes.push(Change::update(
+                "change",
+                Text::new().path(shown(root, &target)).detail(format!(
+                    "mode {:04o} -> {:04o}",
+                    meta.mode() & 0o7777,
+                    args.mode
+                )),
+            ));
+            writes.push((target.clone(), before.clone(), None));
         }
     } else {
         for path in source_files(root) {

@@ -583,17 +583,17 @@ pub(crate) fn user_on(host: &Host, args: &UserArgs, check: bool) -> Result<Outco
     let current = passwd(host, &args.name)?;
     let groups = Groups::read(host)?;
     let mut changes = Vec::new();
-    if let Some(wanted) = &args.groups {
-        if !check {
-            if let Some(missing) = wanted.iter().find(|group| groups.gid(group).is_none()) {
-                return Err(format!("the group `{missing}` does not exist"));
-            }
-        }
+    if let Some(wanted) = &args.groups
+        && !check
+        && let Some(missing) = wanted.iter().find(|group| groups.gid(group).is_none())
+    {
+        return Err(format!("the group `{missing}` does not exist"));
     }
-    if let Some(group) = &args.group {
-        if !check && groups.gid(group).is_none() {
-            return Err(format!("the group `{group}` does not exist"));
-        }
+    if let Some(group) = &args.group
+        && !check
+        && groups.gid(group).is_none()
+    {
+        return Err(format!("the group `{group}` does not exist"));
     }
     let mut set_password = false;
     match (&current, args.present) {
@@ -646,19 +646,19 @@ pub(crate) fn user_on(host: &Host, args: &UserArgs, check: bool) -> Result<Outco
                         .detail(format!("{} -> {uid}", found.uid)),
                 ));
             }
-            if let Some(group) = &args.group {
-                if groups.gid(group) != Some(found.gid) {
-                    command.extend(["--gid".to_owned(), group.clone()]);
-                    let was = groups
-                        .name(found.gid)
-                        .map_or_else(|| found.gid.to_string(), str::to_owned);
-                    changes.push(Change::update(
-                        "change",
-                        Text::new()
-                            .plain("the primary group")
-                            .detail(format!("{was} -> {group}")),
-                    ));
-                }
+            if let Some(group) = &args.group
+                && groups.gid(group) != Some(found.gid)
+            {
+                command.extend(["--gid".to_owned(), group.clone()]);
+                let was = groups
+                    .name(found.gid)
+                    .map_or_else(|| found.gid.to_string(), str::to_owned);
+                changes.push(Change::update(
+                    "change",
+                    Text::new()
+                        .plain("the primary group")
+                        .detail(format!("{was} -> {group}")),
+                ));
             }
             if let Some(wanted) = &args.groups {
                 let primary = groups.name(found.gid).map(str::to_owned);
@@ -764,14 +764,12 @@ pub(crate) fn user_on(host: &Host, args: &UserArgs, check: bool) -> Result<Outco
     }
     if set_password {
         changes.push(Change::update("set", "the password"));
-        if !check {
-            if let Some(hash) = &args.password {
-                host.call(
-                    "chpasswd",
-                    &["--encrypted".to_owned()],
-                    Some(&format!("{}:{hash}\n", args.name)),
-                )?;
-            }
+        if !check && let Some(hash) = &args.password {
+            host.call(
+                "chpasswd",
+                &["--encrypted".to_owned()],
+                Some(&format!("{}:{hash}\n", args.name)),
+            )?;
         }
     }
     let after = if check || !args.present {

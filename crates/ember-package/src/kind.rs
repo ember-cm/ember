@@ -123,13 +123,13 @@ pub fn spec(node: &Node, path: &str) -> Result<Arg, Error> {
         _ => &[],
     };
     for key in ["of", "values", "fields"] {
-        if let Some(found) = entries.get(key) {
-            if !allowed.contains(&key) {
-                return Err(Error::new(
-                    found.origin.clone(),
-                    format!("`{key}` does not apply to type `{name}`"),
-                ));
-            }
+        if let Some(found) = entries.get(key)
+            && !allowed.contains(&key)
+        {
+            return Err(Error::new(
+                found.origin.clone(),
+                format!("`{key}` does not apply to type `{name}`"),
+            ));
         }
     }
     let kind = match name {

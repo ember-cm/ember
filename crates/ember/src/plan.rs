@@ -259,10 +259,10 @@ pub struct Problems {
 impl Problems {
     fn add(&mut self, message: String, host: Option<&str>) {
         let hosts = self.found.entry(message).or_default();
-        if let Some(host) = host {
-            if !hosts.iter().any(|known| known == host) {
-                hosts.push(host.to_owned());
-            }
+        if let Some(host) = host
+            && !hosts.iter().any(|known| known == host)
+        {
+            hosts.push(host.to_owned());
         }
     }
 
@@ -676,10 +676,10 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
             )),
         }
     }
-    if [ASSERT, DEBUG, FAIL].contains(&task.module.as_str()) {
-        if let Err(error) = action_args(&task.module, &task.args) {
-            errors.push(error);
-        }
+    if [ASSERT, DEBUG, FAIL].contains(&task.module.as_str())
+        && let Err(error) = action_args(&task.module, &task.args)
+    {
+        errors.push(error);
     }
     if task.module == META {
         match &task.args.value {
@@ -694,23 +694,22 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
             )),
         }
     }
-    if step.items.is_none() {
-        if let Some(control) = task.keywords.get("loop_control") {
-            errors.push(Error::new(
-                control.origin.clone(),
-                "`loop_control` needs `loop`",
-            ));
-        }
+    if step.items.is_none()
+        && let Some(control) = task.keywords.get("loop_control")
+    {
+        errors.push(Error::new(
+            control.origin.clone(),
+            "`loop_control` needs `loop`",
+        ));
     }
-    if let Some(register) = &step.register {
-        if builtins::NAMES.contains(&register.as_str()) || *register == step.loop_var {
-            if let Some(node) = task.keywords.get("register") {
-                errors.push(Error::new(
-                    node.origin.clone(),
-                    format!("`{register}` cannot be registered: the name is taken"),
-                ));
-            }
-        }
+    if let Some(register) = &step.register
+        && (builtins::NAMES.contains(&register.as_str()) || *register == step.loop_var)
+        && let Some(node) = task.keywords.get("register")
+    {
+        errors.push(Error::new(
+            node.origin.clone(),
+            format!("`{register}` cannot be registered: the name is taken"),
+        ));
     }
     step.run_as = privilege.user(&task.origin);
     step.check_mode = privilege.check_mode;
@@ -734,16 +733,16 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
             ));
         }
     }
-    if let Some(own) = task.keywords.get("environment") {
-        if !ember_modules::command::RUNNERS.contains(&task.module.as_str()) {
-            errors.push(Error::new(
-                own.origin.clone(),
-                format!(
-                    "`environment` only applies to `command` and `shell`, not `{}`",
-                    task.module
-                ),
-            ));
-        }
+    if let Some(own) = task.keywords.get("environment")
+        && !ember_modules::command::RUNNERS.contains(&task.module.as_str())
+    {
+        errors.push(Error::new(
+            own.origin.clone(),
+            format!(
+                "`environment` only applies to `command` and `shell`, not `{}`",
+                task.module
+            ),
+        ));
     }
     if ember_modules::command::RUNNERS.contains(&task.module.as_str())
         && !privilege.environment.is_empty()
@@ -1064,10 +1063,10 @@ fn check_item(
                 } else if ember_modules::AVAILABLE.contains(&step.module.as_str()) {
                     if let Err(error) = ember_modules::prepare(&step.module, &args) {
                         report(error);
-                    } else if step.module == ember_modules::unpack::NAME {
-                        if let Err(error) = crate::transfer::locate_archive(step, &args) {
-                            report(error);
-                        }
+                    } else if step.module == ember_modules::unpack::NAME
+                        && let Err(error) = crate::transfer::locate_archive(step, &args)
+                    {
+                        report(error);
                     }
                 }
             }
@@ -1521,16 +1520,16 @@ fn check_action(
     report: &mut impl FnMut(Error),
 ) {
     for key in ["msg", "fail_msg", "success_msg"] {
-        if let Some(node) = action_field(step, key) {
-            if let Err(error) = templar.render(node) {
-                report(error);
-            }
-        }
-    }
-    if let Some(var) = action_field(step, "var") {
-        if let Err(error) = templar.render(&expression(var)) {
+        if let Some(node) = action_field(step, key)
+            && let Err(error) = templar.render(node)
+        {
             report(error);
         }
+    }
+    if let Some(var) = action_field(step, "var")
+        && let Err(error) = templar.render(&expression(var))
+    {
+        report(error);
     }
     let message = |templar: &Templar<'_>, key: &str| {
         action_field(step, key).and_then(|node| match templar.render(node) {

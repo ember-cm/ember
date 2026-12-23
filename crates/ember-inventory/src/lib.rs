@@ -129,10 +129,10 @@ impl Inventory {
         let mut pending: Vec<&str> = entry.groups.iter().map(String::as_str).collect();
         pending.push(ALL);
         while let Some(name) = pending.pop() {
-            if found.insert(name) {
-                if let Some(group) = self.groups.get(name) {
-                    pending.extend(group.parents.iter().map(String::as_str));
-                }
+            if found.insert(name)
+                && let Some(group) = self.groups.get(name)
+            {
+                pending.extend(group.parents.iter().map(String::as_str));
             }
         }
         let mut groups: Vec<&str> = found.into_iter().collect();
@@ -237,25 +237,25 @@ impl Inventory {
                     ));
                 }
             }
-            if let Some(entry) = self.groups.get_mut(group) {
-                if !entry.hosts.contains(&name) {
-                    entry.hosts.push(name);
-                }
+            if let Some(entry) = self.groups.get_mut(group)
+                && !entry.hosts.contains(&name)
+            {
+                entry.hosts.push(name);
             }
         }
         Ok(())
     }
 
     fn link(&mut self, parent: &str, child: &str) {
-        if let Some(group) = self.groups.get_mut(child) {
-            if !group.parents.iter().any(|p| p == parent) {
-                group.parents.push(parent.to_owned());
-            }
+        if let Some(group) = self.groups.get_mut(child)
+            && !group.parents.iter().any(|p| p == parent)
+        {
+            group.parents.push(parent.to_owned());
         }
-        if let Some(group) = self.groups.get_mut(parent) {
-            if !group.children.iter().any(|c| c == child) {
-                group.children.push(child.to_owned());
-            }
+        if let Some(group) = self.groups.get_mut(parent)
+            && !group.children.iter().any(|c| c == child)
+        {
+            group.children.push(child.to_owned());
         }
     }
 

@@ -90,23 +90,21 @@ impl Object for Lazy {
         }
         let name = key.as_str()?;
         let found = self.child(Part::Key(name.to_owned()));
-        if found.is_none() {
-            if let Some(core) = self.core.upgrade() {
-                if let Some(Value::Map(entries)) = self.node(&core).map(|node| &node.value) {
-                    if !entries.contains_key(name) {
-                        let keys: Vec<String> = entries
-                            .keys()
-                            .take(8)
-                            .map(|key| format!("`{key}`"))
-                            .collect();
-                        core.probe.miss(format!(
-                            "`{}` has no `{name}`; it has {}",
-                            shown(&self.path),
-                            keys.join(", ")
-                        ));
-                    }
-                }
-            }
+        if found.is_none()
+            && let Some(core) = self.core.upgrade()
+            && let Some(Value::Map(entries)) = self.node(&core).map(|node| &node.value)
+            && !entries.contains_key(name)
+        {
+            let keys: Vec<String> = entries
+                .keys()
+                .take(8)
+                .map(|key| format!("`{key}`"))
+                .collect();
+            core.probe.miss(format!(
+                "`{}` has no `{name}`; it has {}",
+                shown(&self.path),
+                keys.join(", ")
+            ));
         }
         found
     }

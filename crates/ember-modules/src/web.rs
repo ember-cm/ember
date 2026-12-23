@@ -253,14 +253,15 @@ pub fn from_node(node: &Node) -> Result<Args, Error> {
             Some(bytes)
         }
     };
-    if body.is_some() && ["GET", "HEAD"].contains(&method.as_str()) {
-        if let Some(value) = entries.get("body") {
-            return Err(Error::new(
-                value.origin.clone(),
-                format!("a {method} request carries no `body`"),
-            )
-            .hint("set `method: POST` or another method that sends a body"));
-        }
+    if body.is_some()
+        && ["GET", "HEAD"].contains(&method.as_str())
+        && let Some(value) = entries.get("body")
+    {
+        return Err(Error::new(
+            value.origin.clone(),
+            format!("a {method} request carries no `body`"),
+        )
+        .hint("set `method: POST` or another method that sends a body"));
     }
     let status_code = match entries.get("status_code") {
         None => vec![200],
@@ -392,10 +393,10 @@ pub fn run(args: &Args, check: bool) -> Result<Outcome, String> {
         .unwrap_or_default()
         .trim()
         .to_ascii_lowercase();
-    if media == "application/json" || media.ends_with("+json") {
-        if let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&answer.body) {
-            entries.push(("json", data(&parsed)));
-        }
+    if (media == "application/json" || media.ends_with("+json"))
+        && let Ok(parsed) = serde_json::from_slice::<serde_json::Value>(&answer.body)
+    {
+        entries.push(("json", data(&parsed)));
     }
     if args.return_content || !expected {
         entries.push((

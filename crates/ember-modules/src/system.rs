@@ -390,28 +390,28 @@ fn sysctl_in(args: &SysctlArgs, check: bool, proc: &Path) -> Result<Outcome, Str
         });
         changed = true;
     }
-    if let (true, Some(value)) = (args.present, &args.value) {
-        if (file_changed && args.reload) || args.set {
-            let live = proc.join(args.name.replace('.', "/"));
-            let now = fs::read_to_string(&live)
-                .map_err(|_| format!("the kernel has no setting `{}`", args.name))?;
-            let now = now.split_whitespace().collect::<Vec<_>>().join(" ");
-            if now != value.split_whitespace().collect::<Vec<_>>().join(" ") {
-                if !check {
-                    fs::write(&live, value).map_err(|error| {
-                        become_hint(&format!("cannot set `{}`: {error}", args.name))
-                    })?;
-                }
-                changes.push(Change::update(
-                    "apply",
-                    Text::new()
-                        .name(&args.name)
-                        .plain(" = ")
-                        .name(value)
-                        .detail(format!("was {now}")),
-                ));
-                changed = true;
+    if let (true, Some(value)) = (args.present, &args.value)
+        && ((file_changed && args.reload) || args.set)
+    {
+        let live = proc.join(args.name.replace('.', "/"));
+        let now = fs::read_to_string(&live)
+            .map_err(|_| format!("the kernel has no setting `{}`", args.name))?;
+        let now = now.split_whitespace().collect::<Vec<_>>().join(" ");
+        if now != value.split_whitespace().collect::<Vec<_>>().join(" ") {
+            if !check {
+                fs::write(&live, value).map_err(|error| {
+                    become_hint(&format!("cannot set `{}`: {error}", args.name))
+                })?;
             }
+            changes.push(Change::update(
+                "apply",
+                Text::new()
+                    .name(&args.name)
+                    .plain(" = ")
+                    .name(value)
+                    .detail(format!("was {now}")),
+            ));
+            changed = true;
         }
     }
     Ok(Outcome {
