@@ -50,14 +50,6 @@ pub enum Source {
 
 const KEEP_CACHED: std::time::Duration = std::time::Duration::from_secs(7 * 24 * 3600);
 
-fn cache_dir() -> Option<PathBuf> {
-    let base = std::env::var_os("XDG_CACHE_HOME")
-        .filter(|value| !value.is_empty())
-        .map(PathBuf::from)
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))?;
-    Some(base.join("ember/files"))
-}
-
 enum Opened {
     Ready(Archive),
     Unknown(Text),
@@ -65,7 +57,7 @@ enum Opened {
 }
 
 fn cached(sha256: &str, name: &str) -> Result<Opened, String> {
-    let dir = cache_dir().ok_or("the agent has no HOME for its cache")?;
+    let dir = crate::cache("files")?;
     let path = dir.join(sha256);
     let mut file = match fs::File::open(&path) {
         Ok(file) => file,

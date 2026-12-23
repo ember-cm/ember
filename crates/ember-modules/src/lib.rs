@@ -1,5 +1,6 @@
 //! Modules that Ember's agent runs on hosts.
 
+pub mod access;
 pub mod accounts;
 pub mod apt;
 pub mod args;
@@ -21,6 +22,7 @@ pub mod unpack;
 pub mod web;
 
 use std::fmt;
+use std::path::PathBuf;
 
 use ember_model::{Error, Node, Shape};
 use ember_protocol::{Change, Data, Packed, Reply, Skip, Text, from_body, to_body};
@@ -319,6 +321,15 @@ struct Assumed {
     lists: apt::Lists,
 }
 
+pub fn cache(kind: &str) -> Result<PathBuf, String> {
+    std::env::var_os("XDG_CACHE_HOME")
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
+        .map(|base| base.join("ember").join(kind))
+        .ok_or_else(|| "there is no HOME for the Ember cache".to_owned())
+}
+
 #[derive(Debug, Default)]
 pub struct Session {
     assumed: Assumed,
@@ -338,6 +349,14 @@ impl Session {
 
     pub fn forget(&mut self) {
         self.assumed = Assumed::default();
+    }
+
+    pub fn take_files(&mut self) -> file::Overlay {
+        std::mem::take(&mut self.assumed.files)
+    }
+
+    pub fn restore_files(&mut self, files: file::Overlay) {
+        self.assumed.files = files;
     }
 }
 

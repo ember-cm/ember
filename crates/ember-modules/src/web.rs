@@ -451,25 +451,59 @@ fn over_socket(args: &Args, socket: &str, shown: &str) -> Result<Answer, String>
         ),
         None => (rest, "/"),
     };
+    exchange(
+        &Exchange {
+            socket,
+            method: &args.method,
+            host,
+            path,
+            headers: &args.headers,
+            body: args.body.as_deref(),
+            timeout: args.timeout,
+        },
+        &args.url,
+        shown,
+    )
+}
+
+pub(crate) struct Exchange<'a> {
+    pub(crate) socket: &'a str,
+    pub(crate) method: &'a str,
+    pub(crate) host: &'a str,
+    pub(crate) path: &'a str,
+    pub(crate) headers: &'a [(String, String)],
+    pub(crate) body: Option<&'a [u8]>,
+    pub(crate) timeout: u64,
+}
+
+pub(crate) fn exchange(exchange: &Exchange<'_>, url: &str, shown: &str) -> Result<Answer, String> {
+    let Exchange {
+        socket,
+        method,
+        host,
+        path,
+        headers,
+        body,
+        timeout,
+    } = *exchange;
     let failed = |error: std::io::Error| format!("cannot reach {shown} through {socket}: {error}");
     let mut stream = UnixStream::connect(socket).map_err(failed)?;
-    let limit = Some(Duration::from_secs(args.timeout));
+    let limit = Some(Duration::from_secs(timeout));
     stream.set_read_timeout(limit).map_err(failed)?;
     stream.set_write_timeout(limit).map_err(failed)?;
     let mut request = format!(
-        "{} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nUser-Agent: ember/{}\r\n",
-        args.method,
+        "{method} {path} HTTP/1.1\r\nHost: {host}\r\nConnection: close\r\nUser-Agent: ember/{}\r\n",
         env!("CARGO_PKG_VERSION")
     );
-    for (name, value) in &args.headers {
+    for (name, value) in headers {
         request.push_str(&format!("{name}: {value}\r\n"));
     }
-    if let Some(body) = &args.body {
+    if let Some(body) = body {
         request.push_str(&format!("Content-Length: {}\r\n", body.len()));
     }
     request.push_str("\r\n");
     stream.write_all(request.as_bytes()).map_err(failed)?;
-    if let Some(body) = &args.body {
+    if let Some(body) = body {
         stream.write_all(body).map_err(failed)?;
     }
     let mut raw = Vec::new();
@@ -477,7 +511,7 @@ fn over_socket(args: &Args, socket: &str, shown: &str) -> Result<Answer, String>
         .take(ANSWER_LIMIT + 64 * 1024)
         .read_to_end(&mut raw)
         .map_err(failed)?;
-    parse_answer(&raw, &args.url, args.method == "HEAD")
+    parse_answer(&raw, url, method == "HEAD")
         .ok_or_else(|| format!("{shown} sent an answer that is not HTTP"))
 }
 
