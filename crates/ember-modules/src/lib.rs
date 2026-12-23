@@ -52,17 +52,25 @@ pub const AVAILABLE: &[&str] = &[
 
 pub const PLANNED: &[&str] = &["deb822_repository", "lineinfile", "reboot"];
 
-pub fn shape(name: &str) -> Shape {
-    if !AVAILABLE.contains(&name) {
-        return Shape::Unknown;
-    }
-    let mut fields = vec![
+fn common() -> Vec<(&'static str, Shape)> {
+    vec![
         ("changed", Shape::Unknown),
         ("failed", Shape::Unknown),
         ("skipped", Shape::Unknown),
         ("skip_reason", Shape::Unknown),
         ("msg", Shape::Unknown),
-    ];
+    ]
+}
+
+pub fn external_shape(fields: Vec<(String, Shape)>) -> Shape {
+    Shape::map(common()).with(fields)
+}
+
+pub fn shape(name: &str) -> Shape {
+    if !AVAILABLE.contains(&name) {
+        return Shape::Unknown;
+    }
+    let mut fields = common();
     let lines = || Shape::List(Box::new(Shape::Unknown));
     match name {
         command::NAME | command::SHELL => fields.extend([

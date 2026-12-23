@@ -388,6 +388,7 @@ dependencies = [
  "ember-inventory",
  "ember-model",
  "ember-modules",
+ "ember-package",
  "ember-playbook",
  "ember-protocol",
  "ember-template",
@@ -442,6 +443,15 @@ dependencies = [
  "tar",
  "tempfile",
  "ureq",
+]
+
+[[package]]
+name = "ember-package"
+version = "0.0.0"
+dependencies = [
+ "ember-model",
+ "ember-yaml",
+ "tempfile",
 ]
 
 [[package]]

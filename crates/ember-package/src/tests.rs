@@ -1,0 +1,277 @@
+use ember_model::{Node, Shape, Tag, Value};
+
+use crate::{Kind, Packages, Piece, manifest};
+
+const MYSQL: &str = r#"
+package: mysql
+version: 0.1.0
+interface: 1
+modules:
+  user:
+    args:
+      name: str
+      host: {type: str, default: localhost}
+      password: {type: str, secret: true, optional: true}
+      priv: {type: map, of: str, optional: true}
+      state: {type: enum, values: [present, absent], default: present}
+      login_unix_socket: {type: path, default: /run/mysqld/mysqld.sock}
+      login_port: {type: int, default: 3306}
+      grants: {type: list, of: {type: map, fields: {target: str, what: {type: list, of: str}}}, optional: true}
+    result:
+      user: str
+      roles: {type: list, of: str}
+    capabilities:
+      connect: ["{login_unix_socket}", "127.0.0.1:{login_port}"]
+      read: [/etc/mysql/**]
+  db:
+    args:
+      name: str
+"#;
+
+fn yaml(text: &str) -> Node {
+    ember_yaml::load(text, "module.yml").unwrap()
+}
+
+fn error(text: &str) -> String {
+    manifest(&yaml(text))
+        .unwrap_err()
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn with_user(args: &str) -> String {
+    format!("package: p\nversion: 1.0.0\ninterface: 1\nmodules:\n  m:\n    args:\n{args}")
+}
+
+#[test]
+fn reads_a_manifest_with_types_results_and_capabilities() {
+    let found = manifest(&yaml(MYSQL)).unwrap();
+    assert_eq!(found.package, "mysql");
+    let user = &found.modules["user"];
+    assert_eq!(user.args.len(), 8);
+    assert_eq!(
+        user.shape(),
+        vec![
+            ("user".to_owned(), Shape::Unknown),
+            ("roles".to_owned(), Shape::List(Box::new(Shape::Unknown))),
+        ]
+    );
+    assert_eq!(
+        user.capabilities.connect[0].pieces,
+        vec![Piece::Arg("login_unix_socket".to_owned())]
+    );
+    assert_eq!(
+        user.capabilities.connect[1].pieces,
+        vec![
+            Piece::Text("127.0.0.1:".to_owned()),
+            Piece::Arg("login_port".to_owned())
+        ]
+    );
+    assert!(matches!(&user.args[7].1.kind, Kind::List(item) if matches!(**item, Kind::Fields(_))));
+}
+
+#[test]
+fn checks_task_arguments_and_fills_in_defaults() {
+    let found = manifest(&yaml(MYSQL)).unwrap();
+    let user = &found.modules["user"];
+    let check = |args: &str| user.check("mysql.user", &yaml(args));
+    let checked = check("{name: app, password: hunter2}").unwrap();
+    let Value::Map(entries) = checked.value else {
+        panic!("not a map")
+    };
+    assert_eq!(entries["host"].value, Value::Str("localhost".to_owned()));
+    assert_eq!(entries["state"].value, Value::Str("present".to_owned()));
+    assert_eq!(entries["password"].tag, Some(Tag::Secret));
+    assert!(!entries.contains_key("priv"));
+
+    let message = |args: &str| check(args).unwrap_err().to_string();
+    assert!(message("{host: x}").contains("`mysql.user` needs `name`"));
+    assert!(
+        message("{name: a, nmae: b}")
+            .contains("has no argument `nmae`\n  hint: did you mean `name`?")
+    );
+    assert!(message("{name: 1}").contains("`name` must be text\n  hint: quote it"));
+    assert!(
+        message("{name: a, state: presnt}")
+            .contains("must be one of present, absent\n  hint: did you mean `present`?")
+    );
+    assert!(
+        message("{name: a, login_port: '3306'}")
+            .contains("must be a whole number\n  hint: remove the quotes")
+    );
+    assert!(message("{name: a, login_unix_socket: run/x}").contains("must be an absolute path"));
+    assert!(message("{name: a, priv: {db: 1}}").contains("`priv.db` must be text"));
+    assert!(
+        message("{name: a, grants: [{target: x, wat: []}]}")
+            .contains("`grants[0]` has no field `wat`\n  hint: did you mean `what`?")
+    );
+    assert!(message("{name: a, grants: [{what: [x]}]}").contains("`grants[0]` needs `target`"));
+    assert!(message("[name]").contains("`mysql.user` needs a map of arguments"));
+    assert!(
+        found.modules["db"]
+            .check("mysql.db", &yaml("{name: x}"))
+            .is_ok()
+    );
+}
+
+#[test]
+fn explains_mistakes_in_manifests() {
+    assert!(
+        error(&with_user("      a: bol\n"))
+            .contains("unknown type `bol`\n  hint: did you mean `bool`?")
+    );
+    assert!(
+        error(&with_user("      a: list\n"))
+            .contains("`list` needs the long form, such as `{type: list, of: str}`")
+    );
+    assert!(
+        error(&with_user("      a: {type: int, default: x}\n"))
+            .contains("`modules.m.args.a.default` must be a whole number")
+    );
+    assert!(
+        error(&with_user(
+            "      a: {type: str, default: x, optional: true}\n"
+        ))
+        .contains("has a `default`, so it is optional already")
+    );
+    assert!(
+        error(&with_user(
+            "      a: {type: list, of: {type: str, default: x}}\n"
+        ))
+        .contains("takes only a type")
+    );
+    assert!(
+        error(&with_user("      a: {type: str, values: [x]}\n"))
+            .contains("`values` does not apply to type `str`")
+    );
+    assert!(
+        error(&with_user("      a: {type: enum, values: [x, x]}\n"))
+            .contains("`x` is listed twice")
+    );
+    assert!(
+        error(&with_user("      a: {typ: str}\n"))
+            .contains("has no setting `typ`\n  hint: did you mean `type`?")
+    );
+    assert!(error(&with_user("      A: str\n")).contains("`A` is not valid as an argument name"));
+    assert!(
+        error("package: p\nversion: '1.0'\ninterface: 1\nmodules: {m: {}}\n")
+            .contains("`version` must look like `1.2.3`")
+    );
+    assert!(
+        error("package: p\nversion: 1.0\ninterface: 1\nmodules: {m: {}}\n")
+            .contains("`version` must be text\n  hint: quote it")
+    );
+    assert!(
+        error("package: p\nversion: 1.0.0\ninterface: 2\nmodules: {m: {}}\n")
+            .contains("needs interface 2, and this Ember supports interface 1")
+    );
+    assert!(
+        error(
+            "package: p\nversion: 1.0.0\ninterface: 1\nmodules: {m: {result: {changed: bool}}}\n"
+        )
+        .contains("`changed` is set by Ember")
+    );
+    assert!(
+        error("package: p\nversion: 1.0.0\ninterface: 1\nmodules: {}\n")
+            .contains("`modules` must not be empty")
+    );
+}
+
+#[test]
+fn capabilities_refer_only_to_complete_scalar_arguments() {
+    let caps =
+        |args: &str, caps: &str| error(&format!("{}    capabilities:\n{caps}", with_user(args)));
+    assert!(caps("      dir: path\n", "      read: [\"{dirr}/x\"]\n").contains("`{dirr}` in `modules.m.capabilities.read` is not an argument of this module\n  hint: did you mean `dir`?"));
+    assert!(
+        caps(
+            "      dir: {type: path, optional: true}\n",
+            "      read: [\"{dir}\"]\n"
+        )
+        .contains("refers to an optional argument\n  hint: give `dir` a default")
+    );
+    assert!(
+        caps(
+            "      dirs: {type: list, of: path}\n",
+            "      read: [\"{dirs}\"]\n"
+        )
+        .contains("must be an argument of type str, int, path or enum")
+    );
+    assert!(
+        caps("      dir: str\n", "      read: [\"{dir}/x\"]\n")
+            .contains("must be an absolute path")
+    );
+    assert!(caps("      a: str\n", "      read: [etc/x]\n").contains("must be an absolute path"));
+    assert!(
+        caps(
+            "      port: str\n",
+            "      connect: [\"localhost:{port}\"]\n"
+        )
+        .contains("must be `host:port` or a socket path")
+    );
+    assert!(
+        caps("      a: str\n", "      connect: [localhost]\n")
+            .contains("must be `host:port` or a socket path")
+    );
+    assert!(
+        caps("      a: str\n", "      run: [\"docker {a}\"]\n")
+            .contains("takes plain command prefixes")
+    );
+    assert!(caps("      a: str\n", "      exec: [x]\n").contains("has no setting `exec`"));
+    let ok = format!(
+        "{}    capabilities:\n      run: [docker compose]\n      run_while_checking: [docker compose ps]\n      api: [/var/run/docker.sock]\n      connect: [\"db.local:5432\"]\n",
+        with_user("      a: str\n")
+    );
+    let found = manifest(&yaml(&ok)).unwrap();
+    let caps = &found.modules["m"].capabilities;
+    assert_eq!(
+        caps.run,
+        vec![vec!["docker".to_owned(), "compose".to_owned()]]
+    );
+    assert_eq!(caps.run_while_checking[0].len(), 3);
+}
+
+#[test]
+fn projects_list_packages_by_namespace() {
+    let root = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(root.path().join("modules/mysql")).unwrap();
+    std::fs::write(root.path().join("modules/mysql/module.yml"), MYSQL).unwrap();
+    let settings = |text: &str| Packages::from_settings(root.path(), &yaml(text));
+    let packages = settings("{db: {path: modules/mysql}}").unwrap();
+    let origin = yaml("x").origin;
+    assert_eq!(packages.resolve("db.user", &origin).unwrap().name, "user");
+    let message = |name: &str| packages.resolve(name, &origin).unwrap_err().to_string();
+    assert!(
+        message("dv.user")
+            .contains("no package is set up as `dv`\n  hint: did you mean `db.user`?")
+    );
+    assert!(message("docker.compose").contains(
+        "hint: add it to ember.yml, for example `modules: {docker: {path: modules/docker}}`"
+    ));
+    assert!(message("db.usr").contains(
+        "package `mysql` (modules/mysql) has no module `usr`\n  hint: did you mean `db.user`?"
+    ));
+
+    let errors = |text: &str| {
+        settings(text)
+            .unwrap_err()
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    assert!(
+        errors("{db: {source: github.com/x/y, version: '1'}}")
+            .contains("`source` is not supported yet")
+    );
+    assert!(errors("{db: {path: /abs}}").contains("must be relative to the project"));
+    assert!(
+        errors("{db: {path: modules/none}}")
+            .contains("modules/none/module.yml:0:0: cannot read the package manifest")
+    );
+    assert!(
+        errors("{Db: {path: modules/mysql}}").contains("`Db` is not valid as a namespace name")
+    );
+    assert!(errors("[x]").contains("`modules` must be a map of namespaces to packages"));
+}

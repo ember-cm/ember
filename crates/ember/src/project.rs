@@ -2,6 +2,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use ember_model::Value;
+use ember_package::Packages;
 
 pub const FILE: &str = "ember.yml";
 
@@ -9,6 +10,7 @@ pub const FILE: &str = "ember.yml";
 pub struct Project {
     pub id: String,
     pub root: PathBuf,
+    pub modules: Packages,
 }
 
 pub fn find(playbook: &Path) -> Result<Project, String> {
@@ -40,7 +42,18 @@ fn load(path: &Path, root: &Path) -> Result<Project, String> {
         ));
     };
     let mut id = None;
+    let mut modules = Packages::default();
     for (key, value) in map {
+        if key == "modules" {
+            modules = Packages::from_settings(root, &value).map_err(|errors| {
+                errors
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            })?;
+            continue;
+        }
         match (key.as_str(), value.value) {
             ("id", Value::Str(text)) if is_id(&text) => id = Some(text),
             ("id", _) => {
@@ -61,6 +74,7 @@ fn load(path: &Path, root: &Path) -> Result<Project, String> {
     Ok(Project {
         id,
         root: root.to_path_buf(),
+        modules,
     })
 }
 

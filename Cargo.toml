@@ -18,6 +18,7 @@ ember-playbook = { path = "crates/ember-playbook" }
 ember-template = { path = "crates/ember-template" }
 ember-protocol = { path = "crates/ember-protocol" }
 ember-modules = { path = "crates/ember-modules" }
+ember-package = { path = "crates/ember-package" }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

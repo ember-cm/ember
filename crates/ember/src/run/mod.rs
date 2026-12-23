@@ -27,6 +27,17 @@ struct View {
 }
 
 pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<(), String> {
+    let external = plan
+        .plays
+        .iter()
+        .flat_map(|play| play.steps.iter().chain(&play.handlers))
+        .find(|step| step.external.is_some());
+    if let Some(step) = external {
+        return Err(format!(
+            "{}: module `{}` is external, and running external modules is not supported yet; nothing was run\n  hint: `ember check` checks their arguments already",
+            step.args.origin, step.module
+        ));
+    }
     let started = Instant::now();
     show::start(options.check, options.confirm);
     let mut hosts = connect(plan, agents);

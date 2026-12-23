@@ -17,6 +17,7 @@ ember-template.workspace = true
 clap = { version = "4", features = ["derive"] }
 ember-protocol.workspace = true
 ember-modules.workspace = true
+ember-package.workspace = true
 sha2 = "0.11"
 similar = { version = "3.3", default-features = false, features = ["std", "text"] }
 

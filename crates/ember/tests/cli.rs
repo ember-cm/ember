@@ -3166,3 +3166,130 @@ fn unarchive_uploads_controller_archives_once() {
         "{err}"
     );
 }
+
+const MYSQL_PACKAGE: &str = "package: mysql
+version: 0.1.0
+interface: 1
+modules:
+  user:
+    args:
+      name: str
+      priv: {type: map, of: str, optional: true}
+      state: {type: enum, values: [present, absent], default: present}
+    result:
+      user: str
+      grants: {type: list, of: str}
+";
+
+fn with_package(site: &Site, manifest: &str) {
+    let root = site.dir.path();
+    std::fs::create_dir_all(root.join("packages/mysql")).unwrap();
+    std::fs::write(root.join("packages/mysql/module.yml"), manifest).unwrap();
+    let id = std::fs::read_to_string(root.join("ember.yml")).unwrap();
+    std::fs::write(
+        root.join("ember.yml"),
+        format!("{id}modules:\n  db: {{path: packages/mysql}}\n"),
+    )
+    .unwrap();
+}
+
+fn check_site(site: &Site) -> (bool, String, String) {
+    let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+        .arg("-i")
+        .arg(site.dir.path().join("hosts.yml"))
+        .arg("check")
+        .arg(site.dir.path().join("site.yml"))
+        .output()
+        .unwrap();
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn check_reads_external_modules_from_their_manifest() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - db.user:
+        name: app
+        priv: {'app.*': ALL}
+      register: made
+    - debug:
+        msg: \"{{ made.user }} has {{ made.grants | length }} grants\"
+    - debug:
+        msg: \"{{ made.usr }}\"
+    - db.user:
+        name: app
+        state: presnt
+    - db.usr:
+        name: x
+    - dv.user:
+        name: x
+    - db.user:
+        nmae: x
+",
+    );
+    with_package(&site, MYSQL_PACKAGE);
+    let (ok, _, err) = check_site(&site);
+    assert!(!ok);
+    let expected = [
+        "site.yml:10:14: a value is undefined",
+        "`made` has no `usr`; it has changed, failed, skipped, skip_reason, msg, user, grants",
+        "site.yml:13:16: `state` must be one of present, absent",
+        "did you mean `present`?",
+        "site.yml:15:9: package `mysql` (packages/mysql) has no module `usr`",
+        "did you mean `db.user`?",
+        "site.yml:17:9: module `dv.user` is external, and no package is set up as `dv`",
+        "did you mean `db.user`?",
+        "site.yml:19:15: `db.user` has no argument `nmae`",
+        "did you mean `name`?",
+        "5 problems found; nothing was run",
+    ];
+    let mut at = 0;
+    for text in expected {
+        let found = err[at..].find(text);
+        assert!(found.is_some(), "missing {text:?} in order in:\n{err}");
+        at += found.unwrap_or(0);
+    }
+}
+
+#[test]
+fn external_modules_are_checked_but_not_run_yet() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - db.user:
+        name: app
+      register: made
+    - debug:
+        msg: \"{{ made.user }}\"
+",
+    );
+    with_package(&site, MYSQL_PACKAGE);
+    let (ok, out, err) = check_site(&site);
+    assert!(ok, "{err}");
+    assert!(out.ends_with(": ok, 1 plays, 2 tasks, 1 hosts\n"), "{out}");
+    let (ok, _, err) = site.run();
+    assert!(!ok);
+    assert!(
+        err.contains("site.yml:4:9: module `db.user` is external, and running external modules is not supported yet; nothing was run"),
+        "{err}"
+    );
+
+    std::fs::write(
+        site.dir.path().join("packages/mysql/module.yml"),
+        MYSQL_PACKAGE.replace("name: str", "name: strin"),
+    )
+    .unwrap();
+    let (ok, _, err) = check_site(&site);
+    assert!(!ok);
+    assert!(
+        err.contains(
+            "packages/mysql/module.yml:7:13: `modules.user.args.name` has unknown type `strin`"
+        ),
+        "{err}"
+    );
+}

@@ -210,11 +210,15 @@ pub struct Step {
     pub check_mode: Option<bool>,
     pub environment: Option<Node>,
     pub delegate: bool,
+    pub external: Option<std::sync::Arc<ember_package::Module>>,
 }
 
 impl Step {
     pub fn item_shape(&self) -> Shape {
-        let shape = ember_modules::shape(&self.module);
+        let shape = match &self.external {
+            Some(module) => ember_modules::external_shape(module.shape()),
+            None => ember_modules::shape(&self.module),
+        };
         if self.until.is_empty() {
             shape
         } else {
@@ -435,6 +439,14 @@ fn play_plan(
         problems,
     );
     notifications(&mut steps, &mut handlers, problems);
+    for step in steps.iter_mut().chain(handlers.iter_mut()) {
+        if step.module.contains('.') {
+            match project.modules.resolve(&step.module, &step.args.origin) {
+                Ok(module) => step.external = Some(module),
+                Err(error) => problems.error(&error, None),
+            }
+        }
+    }
     let mut host_plans = Vec::new();
     for host in hosts {
         let shapes = registered.entry(host.to_owned()).or_default();
@@ -465,7 +477,8 @@ fn collect(
     for task in tasks {
         match task {
             Task::Module(task) => {
-                if !CONTROLLER.contains(&task.module.as_str())
+                if !task.module.contains('.')
+                    && !CONTROLLER.contains(&task.module.as_str())
                     && !ember_modules::AVAILABLE.contains(&task.module.as_str())
                 {
                     problems.error(&unavailable(task), None);
@@ -565,6 +578,7 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
         check_mode: None,
         environment: None,
         delegate: false,
+        external: None,
     };
     let mut retrying = None;
     for (key, value) in &task.keywords {
@@ -851,12 +865,6 @@ fn unavailable(task: &ModuleTask) -> Error {
     if ember_modules::PLANNED.contains(&module) {
         return Error::new(origin, format!("module `{module}` is not available yet"));
     }
-    if module.contains('.') {
-        return Error::new(
-            origin,
-            format!("module `{module}` is external, and external modules are not supported yet"),
-        );
-    }
     let mut known: Vec<&str> = ember_modules::AVAILABLE.to_vec();
     known.extend_from_slice(CONTROLLER);
     known.extend_from_slice(ember_modules::PLANNED);
@@ -1047,6 +1055,10 @@ fn check_item(
                 let args = rendered.unwrap_or_else(|| empty(&step.args.origin));
                 if crate::transfer::handles(&step.module) {
                     if let Err(error) = crate::transfer::prepare(templar, step, &args, false) {
+                        report(error);
+                    }
+                } else if let Some(module) = &step.external {
+                    if let Err(error) = module.check(&step.module, &args) {
                         report(error);
                     }
                 } else if ember_modules::AVAILABLE.contains(&step.module.as_str()) {
