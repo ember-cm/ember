@@ -216,13 +216,13 @@ pub struct Step {
 #[derive(Clone, Debug)]
 pub struct External {
     pub module: std::sync::Arc<ember_package::Module>,
-    pub code: Option<(ember_wasm::Runtime, ember_wasm::Code)>,
+    pub code: Option<std::sync::Arc<crate::external::Code>>,
 }
 
 #[derive(Debug, Default)]
 struct Codes {
     runtime: Option<Result<ember_wasm::Runtime, String>>,
-    compiled: HashMap<PathBuf, Result<ember_wasm::Code, String>>,
+    compiled: HashMap<PathBuf, Result<std::sync::Arc<crate::external::Code>, String>>,
 }
 
 impl Codes {
@@ -231,7 +231,7 @@ impl Codes {
         path: &Path,
         shown: &str,
         problems: &mut Problems,
-    ) -> Option<(ember_wasm::Runtime, ember_wasm::Code)> {
+    ) -> Option<std::sync::Arc<crate::external::Code>> {
         if self.runtime.is_none() {
             let started = ember_wasm::Runtime::new();
             if let Err(message) = &started {
@@ -241,19 +241,20 @@ impl Codes {
         }
         let runtime = self.runtime.as_ref()?.as_ref().ok()?.clone();
         if let Some(found) = self.compiled.get(path) {
-            return found.as_ref().ok().map(|code| (runtime, code.clone()));
+            return found.as_ref().ok().cloned();
         }
         let compiled = std::fs::read(path)
             .map_err(|error| {
                 format!("{shown}: cannot read the module code: {error}\n  hint: build the package, so its {} sits next to its {}", ember_package::CODE, ember_package::MANIFEST)
             })
-            .and_then(|wasm| runtime.compile(&wasm).map_err(|error| format!("{shown}: {error}")));
+            .and_then(|wasm| runtime.compile(&wasm).map_err(|error| format!("{shown}: {error}")))
+            .map(|checked| std::sync::Arc::new(crate::external::Code::new(runtime, checked, path)));
         if let Err(message) = &compiled {
             problems.add(message.clone(), None);
         }
         let code = compiled.as_ref().ok().cloned();
         self.compiled.insert(path.to_path_buf(), compiled);
-        code.map(|code| (runtime, code))
+        code
     }
 }
 
@@ -1082,10 +1083,14 @@ pub fn int(number: usize, origin: &Origin) -> Node {
 }
 
 fn validate(external: &External, args: &Node, report: &mut impl FnMut(Error)) {
-    let Some((runtime, code)) = &external.code else {
+    let Some(code) = &external.code else {
         return;
     };
-    match runtime.validate(code, &external.module.name, crate::data::to_data(args)) {
+    match code.runtime.validate(
+        &code.checked,
+        &external.module.name,
+        crate::data::to_data(args),
+    ) {
         Err(message) => report(Error::new(args.origin.clone(), message)),
         Ok(problems) => {
             for problem in problems {

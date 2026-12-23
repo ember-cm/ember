@@ -19,7 +19,7 @@ ember-template = { path = "crates/ember-template" }
 ember-protocol = { path = "crates/ember-protocol" }
 ember-modules = { path = "crates/ember-modules" }
 ember-package = { path = "crates/ember-package" }
-ember-wasm = { path = "crates/ember-wasm" }
+ember-wasm = { path = "crates/ember-wasm", default-features = false }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

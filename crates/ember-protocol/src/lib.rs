@@ -49,6 +49,23 @@ pub enum Request {
         clear: Vec<Notice>,
     },
     Forget,
+    External {
+        code: String,
+        module: String,
+        args: Vec<u8>,
+        check: bool,
+        grants: Grants,
+    },
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Grants {
+    pub read: Vec<String>,
+    pub write: Vec<String>,
+    pub run: Vec<Vec<String>>,
+    pub run_while_checking: Vec<Vec<String>>,
+    pub api: Vec<String>,
+    pub connect: Vec<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

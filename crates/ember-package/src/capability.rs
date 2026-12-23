@@ -1,4 +1,5 @@
-use ember_model::{Error, Node, Origin, Value};
+use ember_model::{Error, Map, Node, Origin, Value};
+use ember_protocol::Grants;
 
 use crate::kind::{Arg, Kind, Need, known_keys};
 
@@ -32,7 +33,58 @@ const KEYS: &[&str] = &[
     "connect",
 ];
 
+impl Capabilities {
+    pub fn grant(&self, args: &Node) -> Result<Grants, String> {
+        let empty = Map::new();
+        let args = match &args.value {
+            Value::Map(map) => map,
+            _ => &empty,
+        };
+        let render = |patterns: &[Pattern]| {
+            patterns
+                .iter()
+                .map(|pattern| pattern.render(args))
+                .collect::<Result<Vec<_>, _>>()
+        };
+        Ok(Grants {
+            read: render(&self.read)?,
+            write: render(&self.write)?,
+            run: self.run.clone(),
+            run_while_checking: self.run_while_checking.clone(),
+            api: render(&self.api)?,
+            connect: render(&self.connect)?,
+        })
+    }
+}
+
 impl Pattern {
+    fn render(&self, args: &Map) -> Result<String, String> {
+        let mut rendered = String::new();
+        for piece in &self.pieces {
+            match piece {
+                Piece::Text(text) => rendered.push_str(text),
+                Piece::Arg(name) => {
+                    let value = match args.get(name).map(|node| &node.value) {
+                        Some(Value::Str(text)) => text.clone(),
+                        Some(Value::Int(number)) => number.to_string(),
+                        _ => {
+                            return Err(format!(
+                                "`{name}` has no value for the module's capabilities"
+                            ));
+                        }
+                    };
+                    if value.is_empty() || value.contains('*') {
+                        return Err(format!(
+                            "`{name}` is `{value}`, which cannot be part of the module's capabilities"
+                        ));
+                    }
+                    rendered.push_str(&value);
+                }
+            }
+        }
+        Ok(rendered)
+    }
+
     fn starts_absolute(&self, args: &[(String, Arg)]) -> bool {
         match self.pieces.first() {
             Some(Piece::Text(text)) => text.starts_with('/'),

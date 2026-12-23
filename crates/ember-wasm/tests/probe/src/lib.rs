@@ -1,12 +1,108 @@
 wit_bindgen::generate!({ path: "../../wit", world: "module" });
 
-use ember::module::host;
-use ember::module::types::Atom;
+use ember::module::host::{self, Error};
+use ember::module::types::{Atom, Change, Effect, Part, Skip};
 
 struct Probe;
 
 fn has_key(args: &Value, name: &str) -> bool {
     args.iter().any(|atom| matches!(atom, Atom::Key(key) if key == name))
+}
+
+fn text(args: &Value, name: &str) -> String {
+    let mut atoms = args.iter();
+    while let Some(atom) = atoms.next() {
+        if matches!(atom, Atom::Key(key) if key == name) {
+            if let Some(Atom::Text(value)) = atoms.next() {
+                return value.clone();
+            }
+        }
+    }
+    String::new()
+}
+
+fn texts(args: &Value, name: &str) -> Vec<String> {
+    let mut atoms = args.iter();
+    while let Some(atom) = atoms.next() {
+        if matches!(atom, Atom::Key(key) if key == name) {
+            if let Some(Atom::List(count)) = atoms.next() {
+                return atoms
+                    .by_ref()
+                    .take(*count as usize)
+                    .filter_map(|atom| match atom {
+                        Atom::Text(value) => Some(value.clone()),
+                        _ => None,
+                    })
+                    .collect();
+            }
+        }
+    }
+    Vec::new()
+}
+
+fn data(entries: Vec<(&str, Atom)>) -> Value {
+    let mut out = vec![Atom::Map(entries.len() as u32)];
+    for (key, value) in entries {
+        out.push(Atom::Key(key.to_owned()));
+        out.push(value);
+    }
+    out
+}
+
+fn settle(result: Result<Outcome, Error>) -> Result<Outcome, String> {
+    match result {
+        Ok(outcome) => Ok(outcome),
+        Err(Error::Unknown(reason)) => Ok(Outcome {
+            changed: false,
+            skipped: Some(Skip::Unknown(vec![Part::Plain(reason)])),
+            changes: Vec::new(),
+            data: data(Vec::new()),
+        }),
+        Err(Error::Failed(message)) => Err(message),
+    }
+}
+
+fn files(args: &Value) -> Result<Outcome, Error> {
+    let path = text(args, "path");
+    let content = text(args, "content");
+    let before = host::read_file(&path)?;
+    if before.as_deref() == Some(content.as_bytes()) {
+        return Ok(Outcome { changed: false, skipped: None, changes: Vec::new(), data: data(Vec::new()) });
+    }
+    host::write_file(&path, content.as_bytes(), Some(0o640))?;
+    let shown = before.map_or(Atom::Null, |bytes| Atom::Text(String::from_utf8_lossy(&bytes).into_owned()));
+    Ok(Outcome {
+        changed: true,
+        skipped: None,
+        changes: vec![Change { effect: Effect::Update, verb: "write".into(), text: vec![Part::Path(path)] }],
+        data: data(vec![("before", shown)]),
+    })
+}
+
+fn exec(args: &Value) -> Result<Outcome, Error> {
+    let ran = host::run(&texts(args, "argv"), None)?;
+    Ok(Outcome {
+        changed: false,
+        skipped: None,
+        changes: Vec::new(),
+        data: data(vec![
+            ("code", Atom::Integer(ran.code.into())),
+            ("stdout", Atom::Text(String::from_utf8_lossy(&ran.stdout).into_owned())),
+        ]),
+    })
+}
+
+fn api(args: &Value) -> Result<Outcome, Error> {
+    let answer = host::api(&text(args, "socket"), &text(args, "method"), "/version", &[], &[])?;
+    Ok(Outcome {
+        changed: false,
+        skipped: None,
+        changes: Vec::new(),
+        data: data(vec![
+            ("status", Atom::Integer(answer.status.into())),
+            ("body", Atom::Text(String::from_utf8_lossy(&answer.body).into_owned())),
+        ]),
+    })
 }
 
 impl Guest for Probe {
@@ -16,8 +112,11 @@ impl Guest for Probe {
                 std::hint::spin_loop();
             },
             "reach" => {
-                let error = host::read_file("/etc/hostname").err().unwrap_or_default();
-                vec![Problem { field: String::new(), message: error, hint: None }]
+                let message = match host::read_file("/etc/hostname") {
+                    Err(Error::Failed(message) | Error::Unknown(message)) => message,
+                    Ok(_) => "read".into(),
+                };
+                vec![Problem { field: String::new(), message, hint: None }]
             }
             _ if has_key(&args, "fail") => vec![Problem {
                 field: "fail".into(),
@@ -28,8 +127,14 @@ impl Guest for Probe {
         }
     }
 
-    fn run(_module: String, args: Value, _check: bool) -> Result<Outcome, String> {
-        Ok(Outcome { changed: false, skipped: None, changes: Vec::new(), data: args })
+    fn run(module: String, args: Value, _check: bool) -> Result<Outcome, String> {
+        match module.as_str() {
+            "files" => settle(files(&args)),
+            "exec" => settle(exec(&args)),
+            "api" => settle(api(&args)),
+            "trap" => panic!("probe trapped"),
+            _ => Ok(Outcome { changed: false, skipped: None, changes: Vec::new(), data: args }),
+        }
     }
 }
 

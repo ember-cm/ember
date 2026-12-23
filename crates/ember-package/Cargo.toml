@@ -10,6 +10,7 @@ publish.workspace = true
 [dependencies]
 ember-model.workspace = true
 ember-yaml.workspace = true
+ember-protocol.workspace = true
 
 [dev-dependencies]
 tempfile = "3"

@@ -278,3 +278,31 @@ fn projects_list_packages_by_namespace() {
     );
     assert!(errors("[x]").contains("`modules` must be a map of namespaces to packages"));
 }
+
+#[test]
+fn grants_fill_in_the_checked_arguments() {
+    let found = manifest(&yaml(MYSQL)).unwrap();
+    let user = &found.modules["user"];
+    let checked = user
+        .check("mysql.user", &yaml("{name: app, login_port: 3307}"))
+        .unwrap();
+    let grants = user.capabilities.grant(&checked).unwrap();
+    assert_eq!(
+        grants.connect,
+        vec![
+            "/run/mysqld/mysqld.sock".to_owned(),
+            "127.0.0.1:3307".to_owned()
+        ]
+    );
+    assert_eq!(grants.read, vec!["/etc/mysql/**".to_owned()]);
+    let widened = user
+        .check(
+            "mysql.user",
+            &yaml("{name: app, login_unix_socket: '/run/*'}"),
+        )
+        .unwrap();
+    assert_eq!(
+        user.capabilities.grant(&widened).unwrap_err(),
+        "`login_unix_socket` is `/run/*`, which cannot be part of the module's capabilities"
+    );
+}

@@ -308,6 +308,20 @@ impl Target<'_> {
             Self::Local(_) => Err("files are not uploaded to localhost".to_owned()),
         }
     }
+
+    fn upload_code(&mut self, hash: &str, path: &std::path::Path) -> Result<(), String> {
+        match self {
+            Self::Remote(connection) => connection.upload_code(hash, path),
+            Self::Local(_) => Err("external modules do not run on localhost yet".to_owned()),
+        }
+    }
+
+    fn arch(&self) -> Result<&str, String> {
+        match self {
+            Self::Remote(connection) => Ok(&connection.arch),
+            Self::Local(_) => Err("external modules do not run on localhost yet".to_owned()),
+        }
+    }
 }
 
 fn run_item(
@@ -393,6 +407,9 @@ fn attempt(
         Ok(rendered) => rendered.unwrap_or_else(|| plan::empty(&step.args.origin)),
         Err(error) => return Ok(Item::error(error.to_string(), &step.origin)),
     };
+    if let Some(external) = &step.external {
+        return run_external(templar, step, external, &args, connection, options);
+    }
     let transfer = if crate::transfer::handles(&step.module) {
         match crate::transfer::prepare(templar, step, &args, options.diff) {
             Ok(prepared) => Some(prepared),
@@ -494,6 +511,17 @@ fn attempt(
     if let Data::Map(entries) = &mut data {
         entries.retain(|(key, _)| key != "before" && key != "created");
     }
+    settle(templar, step, &args, reply, data, diff)
+}
+
+fn settle(
+    templar: &Templar<'_>,
+    step: &Step,
+    args: &Node,
+    reply: Reply,
+    data: Data,
+    diff: Option<Diff>,
+) -> Result<Item, String> {
     let mut result = to_node(&ember_modules::registered(&step.module, data), &step.origin);
     if let Some(skipped) = reply.skipped {
         let skip = match skipped {
@@ -537,13 +565,69 @@ fn attempt(
         (false, false) => Outcome::Ok(None),
     };
     let mut item = Item::new(outcome, result, &step.origin);
-    item.entry.changes = if ember_modules::args::secret(&args) && !reply.changes.is_empty() {
+    item.entry.changes = if ember_modules::args::secret(args) && !reply.changes.is_empty() {
         Changes::Hidden
     } else {
         Changes::Listed(reply.changes)
     };
     item.entry.diff = diff;
     Ok(item)
+}
+
+fn run_external(
+    templar: &Templar<'_>,
+    step: &Step,
+    external: &plan::External,
+    args: &Node,
+    connection: &mut Target<'_>,
+    options: Options,
+) -> Result<Item, String> {
+    let fail = |message: String| Ok(Item::error(message, &step.origin));
+    let checked = match external.module.check(&step.module, args) {
+        Ok(checked) => checked,
+        Err(error) => return fail(error.to_string()),
+    };
+    let grants = match external.module.capabilities.grant(&checked) {
+        Ok(grants) => grants,
+        Err(message) => return fail(message),
+    };
+    let Some(code) = &external.code else {
+        return fail(format!("the code of `{}` is not available", step.module));
+    };
+    let machine = match connection.arch().and_then(|arch| code.machine(arch)) {
+        Ok(machine) => machine,
+        Err(message) => return fail(message),
+    };
+    let packed = ember_protocol::Packed::from(crate::data::to_data(&checked));
+    let request = Request::External {
+        code: machine.hash.clone(),
+        module: external.module.name.clone(),
+        args: ember_protocol::to_body(&packed).map_err(|error| error.to_string())?,
+        check: options.check,
+        grants,
+    };
+    let mut uploaded = false;
+    loop {
+        let reply = match connection.call(&request)? {
+            Ok(reply) => reply,
+            Err(failure) => return fail(failure.message),
+        };
+        let data = reply
+            .data
+            .clone()
+            .unpack()
+            .map_err(|error| format!("the agent sent broken data: {error}"))?;
+        if !matches!(data_field(&data, "need_code"), Some(Data::Bool(true))) {
+            return settle(templar, step, &checked, reply, data, None);
+        }
+        if uploaded {
+            return Err("the agent asked for the module code twice".to_owned());
+        }
+        if let Err(message) = connection.upload_code(&machine.hash, &machine.path) {
+            return fail(message);
+        }
+        uploaded = true;
+    }
 }
 
 fn failure(result: &Node, reason: Option<String>) -> Failure {

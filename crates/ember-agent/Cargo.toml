@@ -10,7 +10,11 @@ publish.workspace = true
 [dependencies]
 ember-protocol.workspace = true
 ember-modules.workspace = true
+ember-wasm = { workspace = true, optional = true }
 sha2 = "0.11"
+
+[features]
+wasm = ["dep:ember-wasm"]
 
 [lints]
 workspace = true

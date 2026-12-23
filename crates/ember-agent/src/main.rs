@@ -1,5 +1,8 @@
 //! The agent Ember runs on each host: it reads requests on stdin and answers on stdout.
 
+#[cfg(feature = "wasm")]
+mod external;
+
 use std::io::{Read, Write};
 use std::process::ExitCode;
 
@@ -31,7 +34,7 @@ fn serve(mut input: impl Read, mut output: impl Write) -> Result<(), String> {
         &to_body(&hello).map_err(|e| e.to_string())?,
     )?;
     let mut decoder = Decoder::new();
-    let mut session = ember_modules::Session::default();
+    let mut host = Host::default();
     let mut buffer = vec![0u8; 64 * 1024];
     loop {
         let read = input
@@ -46,20 +49,23 @@ fn serve(mut input: impl Read, mut output: impl Write) -> Result<(), String> {
         }
         decoder.push(buffer.get(..read).unwrap_or_default());
         while let Some(frame) = decoder.next_frame().map_err(|error| error.to_string())? {
-            handle(&mut output, &mut session, frame)?;
+            handle(&mut output, &mut host, frame)?;
         }
     }
 }
 
-fn handle(
-    output: &mut impl Write,
-    session: &mut ember_modules::Session,
-    frame: Frame,
-) -> Result<(), String> {
+#[derive(Debug, Default)]
+struct Host {
+    session: ember_modules::Session,
+    #[cfg(feature = "wasm")]
+    external: external::External,
+}
+
+fn handle(output: &mut impl Write, host: &mut Host, frame: Frame) -> Result<(), String> {
     match frame.kind {
         Kind::Request => {
             let request: Request = from_body(&frame.body).map_err(|error| error.to_string())?;
-            let (kind, body) = match answer(session, request) {
+            let (kind, body) = match answer(host, request) {
                 Ok(reply) => (Kind::Reply, to_body(&reply)),
                 Err(message) => (Kind::Failure, to_body(&Failure { message })),
             };
@@ -75,11 +81,34 @@ fn handle(
     }
 }
 
-fn answer(session: &mut ember_modules::Session, request: Request) -> Result<Reply, String> {
+fn answer(host: &mut Host, request: Request) -> Result<Reply, String> {
     match request {
-        Request::Module { name, args, check } => session.run(&name, &args, check).map(Reply::from),
+        Request::Module { name, args, check } => {
+            host.session.run(&name, &args, check).map(Reply::from)
+        }
+        #[cfg(not(feature = "wasm"))]
+        Request::External { module, .. } => Err(format!(
+            "this agent was built without external modules, so it cannot run `{module}`"
+        )),
+        #[cfg(feature = "wasm")]
+        Request::External {
+            code,
+            module,
+            args,
+            check,
+            grants,
+        } => host.external.run(
+            &mut host.session,
+            external::Call {
+                code: &code,
+                module: &module,
+                args: &args,
+                check,
+                grants,
+            },
+        ),
         Request::Forget => {
-            session.forget();
+            host.session.forget();
             Ok(Reply::from(ember_modules::Outcome {
                 changed: false,
                 failed: false,

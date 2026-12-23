@@ -53,15 +53,19 @@ CONF
     esac
     mkdir -p "$state/cargo"
     docker build -q -t ember-agent-build ./agent >/dev/null
-    docker run --rm -u "$(id -u):$(id -g)" \
-      -e CARGO_HOME=/state/cargo -e CARGO_TARGET_DIR=/src/target/container \
-      -v "$PWD/..:/src" -v "$state/cargo:/state/cargo" -w /src \
-      ember-agent-build cargo build --locked $flags -p ember-agent --target x86_64-unknown-linux-musl
     out=../target/x86_64-unknown-linux-musl/$profile
     mkdir -p "$out"
-    cp "../target/container/x86_64-unknown-linux-musl/$profile/ember-agent" "$out/ember-agent.new"
-    mv -f "$out/ember-agent.new" "$out/ember-agent"
-    echo "agent: target/x86_64-unknown-linux-musl/$profile/ember-agent"
+    for variant in ember-agent ember-agent-wasm; do
+      features=
+      [ "$variant" = ember-agent-wasm ] && features="--features wasm"
+      docker run --rm -u "$(id -u):$(id -g)" \
+        -e CARGO_HOME=/state/cargo -e CARGO_TARGET_DIR=/src/target/container \
+        -v "$PWD/..:/src" -v "$state/cargo:/state/cargo" -w /src \
+        ember-agent-build cargo build --locked $flags $features -p ember-agent --target x86_64-unknown-linux-musl
+      cp "../target/container/x86_64-unknown-linux-musl/$profile/ember-agent" "$out/$variant.new"
+      mv -f "$out/$variant.new" "$out/$variant"
+      echo "agent: target/x86_64-unknown-linux-musl/$profile/$variant"
+    done
     ;;
   *)
     echo "usage: lab/lab.sh up|down|agent [debug|release]" >&2

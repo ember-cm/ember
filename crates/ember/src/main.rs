@@ -3,6 +3,7 @@ mod connection;
 mod console;
 mod data;
 mod destination;
+mod external;
 mod plan;
 mod project;
 mod render;

@@ -13,11 +13,27 @@ use sha2::{Digest, Sha256};
 const NEED: &str = "ember-need ";
 const UNSUPPORTED: &str = "ember-unsupported ";
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Build {
+    Plain,
+    Modules,
+}
+
+impl Build {
+    fn file(self) -> &'static str {
+        match self {
+            Self::Plain => "ember-agent",
+            Self::Modules => "ember-agent-wasm",
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct AgentBinary {
     pub arch: String,
     pub hash: String,
     pub path: PathBuf,
+    pub build: Build,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -28,40 +44,49 @@ pub struct Agents {
 impl Agents {
     pub fn load(dir: &Path) -> Result<Self, String> {
         let mut binaries = Vec::new();
-        for arch in ["x86_64", "aarch64"] {
-            let named = dir.join(format!("ember-agent-{arch}"));
-            let path = if named.is_file() {
-                named
-            } else if arch == std::env::consts::ARCH && dir.join("ember-agent").is_file() {
-                dir.join("ember-agent")
-            } else {
-                continue;
-            };
-            let bytes = std::fs::read(&path)
-                .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
-            binaries.push(AgentBinary {
-                arch: arch.to_owned(),
-                hash: hash(&bytes),
-                path,
-            });
+        for build in [Build::Plain, Build::Modules] {
+            for arch in ["x86_64", "aarch64"] {
+                let file = build.file();
+                let named = dir.join(format!("{file}-{arch}"));
+                let path = if named.is_file() {
+                    named
+                } else if arch == std::env::consts::ARCH && dir.join(file).is_file() {
+                    dir.join(file)
+                } else {
+                    continue;
+                };
+                let bytes = std::fs::read(&path)
+                    .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
+                binaries.push(AgentBinary {
+                    arch: arch.to_owned(),
+                    hash: hash(&bytes),
+                    path,
+                    build,
+                });
+            }
         }
-        if binaries.is_empty() {
+        if !binaries.iter().any(|binary| binary.build == Build::Plain) {
             return Err(format!("no agent binaries in `{}`", dir.display()));
         }
         Ok(Self { binaries })
     }
 
-    fn for_arch(&self, arch: &str) -> Option<&AgentBinary> {
-        self.binaries.iter().find(|binary| binary.arch == arch)
-    }
-
-    fn knows(&self, build: &str) -> bool {
-        self.binaries.iter().any(|binary| binary.hash == build)
-    }
-
-    fn architectures(&self) -> String {
+    fn of(&self, build: Build) -> impl Iterator<Item = &AgentBinary> {
         self.binaries
             .iter()
+            .filter(move |binary| binary.build == build)
+    }
+
+    fn for_arch(&self, arch: &str, build: Build) -> Option<&AgentBinary> {
+        self.of(build).find(|binary| binary.arch == arch)
+    }
+
+    fn built(&self, hash: &str) -> Option<&AgentBinary> {
+        self.binaries.iter().find(|binary| binary.hash == hash)
+    }
+
+    fn architectures(&self, build: Build) -> String {
+        self.of(build)
             .map(|binary| binary.arch.as_str())
             .collect::<Vec<_>>()
             .join(", ")
@@ -172,9 +197,9 @@ fn cache(user: Option<&str>) -> &'static str {
     if user.is_some() { SHARED } else { CACHE }
 }
 
-fn start_script(agents: &Agents, user: Option<&str>) -> String {
+fn start_script(agents: &Agents, user: Option<&str>, build: Build) -> String {
     let mut cases = String::new();
-    for binary in &agents.binaries {
+    for binary in agents.of(build) {
         let pattern = match binary.arch.as_str() {
             "aarch64" => "aarch64|arm64",
             other => other,
@@ -206,9 +231,9 @@ fn upload_script(hash: &str, user: Option<&str>) -> String {
     }
 }
 
-fn file_upload_script(hash: &str, user: Option<&str>) -> String {
+fn file_upload_script(kind: &str, hash: &str, user: Option<&str>) -> String {
     let store = format!(
-        "umask 077; d={CACHE}/files; mkdir -p \"$d\" && t=$(mktemp \"$d/.upload.XXXXXX\") && \
+        "umask 077; d={CACHE}/{kind}; mkdir -p \"$d\" && t=$(mktemp \"$d/.upload.XXXXXX\") && \
          {{ cat > \"$t\" && mv -f \"$t\" \"$d/{hash}\" || {{ rm -f \"$t\"; exit 1; }}; }}"
     );
     match user {
@@ -234,6 +259,7 @@ pub struct Connection {
     next: u32,
     pub hello: Hello,
     pub uploaded: bool,
+    pub arch: String,
     transport: Transport,
     user: Option<String>,
 }
@@ -245,29 +271,38 @@ enum Start {
 
 impl Connection {
     pub fn open(transport: &Transport, agents: &Agents) -> Result<Self, String> {
-        Self::open_as(transport, agents, None)
+        Self::open_as(transport, agents, None, Build::Plain)
     }
 
     pub fn open_as(
         transport: &Transport,
         agents: &Agents,
         user: Option<&str>,
+        build: Build,
     ) -> Result<Self, String> {
         let host = transport.name();
         if let Some(user) = user.filter(|user| !valid_user(user)) {
             return Err(format!("{host}: `{user}` is not a user name"));
         }
-        match start(transport, agents, user)? {
+        if agents.of(build).next().is_none() {
+            return Err(format!(
+                "{host}: external modules need the agent build {}-<arch>, and there is none\n  \
+                 hint: put it next to ember-agent-<arch>",
+                build.file()
+            ));
+        }
+        match start(transport, agents, user, build)? {
             Start::Ready(connection) => Ok(*connection),
             Start::Need(arch) => {
-                let binary = agents.for_arch(&arch).ok_or_else(|| {
+                let binary = agents.for_arch(&arch, build).ok_or_else(|| {
                     format!(
-                        "{host}: no agent for `{arch}`; available: {}",
-                        agents.architectures()
+                        "{host}: no {} for `{arch}`; available: {}",
+                        build.file(),
+                        agents.architectures(build)
                     )
                 })?;
                 upload(transport, binary, user)?;
-                match start(transport, agents, user)? {
+                match start(transport, agents, user, build)? {
                     Start::Ready(mut connection) => {
                         connection.uploaded = true;
                         Ok(*connection)
@@ -282,10 +317,18 @@ impl Connection {
     }
 
     pub fn upload_file(&self, hash: &str, path: &std::path::Path) -> Result<(), String> {
+        self.store("files", hash, path)
+    }
+
+    pub fn upload_code(&self, hash: &str, path: &std::path::Path) -> Result<(), String> {
+        self.store("modules", hash, path)
+    }
+
+    fn store(&self, kind: &str, hash: &str, path: &std::path::Path) -> Result<(), String> {
         let host = self.transport.name();
         let mut file = std::fs::File::open(path)
             .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
-        let script = file_upload_script(hash, self.user.as_deref());
+        let script = file_upload_script(kind, hash, self.user.as_deref());
         let mut child = self
             .transport
             .command(&script)
@@ -311,7 +354,10 @@ impl Connection {
             }
             (true, _) => Ok(()),
             (false, _) => Err(failure_message(
-                &format!("{host}: cannot store `{}` in {CACHE}/files", path.display()),
+                &format!(
+                    "{host}: cannot store `{}` in {CACHE}/{kind}",
+                    path.display()
+                ),
                 &errors,
             )),
         }
@@ -415,10 +461,15 @@ fn collect(mut stream: impl Read + Send + 'static) -> JoinHandle<String> {
     })
 }
 
-fn start(transport: &Transport, agents: &Agents, user: Option<&str>) -> Result<Start, String> {
+fn start(
+    transport: &Transport,
+    agents: &Agents,
+    user: Option<&str>,
+    build: Build,
+) -> Result<Start, String> {
     let host = transport.name().to_owned();
     let mut child = transport
-        .command(&start_script(agents, user))
+        .command(&start_script(agents, user, build))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -445,8 +496,9 @@ fn start(transport: &Transport, agents: &Agents, user: Option<&str>) -> Result<S
         }
         if let Some(arch) = line.strip_prefix(UNSUPPORTED) {
             return Err(format!(
-                "{host}: no agent for `{arch}`; available: {}",
-                agents.architectures()
+                "{host}: no {} for `{arch}`; available: {}",
+                build.file(),
+                agents.architectures(build)
             ));
         }
         if let Some(user) = user {
@@ -470,6 +522,7 @@ fn start(transport: &Transport, agents: &Agents, user: Option<&str>) -> Result<S
             build: String::new(),
         },
         uploaded: false,
+        arch: String::new(),
         transport: transport.clone(),
         user: user.map(str::to_owned),
     };
@@ -494,7 +547,7 @@ fn start(transport: &Transport, agents: &Agents, user: Option<&str>) -> Result<S
             ))
         ));
     }
-    if !agents.knows(&hello.build) {
+    let Some(binary) = agents.built(&hello.build) else {
         return Err(format!(
             "{host}: {}",
             connection.lost(&format!(
@@ -504,7 +557,8 @@ fn start(transport: &Transport, agents: &Agents, user: Option<&str>) -> Result<S
                 cache(user)
             ))
         ));
-    }
+    };
+    connection.arch = binary.arch.clone();
     connection.hello = hello;
     Ok(Start::Ready(Box::new(connection)))
 }
@@ -560,7 +614,7 @@ fn upload(transport: &Transport, binary: &AgentBinary, user: Option<&str>) -> Re
 
 #[cfg(test)]
 mod tests {
-    use super::{Agents, CACHE, Connection, Transport, start_script, upload_script};
+    use super::{Agents, Build, CACHE, Connection, Transport, start_script, upload_script};
     use ember_modules::command;
     use ember_protocol::{Data, Request, to_body};
     use std::os::unix::fs::PermissionsExt;
@@ -656,8 +710,8 @@ mod tests {
     fn scripts_stay_on_one_line_without_characters_that_login_shells_treat_specially() {
         let agents = Lab::new().agents();
         for script in [
-            start_script(&agents, None),
-            start_script(&agents, Some("www-data")),
+            start_script(&agents, None, Build::Plain),
+            start_script(&agents, Some("www-data"), Build::Plain),
             upload_script("abc", None),
             upload_script("abc", Some("root")),
         ] {
@@ -721,7 +775,7 @@ mod tests {
         .unwrap();
         let agents = Agents::load(dir.path()).unwrap();
         let error = Connection::open(&lab.transport(), &agents).unwrap_err();
-        assert!(error.contains("no agent for"), "{error}");
+        assert!(error.contains("no ember-agent for"), "{error}");
         assert!(error.contains(other), "{error}");
     }
 

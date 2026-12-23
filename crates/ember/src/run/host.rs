@@ -3,7 +3,7 @@ use std::time::Instant;
 use ember_model::{Node, Origin};
 use ember_protocol::{Data, Notice, Request};
 
-use crate::connection::{Agents, Connection, Destination, Transport};
+use crate::connection::{Agents, Build, Connection, Destination, Transport};
 use crate::plan::{self, Plan, PlayPlan, Step};
 use crate::report::{Earlier, Fate, Tally};
 use crate::show;
@@ -34,6 +34,7 @@ pub(super) struct Host {
     pub(super) registered: Vec<(String, Node, bool)>,
     gathered: bool,
     transport: Transport,
+    build: Build,
     elevated: Vec<(String, Connection)>,
     pub(super) tally: Tally,
     pub(super) unwind: Option<Unwind>,
@@ -137,6 +138,22 @@ impl Host {
     }
 }
 
+fn build_for(plan: &Plan, name: &str) -> Build {
+    let external = plan.plays.iter().any(|play| {
+        play.hosts.iter().any(|planned| planned.host == name)
+            && play
+                .steps
+                .iter()
+                .chain(&play.handlers)
+                .any(|step| step.external.is_some())
+    });
+    if external {
+        Build::Modules
+    } else {
+        Build::Plain
+    }
+}
+
 pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
     let mut destinations: Vec<&Destination> = Vec::new();
     for planned in plan.plays.iter().flat_map(|play| &play.hosts) {
@@ -155,6 +172,7 @@ pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
             .map(|destination| {
                 let transport = Transport::to((*destination).clone());
                 let name = destination.name.clone();
+                let build = build_for(plan, &name);
                 let project = plan.project.id.as_str();
                 let mut users: Vec<&str> = Vec::new();
                 for planned in plan.plays.iter().flat_map(|play| &play.hosts) {
@@ -167,7 +185,7 @@ pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
                     }
                 }
                 scope.spawn(move || {
-                    let mut connection = Connection::open(&transport, agents)?;
+                    let mut connection = Connection::open_as(&transport, agents, None, build)?;
                     let pending = pending(&mut connection, project, &[], &[]).map_err(|error| {
                         format!("{name}: cannot read pending handlers: {error}")
                     })?;
@@ -177,7 +195,7 @@ pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
                             .map(|user| {
                                 let transport = &transport;
                                 inner.spawn(move || {
-                                    Connection::open_as(transport, agents, Some(user))
+                                    Connection::open_as(transport, agents, Some(user), build)
                                 })
                             })
                             .collect();
@@ -223,6 +241,7 @@ pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
             registered: Vec::new(),
             gathered: false,
             transport: Transport::to(destination.clone()),
+            build: build_for(plan, &destination.name),
             elevated,
             project: plan.project.id.clone(),
             pending,
@@ -420,7 +439,7 @@ pub(super) fn connection_for<'a>(
             .ok_or_else(|| "not connected".to_owned());
     };
     if !host.elevated.iter().any(|(known, _)| known == user) {
-        let connection = Connection::open_as(&host.transport, agents, Some(user))?;
+        let connection = Connection::open_as(&host.transport, agents, Some(user), host.build)?;
         host.elevated.push((user.to_owned(), connection));
     }
     host.elevated

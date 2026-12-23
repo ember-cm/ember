@@ -52,15 +52,19 @@ interface types {
 }
 
 interface host {
+  variant error {
+    failed(string),
+    unknown(string),
+  }
+
   enum file-kind { file, directory, link, other }
 
   record file-info {
     kind: file-kind,
-    mode: u32,
-    uid: u32,
-    gid: u32,
-    size: u64,
-    mtime: s64,
+    mode: option<u32>,
+    uid: option<u32>,
+    gid: option<u32>,
+    size: option<u64>,
     target: option<string>,
   }
 
@@ -76,13 +80,12 @@ interface host {
     body: list<u8>,
   }
 
-  read-file: func(path: string) -> result<list<u8>, string>;
-  stat: func(path: string) -> result<option<file-info>, string>;
-  write-file: func(path: string, content: list<u8>, mode: option<u32>) -> result<_, string>;
-  remove: func(path: string) -> result<bool, string>;
-  run: func(argv: list<string>, stdin: option<list<u8>>) -> result<output, string>;
-  api: func(socket: string, method: string, path: string, headers: list<tuple<string, string>>, body: list<u8>) -> result<response, string>;
-  log: func(message: string);
+  read-file: func(path: string) -> result<option<list<u8>>, error>;
+  stat: func(path: string) -> result<option<file-info>, error>;
+  write-file: func(path: string, content: list<u8>, mode: option<u32>) -> result<_, error>;
+  remove: func(path: string) -> result<bool, error>;
+  run: func(argv: list<string>, stdin: option<list<u8>>) -> result<output, error>;
+  api: func(socket: string, method: string, path: string, headers: list<tuple<string, string>>, body: list<u8>) -> result<response, error>;
 }
 
 world module {

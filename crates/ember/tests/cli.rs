@@ -1963,7 +1963,12 @@ impl LabSite {
         let agent = root.join("target/x86_64-unknown-linux-musl/debug/ember-agent");
         assert!(agent.is_file(), "build it first: lab/lab.sh agent");
         let agents = tempfile::tempdir().unwrap();
-        std::fs::copy(&agent, agents.path().join("ember-agent-x86_64")).unwrap();
+        std::os::unix::fs::symlink(&agent, agents.path().join("ember-agent-x86_64")).unwrap();
+        let modules = agent.with_file_name("ember-agent-wasm");
+        if modules.is_file() {
+            std::os::unix::fs::symlink(&modules, agents.path().join("ember-agent-wasm-x86_64"))
+                .unwrap();
+        }
         let site = tempfile::tempdir().unwrap();
         let config = root.join("lab/.state/ssh_config").canonicalize().unwrap();
         write(site.path(), "hosts.yml", "all:\n  hosts:\n    lab:\n");
@@ -2001,6 +2006,83 @@ impl LabSite {
             String::from_utf8(output.stderr).unwrap(),
         )
     }
+}
+
+const PROBE_PACKAGE: &str = "package: probe
+version: 0.1.0
+interface: 1
+modules:
+  files:
+    args:
+      path: path
+      content: str
+    result:
+      before: any
+    capabilities:
+      write: ['{path}']
+  exec:
+    args:
+      argv: {type: list, of: str}
+    result:
+      code: int
+      stdout: str
+    capabilities:
+      run: [echo]
+      run_while_checking: [echo hi]
+";
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn external_modules_run_on_the_host_within_their_capabilities() {
+    let path = format!("/tmp/ember-probe-{}.conf", std::process::id());
+    let lab = LabSite::new(&format!(
+        "- hosts: lab
+  tasks:
+    - probe.files:
+        path: {path}
+        content: 'on'
+      register: written
+    - probe.exec:
+        argv: [echo, hi]
+      register: said
+    - assert:
+        that:
+          - said.code == 0
+          - said.stdout == 'hi\\n'
+"
+    ));
+    let root = lab.site.path();
+    std::fs::create_dir_all(root.join("packages/probe")).unwrap();
+    std::fs::write(root.join("packages/probe/module.yml"), PROBE_PACKAGE).unwrap();
+    std::fs::write(root.join("packages/probe/module.wasm"), probe_module()).unwrap();
+    let id = std::fs::read_to_string(root.join("ember.yml")).unwrap();
+    std::fs::write(
+        root.join("ember.yml"),
+        format!("{id}modules:\n  probe: {{path: packages/probe}}\n"),
+    )
+    .unwrap();
+    lab_ssh("ember-target", &format!("rm -f {path}"));
+
+    let (ok, out, err) = lab.run(&["--check"]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("changed 1"), "{out}");
+    assert_eq!(
+        lab_ssh("ember-target", &format!("test -e {path} && echo there")),
+        ""
+    );
+
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("changed 1"), "{out}");
+    assert_eq!(
+        lab_ssh("ember-target", &format!("stat -c %a {path}; cat {path}")),
+        "640\non"
+    );
+
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("changed 0"), "{out}");
+    lab_ssh("ember-target", &format!("rm -f {path}"));
 }
 
 #[test]
@@ -3290,7 +3372,7 @@ fn check_reads_external_modules_from_their_manifest() {
 }
 
 #[test]
-fn external_modules_are_checked_but_not_run_yet() {
+fn external_modules_are_checked_and_need_the_module_agent() {
     let site = Site::new(
         "- hosts: one
   tasks:
@@ -3305,11 +3387,13 @@ fn external_modules_are_checked_but_not_run_yet() {
     let (ok, out, err) = check_site(&site);
     assert!(ok, "{err}");
     assert!(out.ends_with(": ok, 1 plays, 2 tasks, 1 hosts\n"), "{out}");
-    let (ok, _, err) = site.run();
+    let (ok, out, err) = site.run();
     assert!(!ok);
     assert!(
-        err.contains("site.yml:4:9: module `db.user` is external, and running external modules is not supported yet; nothing was run"),
-        "{err}"
+        out.contains(
+            "one: external modules need the agent build ember-agent-wasm-<arch>, and there is none"
+        ),
+        "{out}{err}"
     );
 
     std::fs::write(
