@@ -13,7 +13,8 @@ use crate::report::{
 
 use super::Options;
 use super::host::{Host, connection_for, pending};
-use super::value::{boolean, compact, data_field, field, insert, kind, node, text, to_node};
+use super::value::{boolean, compact, data_field, field, insert, kind, node, text};
+use crate::data::to_node;
 
 struct Item {
     entry: Entry,

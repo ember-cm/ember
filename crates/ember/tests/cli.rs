@@ -3176,15 +3176,43 @@ modules:
       name: str
       priv: {type: map, of: str, optional: true}
       state: {type: enum, values: [present, absent], default: present}
+      fail: {type: bool, optional: true}
     result:
       user: str
       grants: {type: list, of: str}
 ";
 
+fn probe_module() -> &'static [u8] {
+    static WASM: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    WASM.get_or_init(|| {
+        let crates = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..");
+        let target = crates.join("../target/probe");
+        let status = Command::new(env!("CARGO"))
+            .args([
+                "build",
+                "--quiet",
+                "--release",
+                "--target",
+                "wasm32-wasip2",
+                "--manifest-path",
+            ])
+            .arg(crates.join("ember-wasm/tests/probe/Cargo.toml"))
+            .env("CARGO_TARGET_DIR", &target)
+            .status()
+            .unwrap();
+        assert!(
+            status.success(),
+            "building the probe module failed; is the wasm32-wasip2 target installed?"
+        );
+        std::fs::read(target.join("wasm32-wasip2/release/probe.wasm")).unwrap()
+    })
+}
+
 fn with_package(site: &Site, manifest: &str) {
     let root = site.dir.path();
     std::fs::create_dir_all(root.join("packages/mysql")).unwrap();
     std::fs::write(root.join("packages/mysql/module.yml"), manifest).unwrap();
+    std::fs::write(root.join("packages/mysql/module.wasm"), probe_module()).unwrap();
     let id = std::fs::read_to_string(root.join("ember.yml")).unwrap();
     std::fs::write(
         root.join("ember.yml"),
@@ -3230,6 +3258,9 @@ fn check_reads_external_modules_from_their_manifest() {
         name: x
     - db.user:
         nmae: x
+    - db.user:
+        name: x
+        fail: true
 ",
     );
     with_package(&site, MYSQL_PACKAGE);
@@ -3246,7 +3277,9 @@ fn check_reads_external_modules_from_their_manifest() {
         "did you mean `db.user`?",
         "site.yml:19:15: `db.user` has no argument `nmae`",
         "did you mean `name`?",
-        "5 problems found; nothing was run",
+        "site.yml:22:15: `fail` is set",
+        "hint: remove it",
+        "6 problems found; nothing was run",
     ];
     let mut at = 0;
     for text in expected {
@@ -3290,6 +3323,45 @@ fn external_modules_are_checked_but_not_run_yet() {
         err.contains(
             "packages/mysql/module.yml:7:13: `modules.user.args.name` has unknown type `strin`"
         ),
+        "{err}"
+    );
+}
+
+#[test]
+fn check_reports_missing_or_broken_module_code_once() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - db.user:
+        name: a
+    - db.user:
+        name: b
+",
+    );
+    with_package(&site, MYSQL_PACKAGE);
+    let code = site.dir.path().join("packages/mysql/module.wasm");
+    std::fs::remove_file(&code).unwrap();
+    let (ok, _, err) = check_site(&site);
+    assert!(!ok);
+    assert_eq!(
+        err.matches("cannot read the module code").count(),
+        1,
+        "{err}"
+    );
+    assert!(
+        err.contains("error: packages/mysql/module.wasm: cannot read the module code"),
+        "{err}"
+    );
+    assert!(
+        err.contains("hint: build the package, so its module.wasm sits next to its module.yml"),
+        "{err}"
+    );
+
+    std::fs::write(&code, b"\0asm broken").unwrap();
+    let (ok, _, err) = check_site(&site);
+    assert!(!ok);
+    assert!(
+        err.contains("error: packages/mysql/module.wasm: is not a valid module"),
         "{err}"
     );
 }

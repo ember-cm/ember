@@ -23,10 +23,18 @@ impl Packed {
     pub fn unpack(self) -> Result<Data, Error> {
         Data::try_from(self)
     }
+
+    pub fn from_atoms(atoms: Vec<Atom>) -> Self {
+        Self(atoms)
+    }
+
+    pub fn into_atoms(self) -> Vec<Atom> {
+        self.0
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-enum Atom {
+pub enum Atom {
     Null,
     Bool(bool),
     Int(i64),

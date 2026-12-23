@@ -14,6 +14,7 @@ const LAYERS: &[(&str, &[&str])] = &[
     ("ember-template", &["ember-model", "ember-yaml"]),
     ("ember-protocol", &["ember-model"]),
     ("ember-package", &["ember-model", "ember-yaml"]),
+    ("ember-wasm", &["ember-protocol"]),
     (
         "ember-modules",
         &["ember-model", "ember-yaml", "ember-protocol"],
@@ -34,6 +35,7 @@ const LAYERS: &[(&str, &[&str])] = &[
             "ember-protocol",
             "ember-modules",
             "ember-package",
+            "ember-wasm",
         ],
     ),
 ];

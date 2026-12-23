@@ -240,7 +240,10 @@ fn projects_list_packages_by_namespace() {
     let settings = |text: &str| Packages::from_settings(root.path(), &yaml(text));
     let packages = settings("{db: {path: modules/mysql}}").unwrap();
     let origin = yaml("x").origin;
-    assert_eq!(packages.resolve("db.user", &origin).unwrap().name, "user");
+    assert_eq!(
+        packages.resolve("db.user", &origin).unwrap().module.name,
+        "user"
+    );
     let message = |name: &str| packages.resolve(name, &origin).unwrap_err().to_string();
     assert!(
         message("dv.user")

@@ -76,22 +76,3 @@ pub(super) fn field<'a>(target: &'a Node, key: &str) -> Option<&'a Value> {
         _ => None,
     }
 }
-
-pub(super) fn to_node(data: &Data, origin: &Origin) -> Node {
-    let value = match data {
-        Data::Null => Value::Null,
-        Data::Bool(flag) => Value::Bool(*flag),
-        Data::Int(number) => Value::Int(*number),
-        Data::Float(number) => Value::Float(*number),
-        Data::Str(content) => Value::Str(content.clone()),
-        Data::Bytes(bytes) => Value::Str(String::from_utf8_lossy(bytes).into_owned()),
-        Data::List(items) => Value::List(items.iter().map(|item| to_node(item, origin)).collect()),
-        Data::Map(entries) => Value::Map(
-            entries
-                .iter()
-                .map(|(key, item)| (key.clone(), to_node(item, origin)))
-                .collect(),
-        ),
-    };
-    node(value, origin)
-}

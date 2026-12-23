@@ -5,7 +5,7 @@ mod frame;
 
 use std::fmt;
 
-pub use data::{Data, MAX_DEPTH, Packed};
+pub use data::{Atom, Data, MAX_DEPTH, Packed};
 pub use frame::{Decoder, Frame, HEADER, Kind, MAX_BODY, encode};
 use serde::{Deserialize, Serialize};
 

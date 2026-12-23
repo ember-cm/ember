@@ -1,0 +1,95 @@
+package ember:module@1.0.0;
+
+interface types {
+  variant atom {
+    null,
+    boolean(bool),
+    integer(s64),
+    float(f64),
+    text(string),
+    bytes(list<u8>),
+    %list(u32),
+    %map(u32),
+    key(string),
+  }
+
+  type value = list<atom>;
+
+  enum effect { add, update, remove }
+
+  variant part {
+    plain(string),
+    name(string),
+    path(string),
+    detail(string),
+  }
+
+  type text = list<part>;
+
+  record change {
+    effect: effect,
+    verb: string,
+    text: text,
+  }
+
+  variant skip {
+    because(text),
+    unknown(text),
+  }
+
+  record outcome {
+    changed: bool,
+    skipped: option<skip>,
+    changes: list<change>,
+    data: value,
+  }
+
+  record problem {
+    field: string,
+    message: string,
+    hint: option<string>,
+  }
+}
+
+interface host {
+  enum file-kind { file, directory, link, other }
+
+  record file-info {
+    kind: file-kind,
+    mode: u32,
+    uid: u32,
+    gid: u32,
+    size: u64,
+    mtime: s64,
+    target: option<string>,
+  }
+
+  record output {
+    code: s32,
+    stdout: list<u8>,
+    stderr: list<u8>,
+  }
+
+  record response {
+    status: u16,
+    headers: list<tuple<string, string>>,
+    body: list<u8>,
+  }
+
+  read-file: func(path: string) -> result<list<u8>, string>;
+  stat: func(path: string) -> result<option<file-info>, string>;
+  write-file: func(path: string, content: list<u8>, mode: option<u32>) -> result<_, string>;
+  remove: func(path: string) -> result<bool, string>;
+  run: func(argv: list<string>, stdin: option<list<u8>>) -> result<output, string>;
+  api: func(socket: string, method: string, path: string, headers: list<tuple<string, string>>, body: list<u8>) -> result<response, string>;
+  log: func(message: string);
+}
+
+world module {
+  use types.{value, outcome, problem};
+
+  import host;
+
+  export validate: func(module: string, args: value) -> list<problem>;
+  export run: func(module: string, args: value, check: bool) -> result<outcome, string>;
+}

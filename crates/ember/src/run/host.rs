@@ -8,8 +8,9 @@ use crate::plan::{self, Plan, PlayPlan, Step};
 use crate::report::{Earlier, Fate, Tally};
 use crate::show;
 
-use super::value::{data_field, to_node};
+use super::value::data_field;
 use super::{Options, View};
+use crate::data::to_node;
 
 #[derive(Clone, Debug)]
 pub(super) enum Unwind {

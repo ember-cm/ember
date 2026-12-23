@@ -1,0 +1,21 @@
+[package]
+name = "ember-wasm"
+description = "Runs external modules as WebAssembly components"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[features]
+default = ["compile"]
+compile = ["wasmtime/cranelift"]
+
+[dependencies]
+ember-protocol.workspace = true
+sha2 = "0.11"
+wasmtime = { version = "48.0.12", default-features = false, features = ["runtime", "component-model", "std"] }
+wasmtime-wasi = { version = "48.0.12", default-features = false, features = ["p2"] }
+
+[lints]
+workspace = true

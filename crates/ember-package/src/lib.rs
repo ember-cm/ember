@@ -13,6 +13,7 @@ pub use capability::{Capabilities, Pattern, Piece};
 pub use kind::{Arg, Kind, Need};
 
 pub const MANIFEST: &str = "module.yml";
+pub const CODE: &str = "module.wasm";
 pub const INTERFACES: &[i64] = &[1];
 
 const RESERVED: &[&str] = &[
@@ -57,7 +58,14 @@ impl Module {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Package {
     pub dir: PathBuf,
+    pub code: PathBuf,
     pub manifest: Manifest,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Found {
+    pub module: Arc<Module>,
+    pub code: PathBuf,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -101,7 +109,7 @@ impl Packages {
         self.by_namespace.is_empty()
     }
 
-    pub fn resolve(&self, name: &str, origin: &Origin) -> Result<Arc<Module>, Error> {
+    pub fn resolve(&self, name: &str, origin: &Origin) -> Result<Found, Error> {
         let (namespace, module) = name.split_once('.').unwrap_or((name, ""));
         let Some(found) = self.by_namespace.get(namespace) else {
             let error = Error::new(
@@ -116,8 +124,11 @@ impl Packages {
                 )),
             });
         };
-        if let Some(found) = found.manifest.modules.get(module) {
-            return Ok(Arc::clone(found));
+        if let Some(module) = found.manifest.modules.get(module) {
+            return Ok(Found {
+                module: Arc::clone(module),
+                code: found.code.clone(),
+            });
         }
         let names: Vec<&str> = found.manifest.modules.keys().map(String::as_str).collect();
         let error = Error::new(
@@ -181,7 +192,11 @@ fn package(root: &Path, namespace: &str, node: &Node) -> Result<Package, Vec<Err
     }
     let dir = PathBuf::from(text);
     let manifest = load(&root.join(&dir), &dir)?;
-    Ok(Package { dir, manifest })
+    Ok(Package {
+        code: root.join(&dir).join(CODE),
+        dir,
+        manifest,
+    })
 }
 
 pub fn load(dir: &Path, shown: &Path) -> Result<Manifest, Vec<Error>> {

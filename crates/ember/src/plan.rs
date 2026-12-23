@@ -210,13 +210,57 @@ pub struct Step {
     pub check_mode: Option<bool>,
     pub environment: Option<Node>,
     pub delegate: bool,
-    pub external: Option<std::sync::Arc<ember_package::Module>>,
+    pub external: Option<External>,
+}
+
+#[derive(Clone, Debug)]
+pub struct External {
+    pub module: std::sync::Arc<ember_package::Module>,
+    pub code: Option<(ember_wasm::Runtime, ember_wasm::Code)>,
+}
+
+#[derive(Debug, Default)]
+struct Codes {
+    runtime: Option<Result<ember_wasm::Runtime, String>>,
+    compiled: HashMap<PathBuf, Result<ember_wasm::Code, String>>,
+}
+
+impl Codes {
+    fn get(
+        &mut self,
+        path: &Path,
+        shown: &str,
+        problems: &mut Problems,
+    ) -> Option<(ember_wasm::Runtime, ember_wasm::Code)> {
+        if self.runtime.is_none() {
+            let started = ember_wasm::Runtime::new();
+            if let Err(message) = &started {
+                problems.add(message.clone(), None);
+            }
+            self.runtime = Some(started);
+        }
+        let runtime = self.runtime.as_ref()?.as_ref().ok()?.clone();
+        if let Some(found) = self.compiled.get(path) {
+            return found.as_ref().ok().map(|code| (runtime, code.clone()));
+        }
+        let compiled = std::fs::read(path)
+            .map_err(|error| {
+                format!("{shown}: cannot read the module code: {error}\n  hint: build the package, so its {} sits next to its {}", ember_package::CODE, ember_package::MANIFEST)
+            })
+            .and_then(|wasm| runtime.compile(&wasm).map_err(|error| format!("{shown}: {error}")));
+        if let Err(message) = &compiled {
+            problems.add(message.clone(), None);
+        }
+        let code = compiled.as_ref().ok().cloned();
+        self.compiled.insert(path.to_path_buf(), compiled);
+        code.map(|code| (runtime, code))
+    }
 }
 
 impl Step {
     pub fn item_shape(&self) -> Shape {
         let shape = match &self.external {
-            Some(module) => ember_modules::external_shape(module.shape()),
+            Some(external) => ember_modules::external_shape(external.module.shape()),
             None => ember_modules::shape(&self.module),
         };
         if self.until.is_empty() {
@@ -308,16 +352,15 @@ pub fn build(inventory: &Inventory, path: &Path, project: Project) -> Result<Pla
     let mut plays = Vec::new();
     let mut registered = HashMap::new();
     let hostvars = std::sync::Arc::new(host_table(inventory, path));
+    let mut codes = Codes::default();
+    let shared = Shared {
+        inventory,
+        path,
+        hostvars: &hostvars,
+        project: &project,
+    };
     for play in &playbook.plays {
-        if let Some(plan) = play_plan(
-            inventory,
-            path,
-            &hostvars,
-            &project,
-            play,
-            &mut registered,
-            &mut problems,
-        ) {
+        if let Some(plan) = play_plan(&shared, &mut codes, play, &mut registered, &mut problems) {
             plays.push(plan);
         }
     }
@@ -346,15 +389,27 @@ pub fn build(inventory: &Inventory, path: &Path, project: Project) -> Result<Pla
     }
 }
 
+#[derive(Clone, Copy)]
+struct Shared<'a> {
+    inventory: &'a Inventory,
+    path: &'a Path,
+    hostvars: &'a std::sync::Arc<ember_template::Hosts>,
+    project: &'a Project,
+}
+
 fn play_plan(
-    inventory: &Inventory,
-    path: &Path,
-    hostvars: &std::sync::Arc<ember_template::Hosts>,
-    project: &Project,
+    shared: &Shared<'_>,
+    codes: &mut Codes,
     play: &Play,
     registered: &mut HashMap<String, Vec<(String, Shape)>>,
     problems: &mut Problems,
 ) -> Option<PlayPlan> {
+    let Shared {
+        inventory,
+        path,
+        hostvars,
+        project,
+    } = *shared;
     let name = play.name.clone().unwrap_or_else(|| play.hosts.join(", "));
     let mut inherited = Inherited::default();
     for (key, value) in &play.keywords {
@@ -442,7 +497,18 @@ fn play_plan(
     for step in steps.iter_mut().chain(handlers.iter_mut()) {
         if step.module.contains('.') {
             match project.modules.resolve(&step.module, &step.args.origin) {
-                Ok(module) => step.external = Some(module),
+                Ok(found) => {
+                    let shown = found
+                        .code
+                        .strip_prefix(&project.root)
+                        .unwrap_or(&found.code)
+                        .display()
+                        .to_string();
+                    step.external = Some(External {
+                        module: found.module,
+                        code: codes.get(&found.code, &shown, problems),
+                    });
+                }
                 Err(error) => problems.error(&error, None),
             }
         }
@@ -1015,6 +1081,44 @@ pub fn int(number: usize, origin: &Origin) -> Node {
     }
 }
 
+fn validate(external: &External, args: &Node, report: &mut impl FnMut(Error)) {
+    let Some((runtime, code)) = &external.code else {
+        return;
+    };
+    match runtime.validate(code, &external.module.name, crate::data::to_data(args)) {
+        Err(message) => report(Error::new(args.origin.clone(), message)),
+        Ok(problems) => {
+            for problem in problems {
+                let origin = field_origin(args, &problem.field);
+                let error = Error::new(origin, problem.message);
+                report(match problem.hint {
+                    Some(hint) => error.hint(hint),
+                    None => error,
+                });
+            }
+        }
+    }
+}
+
+fn field_origin(args: &Node, field: &str) -> Origin {
+    let mut node = args;
+    for part in field.split('.').filter(|part| !part.is_empty()) {
+        let next = match &node.value {
+            Value::Map(entries) => entries.get(part),
+            Value::List(items) => part
+                .parse::<usize>()
+                .ok()
+                .and_then(|index| items.get(index)),
+            _ => None,
+        };
+        match next {
+            Some(found) => node = found,
+            None => break,
+        }
+    }
+    node.origin.clone()
+}
+
 fn check_item(
     templar: &Templar<'_>,
     step: &Step,
@@ -1056,9 +1160,10 @@ fn check_item(
                     if let Err(error) = crate::transfer::prepare(templar, step, &args, false) {
                         report(error);
                     }
-                } else if let Some(module) = &step.external {
-                    if let Err(error) = module.check(&step.module, &args) {
-                        report(error);
+                } else if let Some(external) = &step.external {
+                    match external.module.check(&step.module, &args) {
+                        Err(error) => report(error),
+                        Ok(checked) => validate(external, &checked, report),
                     }
                 } else if ember_modules::AVAILABLE.contains(&step.module.as_str()) {
                     if let Err(error) = ember_modules::prepare(&step.module, &args) {
