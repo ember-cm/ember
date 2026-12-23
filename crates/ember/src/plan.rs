@@ -861,7 +861,7 @@ fn unavailable(task: &ModuleTask) -> Error {
     known.extend_from_slice(CONTROLLER);
     known.extend_from_slice(ember_modules::PLANNED);
     let error = Error::new(origin, format!("unknown module `{module}`"));
-    match ember_modules::args::closest(module, &known) {
+    match ember_model::closest(module, &known) {
         Some(near) => error.hint(format!("did you mean `{near}`?")),
         None => error,
     }

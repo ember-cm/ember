@@ -6,8 +6,9 @@ use ember_model::{Error, Node, Value};
 use ember_protocol::Data;
 use serde::{Deserialize, Serialize};
 
-use crate::args::{closest, text};
+use crate::args::text;
 use crate::{Outcome, map};
+use ember_model::closest;
 
 pub const NAME: &str = "systemd";
 const ARGUMENTS: &[&str] = &["name", "state", "enabled", "daemon_reload"];

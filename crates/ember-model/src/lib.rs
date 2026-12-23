@@ -130,3 +130,58 @@ impl Shape {
         }
     }
 }
+
+pub fn closest<'a>(word: &str, options: &[&'a str]) -> Option<&'a str> {
+    options
+        .iter()
+        .map(|option| (distance(word, option), *option))
+        .filter(|(distance, option)| *distance <= 2.min(option.len() / 2))
+        .min_by_key(|(distance, _)| *distance)
+        .map(|(_, option)| option)
+}
+
+fn distance(a: &str, b: &str) -> usize {
+    let b: Vec<char> = b.chars().collect();
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    for (i, left) in a.chars().enumerate() {
+        let mut current = vec![i + 1];
+        for (j, right) in b.iter().enumerate() {
+            let cost = usize::from(left != *right);
+            let value = (previous
+                .get(j)
+                .copied()
+                .unwrap_or(usize::MAX)
+                .saturating_add(cost))
+            .min(
+                previous
+                    .get(j + 1)
+                    .copied()
+                    .unwrap_or(usize::MAX)
+                    .saturating_add(1),
+            )
+            .min(
+                current
+                    .get(j)
+                    .copied()
+                    .unwrap_or(usize::MAX)
+                    .saturating_add(1),
+            );
+            current.push(value);
+        }
+        previous = current;
+    }
+    previous.last().copied().unwrap_or(usize::MAX)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::closest;
+
+    #[test]
+    fn suggests_near_spellings_only() {
+        let options = ["chdir", "creates", "removes", "stdin"];
+        assert_eq!(closest("chdri", &options), Some("chdir"));
+        assert_eq!(closest("create", &options), Some("creates"));
+        assert_eq!(closest("timeout", &options), None);
+    }
+}

@@ -9,12 +9,13 @@ use ember_model::{Error, Node, Value};
 use ember_protocol::Data;
 use serde::{Deserialize, Serialize};
 
-use crate::args::{closest, text};
+use crate::args::text;
 use crate::fetch::download;
 use crate::http::{Client, no_roots_hint};
 use crate::process::program;
 use crate::unpack::Download;
 use crate::{Outcome, Stop, map};
+use ember_model::closest;
 
 pub const NAME: &str = "apt";
 const ARGUMENTS: &[&str] = &[
