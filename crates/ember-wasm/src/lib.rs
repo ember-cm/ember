@@ -128,13 +128,6 @@ impl Runtime {
         })
     }
 
-    #[cfg(feature = "compile")]
-    pub fn compile(&self, wasm: &[u8]) -> Result<Code, String> {
-        Component::new(&self.engine, wasm)
-            .map(|component| Code { component })
-            .map_err(|error| format!("is not a valid module: {error:#}"))
-    }
-
     pub fn validate(&self, code: &Code, module: &str, args: Data) -> Result<Vec<Problem>, String> {
         let mut store = Store::new(
             &self.engine,

@@ -19,13 +19,18 @@ pub struct Code {
 }
 
 impl Code {
-    pub fn new(runtime: Runtime, checked: ember_wasm::Code, wasm: &Path) -> Self {
-        Self {
+    pub fn open(runtime: Runtime, wasm: &Path, bytes: &[u8]) -> Result<Self, String> {
+        let arch = std::env::consts::ARCH;
+        let machine = compile(bytes, arch)?;
+        let compiled = std::fs::read(&machine.path)
+            .map_err(|error| format!("cannot read `{}`: {error}", machine.path.display()))?;
+        let checked = runtime.load(&compiled, &machine.hash)?;
+        Ok(Self {
             runtime,
             checked,
             wasm: wasm.to_path_buf(),
-            machines: Mutex::new(HashMap::new()),
-        }
+            machines: Mutex::new(HashMap::from([(arch.to_owned(), Ok(machine))])),
+        })
     }
 
     pub fn machine(&self, arch: &str) -> Result<Machine, String> {
@@ -35,19 +40,21 @@ impl Code {
             .map_err(|_| "the module compiler failed".to_owned())?;
         machines
             .entry(arch.to_owned())
-            .or_insert_with(|| compile(&self.wasm, arch))
+            .or_insert_with(|| {
+                std::fs::read(&self.wasm)
+                    .map_err(|error| format!("cannot read `{}`: {error}", self.wasm.display()))
+                    .and_then(|bytes| compile(&bytes, arch))
+            })
             .clone()
     }
 }
 
-fn compile(wasm: &Path, arch: &str) -> Result<Machine, String> {
-    let bytes = std::fs::read(wasm)
-        .map_err(|error| format!("cannot read `{}`: {error}", wasm.display()))?;
+fn compile(bytes: &[u8], arch: &str) -> Result<Machine, String> {
     let compiler = Compiler::for_arch(arch)?;
     let dir = ember_modules::cache("modules")?;
     let path = dir.join(format!(
         "{}-{arch}-{}.cwasm",
-        ember_wasm::hash(&bytes),
+        ember_wasm::hash(bytes),
         compiler.fingerprint()
     ));
     if let Ok(cached) = std::fs::read(&path) {
@@ -56,9 +63,7 @@ fn compile(wasm: &Path, arch: &str) -> Result<Machine, String> {
             path,
         });
     }
-    let compiled = compiler
-        .precompile(&bytes)
-        .map_err(|error| format!("`{}` {error}", wasm.display()))?;
+    let compiled = compiler.precompile(bytes)?;
     store(&dir, &path, &compiled)?;
     Ok(Machine {
         hash: ember_wasm::hash(&compiled),

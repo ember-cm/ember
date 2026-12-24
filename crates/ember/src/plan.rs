@@ -247,8 +247,11 @@ impl Codes {
             .map_err(|error| {
                 format!("{shown}: cannot read the module code: {error}\n  hint: build the package, so its {} sits next to its {}", ember_package::CODE, ember_package::MANIFEST)
             })
-            .and_then(|wasm| runtime.compile(&wasm).map_err(|error| format!("{shown}: {error}")))
-            .map(|checked| std::sync::Arc::new(crate::external::Code::new(runtime, checked, path)));
+            .and_then(|wasm| {
+                crate::external::Code::open(runtime, path, &wasm)
+                    .map(std::sync::Arc::new)
+                    .map_err(|error| format!("{shown}: {error}"))
+            });
         if let Err(message) = &compiled {
             problems.add(message.clone(), None);
         }

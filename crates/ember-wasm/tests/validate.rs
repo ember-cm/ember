@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use common::probe;
 use ember_protocol::Data;
-use ember_wasm::{Problem, Runtime};
+use ember_wasm::{Code, Compiler, Problem, Runtime, hash};
 
 fn args(keys: &[&str]) -> Data {
     Data::Map(
@@ -16,10 +16,18 @@ fn args(keys: &[&str]) -> Data {
     )
 }
 
+fn load(runtime: &Runtime) -> Code {
+    let compiled = Compiler::for_arch(std::env::consts::ARCH)
+        .unwrap()
+        .precompile(probe())
+        .unwrap();
+    runtime.load(&compiled, &hash(&compiled)).unwrap()
+}
+
 #[test]
 fn validate_passes_arguments_and_returns_problems() {
     let runtime = Runtime::new().unwrap();
-    let code = runtime.compile(probe()).unwrap();
+    let code = load(&runtime);
     assert_eq!(
         runtime.validate(&code, "echo", args(&["name"])).unwrap(),
         Vec::new()
@@ -39,7 +47,7 @@ fn validate_passes_arguments_and_returns_problems() {
 #[test]
 fn validate_has_no_capabilities() {
     let runtime = Runtime::new().unwrap();
-    let code = runtime.compile(probe()).unwrap();
+    let code = load(&runtime);
     let problems = runtime.validate(&code, "reach", args(&[])).unwrap();
     assert_eq!(
         problems[0].message,
@@ -50,7 +58,7 @@ fn validate_has_no_capabilities() {
 #[test]
 fn validate_stops_a_module_that_never_returns() {
     let runtime = Runtime::new().unwrap();
-    let code = runtime.compile(probe()).unwrap();
+    let code = load(&runtime);
     let started = Instant::now();
     let error = runtime.validate(&code, "spin", args(&[])).unwrap_err();
     assert!(
@@ -62,7 +70,7 @@ fn validate_stops_a_module_that_never_returns() {
 
 #[test]
 fn invalid_code_is_refused() {
-    let runtime = Runtime::new().unwrap();
-    let error = runtime.compile(b"\0asm not really").unwrap_err();
+    let compiler = Compiler::for_arch(std::env::consts::ARCH).unwrap();
+    let error = compiler.precompile(b"\0asm not really").unwrap_err();
     assert!(error.starts_with("is not a valid module"), "{error}");
 }
