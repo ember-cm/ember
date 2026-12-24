@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use ember_model::{Node, Origin};
+use ember_model::{Node, Origin, Shape};
 use ember_protocol::{Data, Notice, Request};
 
 use crate::connection::{Agents, Build, Connection, Destination, Transport};
@@ -24,6 +24,12 @@ pub(super) enum Unwind {
     },
 }
 
+#[derive(Clone, Debug)]
+pub(super) enum Registered {
+    Known { value: Node, secret: bool },
+    Unknown(Shape),
+}
+
 pub(super) struct Host {
     pub(super) name: String,
     pub(super) connection: Option<Connection>,
@@ -31,7 +37,7 @@ pub(super) struct Host {
     pub(super) project: String,
     pub(super) pending: Vec<Pending>,
     pub(super) notified: std::collections::BTreeSet<usize>,
-    pub(super) registered: Vec<(String, Node, bool)>,
+    pub(super) registered: Vec<(String, Registered)>,
     gathered: bool,
     transport: Transport,
     build: Build,
@@ -66,9 +72,14 @@ impl Host {
         problem
     }
 
+    pub(super) fn register(&mut self, name: &str, registered: Registered) {
+        self.registered.retain(|(known, _)| known != name);
+        self.registered.push((name.to_owned(), registered));
+    }
+
     pub(super) fn reset(&mut self) {
         self.tally = Tally::default();
-        self.registered.retain(|(name, _, _)| name == "facts");
+        self.registered.retain(|(name, _)| name == "facts");
         self.notified.clear();
         self.unwind = None;
         self.rescuing.clear();
@@ -302,7 +313,13 @@ pub(super) fn gather(play: &PlayPlan, hosts: &mut [Host], view: &View) {
         match result {
             Ok(facts) => {
                 host.gathered = true;
-                host.registered.push(("facts".to_owned(), facts, false));
+                host.register(
+                    "facts",
+                    Registered::Known {
+                        value: facts,
+                        secret: false,
+                    },
+                );
             }
             Err(message) => {
                 lost.push((host.name.clone(), message.clone()));

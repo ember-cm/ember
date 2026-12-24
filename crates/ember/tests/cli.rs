@@ -680,6 +680,38 @@ fn shell_runs_scripts_with_pipes_and_environment() {
 }
 
 #[test]
+fn tasks_reading_results_unknown_in_check_mode_are_unknown_too() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - command: echo '[1, 2]'
+      register: listed
+      changed_when: false
+    - set_fact:
+        served: \"{{ listed.stdout | from_json }}\"
+      when: listed.stdout | trim | length > 0
+    - set_fact:
+        served: \"{{ served | default([]) }}\"
+    - debug:
+        msg: \"{{ served | length }}\"
+",
+    );
+    let (ok, out, err) = site.run_raw("site.yml", &["--check", "-v"], None);
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("  one  skipped: reads `listed`, which check mode could not know\n"),
+        "{out}"
+    );
+    assert!(
+        out.contains("  one  skipped: reads `served`, which check mode could not know\n"),
+        "{out}"
+    );
+    let (ok, out, err) = site.run_raw("site.yml", &["-v"], None);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("  one  ok: 2\n"), "{out}");
+}
+
+#[test]
 fn a_missing_parent_is_unknown_in_check_mode_only() {
     let site = Site::new(
         "- hosts: one

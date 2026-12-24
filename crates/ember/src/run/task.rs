@@ -1,7 +1,7 @@
 use std::time::Instant;
 
-use ember_model::{Map, Node, Origin, Value};
-use ember_protocol::{Data, Failure as Refused, Reply, Request, Skip as Skipped};
+use ember_model::{Map, Node, Origin, Shape, Value};
+use ember_protocol::{Data, Failure as Refused, Reply, Request, Skip as Skipped, Text};
 use ember_template::Templar;
 
 use crate::connection::{Agents, Connection};
@@ -12,14 +12,14 @@ use crate::report::{
 };
 
 use super::Options;
-use super::host::{Host, connection_for, pending};
+use super::host::{Host, Registered, connection_for, pending};
 use super::value::{boolean, compact, data_field, field, insert, kind, node, text};
 use crate::data::to_node;
 
 struct Item {
     entry: Entry,
     result: Node,
-    facts: Vec<(String, Node, bool)>,
+    facts: Vec<(String, Registered)>,
 }
 
 pub(super) fn perform(
@@ -40,8 +40,11 @@ pub(super) fn perform(
         return lost_report(&host.name, &step.title, "not connected".to_owned());
     };
     let templar = Templar::new(vars).with_hosts(std::sync::Arc::clone(hostvars));
-    for (name, node, secret) in &host.registered {
-        templar.bind(name, node, *secret);
+    for (name, registered) in &host.registered {
+        match registered {
+            Registered::Known { value, secret } => templar.bind(name, value, *secret),
+            Registered::Unknown(shape) => templar.bind_shape(name, shape.clone()),
+        }
     }
     templar.bind("check_mode", &boolean(run_check, &step.origin), false);
     let name = step
@@ -76,12 +79,14 @@ pub(super) fn perform(
                 Target::Remote(connection)
             };
             let connection = &mut target;
+            templar.forget_shapes();
             match &step.items {
                 None => match run_item(&templar, step, connection, options) {
                     Ok(item) => items.push(item),
                     Err(message) => lost = Some(message),
                 },
                 Some(list) => match templar.render(list) {
+                    _ if templar.used_shapes() => items.push(reads_unknown(&templar, step)),
                     Err(error) => items.push(Item::error(error.to_string(), &step.origin)),
                     Ok(None) => {}
                     Ok(Some(Node {
@@ -129,12 +134,25 @@ pub(super) fn perform(
         Status::Ok
     };
     for item in &items {
-        for (name, value, secret) in &item.facts {
-            host.registered.retain(|(known, _, _)| known != name);
-            host.registered.push((name.clone(), value.clone(), *secret));
+        for (name, registered) in &item.facts {
+            host.register(name, registered.clone());
         }
     }
-    if let Some(register) = &step.register {
+    let unknown =
+        status == Status::Skipped && items.iter().any(|item| item.entry.outcome.unknown());
+    if unknown
+        && step.module == plan::SET_FACT
+        && let Value::Map(entries) = &step.args.value
+    {
+        for name in entries.keys() {
+            host.register(name, Registered::Unknown(Shape::Unknown));
+        }
+    }
+    if let Some(register) = &step.register
+        && unknown
+    {
+        host.register(register, Registered::Unknown(step.result_shape()));
+    } else if let Some(register) = &step.register {
         let value = if step.items.is_some() {
             let results: Vec<Node> = items.iter().map(|item| item.result.clone()).collect();
             let mut entries = Map::new();
@@ -160,8 +178,13 @@ pub(super) fn perform(
                 .first()
                 .map_or_else(|| plan::empty(&step.origin), |item| item.result.clone())
         };
-        host.registered.retain(|(known, _, _)| known != register);
-        host.registered.push((register.clone(), value, step.secret));
+        host.register(
+            register,
+            Registered::Known {
+                value,
+                secret: step.secret,
+            },
+        );
     }
     let mut entries: Vec<Entry> = items
         .into_iter()
@@ -207,7 +230,7 @@ pub(super) fn perform(
         Vec::new()
     };
     let tally = &mut host.tally;
-    if status == Status::Skipped && entries.iter().any(|entry| entry.outcome.unknown()) {
+    if unknown {
         tally.unknown += 1;
     }
     match status {
@@ -387,8 +410,10 @@ fn attempt(
     connection: &mut Target<'_>,
     options: Options,
 ) -> Result<Item, String> {
+    templar.forget_shapes();
     for condition in &step.when {
         match templar.condition(condition) {
+            _ if templar.used_shapes() => return Ok(reads_unknown(templar, step)),
             Ok((true, _)) => {}
             Ok((false, _)) => {
                 let skip = Skip::Condition(condition_of(condition));
@@ -401,9 +426,14 @@ fn attempt(
         return Ok(set_facts(templar, step));
     }
     if [plan::ASSERT, plan::DEBUG, plan::FAIL].contains(&step.module.as_str()) {
-        return Ok(action(templar, step));
+        let item = action(templar, step);
+        if templar.used_shapes() {
+            return Ok(reads_unknown(templar, step));
+        }
+        return Ok(item);
     }
     let args = match templar.render(&step.args) {
+        _ if templar.used_shapes() => return Ok(reads_unknown(templar, step)),
         Ok(rendered) => rendered.unwrap_or_else(|| plan::empty(&step.args.origin)),
         Err(error) => return Ok(Item::error(error.to_string(), &step.origin)),
     };
@@ -769,10 +799,17 @@ fn set_facts(templar: &Templar<'_>, step: &Step) -> Item {
     let mut facts = Vec::new();
     for (name, value) in entries {
         match templar.render(value) {
+            _ if templar.used_shapes() => return reads_unknown(templar, step),
             Ok(Some(rendered)) => {
                 let secret = step.secret || rendered.tag.is_some();
                 templar.bind(name, &rendered, secret);
-                facts.push((name.clone(), rendered, secret));
+                facts.push((
+                    name.clone(),
+                    Registered::Known {
+                        value: rendered,
+                        secret,
+                    },
+                ));
             }
             Ok(None) => {}
             Err(error) => return Item::error(error.to_string(), &step.origin),
@@ -781,6 +818,14 @@ fn set_facts(templar: &Templar<'_>, step: &Step) -> Item {
     let mut item = Item::new(Outcome::Ok(None), plan::empty(&step.origin), &step.origin);
     item.facts = facts;
     item
+}
+
+fn reads_unknown(templar: &Templar<'_>, step: &Step) -> Item {
+    let reason = Text::new()
+        .plain("reads ")
+        .names(templar.shapes_used())
+        .plain(", which check mode could not know");
+    Item::skipped(Skip::Unknown(reason), &step.origin)
 }
 
 pub(super) fn all(templar: &Templar<'_>, conditions: &[Node]) -> Result<Option<bool>, String> {

@@ -136,6 +136,18 @@ impl<'a> Templar<'a> {
             .is_ok_and(|roots| roots.contains(name))
     }
 
+    pub fn shapes_used(&self) -> Vec<String> {
+        let mut roots: Vec<String> = self
+            .core
+            .probe
+            .roots
+            .lock()
+            .map(|roots| roots.iter().cloned().collect())
+            .unwrap_or_default();
+        roots.sort();
+        roots
+    }
+
     pub fn forget_shapes(&self) {
         self.core.probe.touched.store(false, Ordering::Relaxed);
     }
