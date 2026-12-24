@@ -1,0 +1,88 @@
+name: package
+
+on:
+  push:
+    tags: ["*-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: verify
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check the tagged commit is on main
+        run: |
+          git fetch --quiet origin refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "tag $GITHUB_REF_NAME points to $GITHUB_SHA, which is not on main"
+            exit 1
+          fi
+      - name: Check the tag names a package and its version
+        id: tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: |
+          package=${TAG%-v*}
+          version=${TAG##*-v}
+          manifest="modules/$package/module.yml"
+          if [ ! -f "$manifest" ]; then
+            echo "tag $TAG names no package in modules/"
+            exit 1
+          fi
+          stated=$(sed -n 's/^version: *//p' "$manifest")
+          if [ "$stated" != "$version" ]; then
+            echo "tag $TAG does not match $manifest ($stated)"
+            exit 1
+          fi
+          echo "package=$package" >> "$GITHUB_OUTPUT"
+      - run: rustup toolchain install 1.95 --profile minimal --target wasm32-wasip2
+      - name: Build the package
+        working-directory: modules
+        env:
+          PACKAGE: ${{ steps.tag.outputs.package }}
+        run: |
+          cargo build --locked --release --target wasm32-wasip2 -p "$PACKAGE"
+          mkdir -p ../dist
+          cp "target/wasm32-wasip2/release/$PACKAGE.wasm" ../dist/module.wasm
+          cp "$PACKAGE/module.yml" ../dist/module.yml
+          cd ../dist && sha256sum module.yml module.wasm > SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: dist
+          path: dist/
+
+  release:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: dist
+          path: dist/
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/*
+      - name: Upload to a draft release, then publish it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          if [ "$(gh release view "$TAG" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null)" = true ]; then
+            gh release delete "$TAG" --repo "$GITHUB_REPOSITORY" --yes
+          fi
+          gh release create "$TAG" dist/* --repo "$GITHUB_REPOSITORY" --title "$TAG" --draft --verify-tag --generate-notes
+          gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --draft=false
