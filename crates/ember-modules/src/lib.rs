@@ -11,6 +11,7 @@ pub mod facts;
 pub mod fetch;
 pub mod file;
 mod http;
+pub use http::download;
 pub mod inspect;
 pub mod mount;
 pub mod pending;

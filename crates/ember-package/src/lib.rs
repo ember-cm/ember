@@ -2,6 +2,7 @@
 
 mod capability;
 mod kind;
+mod source;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -11,6 +12,7 @@ use ember_model::{Error, Node, Origin, Shape, Value, closest};
 
 pub use capability::{Capabilities, Pattern, Piece};
 pub use kind::{Arg, Kind, Need};
+pub use source::{LOCK, Lock, Locked, Remote};
 
 pub const MANIFEST: &str = "module.yml";
 pub const CODE: &str = "module.wasm";
@@ -57,9 +59,44 @@ impl Module {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Package {
-    pub dir: PathBuf,
+    pub shown: String,
     pub code: PathBuf,
     pub manifest: Manifest,
+}
+
+impl Package {
+    pub fn local(root: &Path, dir: &Path) -> Result<Self, Vec<Error>> {
+        let manifest = load(&root.join(dir), dir)?;
+        Ok(Self {
+            shown: dir.display().to_string(),
+            code: root.join(dir).join(CODE),
+            manifest,
+        })
+    }
+
+    pub fn fetched(remote: &Remote, manifest: &str, code: PathBuf) -> Result<Self, Vec<Error>> {
+        let shown = remote.to_string();
+        let display = format!("{shown}/{MANIFEST}");
+        let node = ember_yaml::load(manifest, &display).map_err(|error| vec![error])?;
+        Ok(Self {
+            manifest: self::manifest(&node)?,
+            shown,
+            code,
+        })
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Declared {
+    Path(PathBuf),
+    Remote(Remote),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Declaration {
+    pub namespace: String,
+    pub declared: Declared,
+    pub origin: Origin,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -73,36 +110,56 @@ pub struct Packages {
     by_namespace: BTreeMap<String, Package>,
 }
 
+pub fn grants(manifest: &Manifest) -> std::collections::BTreeSet<(String, String)> {
+    manifest
+        .modules
+        .iter()
+        .flat_map(|(name, module)| {
+            module
+                .capabilities
+                .shown()
+                .into_iter()
+                .map(move |grant| (name.clone(), grant))
+        })
+        .collect()
+}
+
+pub fn declarations(node: &Node) -> Result<Vec<Declaration>, Vec<Error>> {
+    let entries = match &node.value {
+        Value::Null => return Ok(Vec::new()),
+        Value::Map(entries) => entries,
+        _ => {
+            return Err(vec![
+                Error::new(
+                    node.origin.clone(),
+                    "`modules` must be a map of namespaces to packages",
+                )
+                .hint("for example `mysql: {path: modules/mysql}`"),
+            ]);
+        }
+    };
+    let mut found = Vec::new();
+    let mut errors = Vec::new();
+    for (namespace, entry) in entries {
+        match declaration(namespace, entry) {
+            Ok(declared) => found.push(Declaration {
+                namespace: namespace.clone(),
+                declared,
+                origin: entry.origin.clone(),
+            }),
+            Err(error) => errors.push(error),
+        }
+    }
+    if errors.is_empty() {
+        Ok(found)
+    } else {
+        Err(errors)
+    }
+}
+
 impl Packages {
-    pub fn from_settings(root: &Path, node: &Node) -> Result<Self, Vec<Error>> {
-        let entries = match &node.value {
-            Value::Null => return Ok(Self::default()),
-            Value::Map(entries) => entries,
-            _ => {
-                return Err(vec![
-                    Error::new(
-                        node.origin.clone(),
-                        "`modules` must be a map of namespaces to packages",
-                    )
-                    .hint("for example `mysql: {path: modules/mysql}`"),
-                ]);
-            }
-        };
-        let mut out = Self::default();
-        let mut errors = Vec::new();
-        for (namespace, entry) in entries {
-            match package(root, namespace, entry) {
-                Ok(found) => {
-                    out.by_namespace.insert(namespace.clone(), found);
-                }
-                Err(mut found) => errors.append(&mut found),
-            }
-        }
-        if errors.is_empty() {
-            Ok(out)
-        } else {
-            Err(errors)
-        }
+    pub fn insert(&mut self, namespace: String, package: Package) {
+        self.by_namespace.insert(namespace, package);
     }
 
     pub fn is_empty(&self) -> bool {
@@ -135,8 +192,7 @@ impl Packages {
             origin.clone(),
             format!(
                 "package `{}` ({}) has no module `{module}`",
-                found.manifest.package,
-                found.dir.display()
+                found.manifest.package, found.shown
             ),
         );
         Err(match closest(module, &names) {
@@ -146,57 +202,60 @@ impl Packages {
     }
 }
 
-fn package(root: &Path, namespace: &str, node: &Node) -> Result<Package, Vec<Error>> {
-    ident(namespace, &node.origin, "a namespace").map_err(|error| vec![error])?;
+fn declaration(namespace: &str, node: &Node) -> Result<Declared, Error> {
+    ident(namespace, &node.origin, "a namespace")?;
     let Value::Map(entries) = &node.value else {
-        return Err(vec![Error::new(
+        return Err(Error::new(
             node.origin.clone(),
             format!("`modules.{namespace}` must be a map such as `{{path: modules/{namespace}}}`"),
-        )]);
+        ));
     };
     let shown = format!("modules.{namespace}");
-    kind::known_keys(entries, &shown, &["path", "source", "version"])
-        .map_err(|error| vec![error])?;
-    if let Some(source) = entries.get("source") {
-        return Err(vec![
-            Error::new(source.origin.clone(), "`source` is not supported yet")
-                .hint("use `path` with a copy of the package for now"),
-        ]);
-    }
-    if let Some(version) = entries.get("version") {
-        return Err(vec![Error::new(
+    kind::known_keys(entries, &shown, &["path", "source", "version"])?;
+    match (
+        entries.get("path"),
+        entries.get("source"),
+        entries.get("version"),
+    ) {
+        (Some(path), None, None) => local_dir(path, &shown).map(Declared::Path),
+        (None, Some(source), Some(version)) => {
+            source::remote(source, version, &shown).map(Declared::Remote)
+        }
+        (None, Some(source), None) => Err(Error::new(
+            source.origin.clone(),
+            format!("`{shown}` needs an exact `version` with its `source`"),
+        )
+        .hint("for example `version: 0.1.2`")),
+        (Some(path), Some(_), _) => Err(Error::new(
+            path.origin.clone(),
+            format!("`{shown}` takes either `path` or `source`, not both"),
+        )),
+        (Some(_) | None, None, Some(version)) => Err(Error::new(
             version.origin.clone(),
             "`version` only applies to `source`",
-        )]);
-    }
-    let Some(path) = entries.get("path") else {
-        return Err(vec![Error::new(
+        )),
+        (None, None, None) => Err(Error::new(
             node.origin.clone(),
-            format!("`{shown}` needs `path`"),
-        )]);
-    };
+            format!("`{shown}` needs `path` or `source`"),
+        )),
+    }
+}
+
+fn local_dir(path: &Node, shown: &str) -> Result<PathBuf, Error> {
     let Value::Str(text) = &path.value else {
-        return Err(vec![Error::new(
+        return Err(Error::new(
             path.origin.clone(),
             format!("`{shown}.path` must be text"),
-        )]);
+        ));
     };
     if text.starts_with('/') {
-        return Err(vec![
-            Error::new(
-                path.origin.clone(),
-                format!("`{shown}.path` must be relative to the project"),
-            )
-            .hint("the project must work from any checkout, so keep packages inside it"),
-        ]);
+        return Err(Error::new(
+            path.origin.clone(),
+            format!("`{shown}.path` must be relative to the project"),
+        )
+        .hint("the project must work from any checkout, so keep packages inside it"));
     }
-    let dir = PathBuf::from(text);
-    let manifest = load(&root.join(&dir), &dir)?;
-    Ok(Package {
-        code: root.join(&dir).join(CODE),
-        dir,
-        manifest,
-    })
+    Ok(PathBuf::from(text))
 }
 
 pub fn load(dir: &Path, shown: &Path) -> Result<Manifest, Vec<Error>> {

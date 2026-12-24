@@ -1,6 +1,9 @@
 use ember_model::{Node, Shape, Tag, Value};
 
-use crate::{Kind, Packages, Piece, manifest};
+use crate::{
+    CODE, Declared, Kind, Lock, Locked, Package, Packages, Piece, Remote, declarations, grants,
+    manifest,
+};
 
 const MYSQL: &str = r#"
 package: mysql
@@ -235,7 +238,15 @@ fn projects_list_packages_by_namespace() {
     let root = tempfile::tempdir().unwrap();
     std::fs::create_dir_all(root.path().join("modules/mysql")).unwrap();
     std::fs::write(root.path().join("modules/mysql/module.yml"), MYSQL).unwrap();
-    let settings = |text: &str| Packages::from_settings(root.path(), &yaml(text));
+    let settings = |text: &str| -> Result<Packages, Vec<ember_model::Error>> {
+        let mut packages = Packages::default();
+        for declaration in declarations(&yaml(text))? {
+            if let Declared::Path(dir) = &declaration.declared {
+                packages.insert(declaration.namespace, Package::local(root.path(), dir)?);
+            }
+        }
+        Ok(packages)
+    };
     let packages = settings("{db: {path: modules/mysql}}").unwrap();
     let origin = yaml("x").origin;
     assert_eq!(
@@ -264,8 +275,21 @@ fn projects_list_packages_by_namespace() {
     };
     assert!(
         errors("{db: {source: github.com/x/y, version: '1'}}")
-            .contains("`source` is not supported yet")
+            .contains("must be an exact version such as `0.1.2`, not `1`")
     );
+    assert!(errors("{db: {source: github.com/x/y}}").contains("needs an exact `version`"));
+    assert!(
+        errors("{db: {source: github.com/x, version: 0.1.0}}")
+            .contains("must be `github.com/<owner>/<repo>` or an `https://` address")
+    );
+    assert!(
+        errors("{db: {source: 'http://x/y', version: 0.1.0}}").contains("or an `https://` address")
+    );
+    assert!(
+        errors("{db: {path: x, source: github.com/x/y, version: 0.1.0}}")
+            .contains("either `path` or `source`")
+    );
+    assert!(errors("{db: {version: 0.1.0}}").contains("`version` only applies to `source`"));
     assert!(errors("{db: {path: /abs}}").contains("must be relative to the project"));
     assert!(
         errors("{db: {path: modules/none}}")
@@ -343,5 +367,69 @@ modules:
             .map(str::to_owned)
             .to_vec()
         ]
+    );
+}
+
+#[test]
+fn sources_name_their_release_files() {
+    let declared = declarations(&yaml(
+        "{a: {source: github.com/ember-org/mysql, version: 0.1.2}, b: {source: 'https://example.org/pkg/', version: 1.0.0-rc.1}}",
+    ))
+    .unwrap();
+    let urls: Vec<String> = declared
+        .iter()
+        .map(|declaration| match &declaration.declared {
+            Declared::Remote(remote) => remote.url(CODE),
+            Declared::Path(_) => String::new(),
+        })
+        .collect();
+    assert_eq!(
+        urls,
+        vec![
+            "https://github.com/ember-org/mysql/releases/download/v0.1.2/module.wasm",
+            "https://example.org/pkg/1.0.0-rc.1/module.wasm",
+        ]
+    );
+}
+
+#[test]
+fn locks_survive_a_round_trip_and_refuse_damage() {
+    let hash = "ab".repeat(32);
+    let mut lock = Lock::default();
+    lock.packages.insert(
+        "db".to_owned(),
+        Locked {
+            remote: Remote {
+                source: "github.com/x/y".to_owned(),
+                version: "0.1.2".to_owned(),
+            },
+            manifest: hash.clone(),
+            code: hash.clone(),
+        },
+    );
+    let text = lock.text();
+    assert!(text.contains(&format!("  code: sha256:{hash}\n")), "{text}");
+    assert_eq!(Lock::parse(&yaml(&text)).unwrap(), lock);
+    let damaged = text.replace("code: sha256:", "code: md5:");
+    assert!(
+        Lock::parse(&yaml(&damaged))
+            .unwrap_err()
+            .to_string()
+            .contains("ember.lock is damaged: `db.code` must be a sha256")
+    );
+}
+
+#[test]
+fn grants_are_listed_per_module() {
+    let found = manifest(&yaml(MYSQL)).unwrap();
+    let grants: Vec<String> = grants(&found)
+        .into_iter()
+        .map(|(module, grant)| format!("{module}: {grant}"))
+        .collect();
+    assert!(
+        grants
+            .iter()
+            .any(|grant| grant.starts_with("user: connect ")),
+        "{grants:?}"
     );
 }

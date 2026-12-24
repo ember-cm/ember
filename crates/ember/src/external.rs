@@ -71,13 +71,8 @@ fn compile(bytes: &[u8], arch: &str) -> Result<Machine, String> {
     })
 }
 
-fn store(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), String> {
-    let failed = |error: std::io::Error| {
-        format!(
-            "cannot cache compiled module code in `{}`: {error}",
-            dir.display()
-        )
-    };
+pub(crate) fn store(dir: &Path, path: &Path, bytes: &[u8]) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("cannot write `{}`: {error}", path.display());
     std::fs::create_dir_all(dir).map_err(failed)?;
     let name = path
         .file_name()

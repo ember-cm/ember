@@ -3622,6 +3622,216 @@ fn external_modules_are_checked_and_need_the_module_agent() {
     );
 }
 
+type Files = std::sync::Arc<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>>;
+
+struct Releases {
+    base: String,
+    files: Files,
+    ca: tempfile::NamedTempFile,
+}
+
+fn serve_releases() -> Releases {
+    use std::io::{BufRead, BufReader, Write as _};
+    let made = rcgen::generate_simple_self_signed(vec!["127.0.0.1".to_owned()]).unwrap();
+    let ca = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(ca.path(), made.cert.pem()).unwrap();
+    let key = rustls::pki_types::PrivateKeyDer::try_from(made.signing_key.serialize_der()).unwrap();
+    let config = std::sync::Arc::new(
+        rustls::ServerConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_protocol_versions(rustls::DEFAULT_VERSIONS)
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![made.cert.der().clone()], key)
+        .unwrap(),
+    );
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!(
+        "https://127.0.0.1:{}",
+        listener.local_addr().unwrap().port()
+    );
+    let files = Files::default();
+    let served = std::sync::Arc::clone(&files);
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(stream) = stream else { continue };
+            let Ok(connection) = rustls::ServerConnection::new(std::sync::Arc::clone(&config))
+            else {
+                continue;
+            };
+            let mut tls = rustls::StreamOwned::new(connection, stream);
+            let mut request = String::new();
+            let mut reader = BufReader::new(&mut tls);
+            if reader.read_line(&mut request).is_err() {
+                continue;
+            }
+            loop {
+                let mut line = String::new();
+                if reader.read_line(&mut line).is_err() || line.trim().is_empty() {
+                    break;
+                }
+            }
+            let path = request.split_whitespace().nth(1).unwrap_or("").to_owned();
+            let found = served.lock().unwrap().get(&path).cloned();
+            let (status, body) = match found {
+                Some(body) => ("200 OK", body),
+                None => ("404 Not Found", b"missing".to_vec()),
+            };
+            let head = format!(
+                "HTTP/1.1 {status}\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                body.len()
+            );
+            let _ = tls.write_all(head.as_bytes());
+            let _ = tls.write_all(&body);
+            tls.conn.send_close_notify();
+            let _ = tls.flush();
+        }
+    });
+    Releases { base, files, ca }
+}
+
+impl Releases {
+    fn publish(&self, version: &str, manifest: &str, code: &[u8]) {
+        let mut files = self.files.lock().unwrap();
+        files.insert(
+            format!("/probe/{version}/module.yml"),
+            manifest.as_bytes().to_vec(),
+        );
+        files.insert(format!("/probe/{version}/module.wasm"), code.to_vec());
+    }
+}
+
+fn ember_at(
+    site: &Site,
+    releases: &Releases,
+    args: &[&str],
+    input: &str,
+) -> (bool, String, String) {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_ember"))
+        .args(args)
+        .current_dir(site.dir.path())
+        .env("XDG_CACHE_HOME", site.cache.path())
+        .env("SSL_CERT_FILE", releases.ca.path())
+        .env("LANG", "C.UTF-8")
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    (
+        output.status.success(),
+        String::from_utf8_lossy(&output.stdout).into_owned(),
+        String::from_utf8_lossy(&output.stderr).into_owned(),
+    )
+}
+
+#[test]
+fn packages_from_a_source_are_pinned_fetched_and_checked() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - db.user:
+        name: app
+",
+    );
+    let releases = serve_releases();
+    releases.publish("1.0.0", MYSQL_PACKAGE, probe_module());
+    let id = std::fs::read_to_string(site.dir.path().join("ember.yml")).unwrap();
+    let declare = |version: &str| {
+        std::fs::write(
+            site.dir.path().join("ember.yml"),
+            format!(
+                "{id}modules:\n  db: {{source: '{}/probe', version: {version}}}\n",
+                releases.base
+            ),
+        )
+        .unwrap();
+    };
+    declare("1.0.0");
+    let check = || {
+        ember_at(
+            &site,
+            &releases,
+            &["-i", "hosts.yml", "check", "site.yml"],
+            "",
+        )
+    };
+    let update = |args: &[&str], answer: &str| {
+        let mut all = vec!["update"];
+        all.extend_from_slice(args);
+        ember_at(&site, &releases, &all, answer)
+    };
+
+    let (ok, _, err) = check();
+    assert!(!ok);
+    assert!(err.contains("`modules.db` comes from a source, and ember.lock has no pin for it\n  hint: run `ember update`"), "{err}");
+
+    let (ok, out, err) = update(&[], "y\n");
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains(&format!(
+            "db: new, {}/probe@1.0.0\n  capabilities unchanged\n",
+            releases.base
+        )),
+        "{out}"
+    );
+    assert!(out.contains("wrote ember.lock"), "{out}");
+    let lock = std::fs::read_to_string(site.dir.path().join("ember.lock")).unwrap();
+    assert!(
+        lock.contains("  version: \"1.0.0\"\n  manifest: sha256:"),
+        "{lock}"
+    );
+    let (ok, out, err) = check();
+    assert!(ok, "{out}{err}");
+    let (ok, out, _) = update(&[], "");
+    assert!(ok);
+    assert!(out.contains("ember.lock is up to date"), "{out}");
+
+    std::fs::remove_dir_all(site.cache.path().join("ember/packages")).unwrap();
+    releases.publish("1.0.0", MYSQL_PACKAGE, b"\0asm changed");
+    let (ok, _, err) = check();
+    assert!(!ok);
+    assert!(
+        err.contains("/probe/1.0.0/module.wasm` does not match ember.lock"),
+        "{err}"
+    );
+    assert!(
+        err.contains("`ember update db` pins the new files"),
+        "{err}"
+    );
+
+    releases.publish("1.0.0", MYSQL_PACKAGE, probe_module());
+    let wider = format!("{MYSQL_PACKAGE}    capabilities:\n      read: [/etc/extra]\n");
+    releases.publish("1.1.0", &wider, probe_module());
+    declare("1.1.0");
+    let (ok, _, err) = check();
+    assert!(!ok);
+    assert!(err.contains("@1.1.0, but ember.lock pins"), "{err}");
+    assert!(err.contains("hint: run `ember update db`"), "{err}");
+    let (ok, out, err) = update(&["db"], "n\n");
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("db: 1.0.0 → 1.1.0"), "{out}");
+    assert!(out.contains("  + db.user may read /etc/extra\n"), "{out}");
+    assert!(out.contains("ember.lock was left as it was"), "{out}");
+    assert_eq!(
+        std::fs::read_to_string(site.dir.path().join("ember.lock")).unwrap(),
+        lock
+    );
+    let (ok, out, err) = update(&["db"], "y\n");
+    assert!(ok, "{out}{err}");
+    let (ok, out, err) = check();
+    assert!(ok, "{out}{err}");
+    let (ok, _, err) = update(&["web"], "");
+    assert!(!ok);
+    assert!(
+        err.contains("`web` is not a package with a `source` in ember.yml"),
+        "{err}"
+    );
+}
+
 #[test]
 fn check_reports_missing_or_broken_module_code_once() {
     let site = Site::new(

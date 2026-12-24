@@ -1,3 +1,5 @@
+use std::fmt;
+
 use ember_model::{Error, Map, Node, Origin, Value};
 use ember_protocol::Grants;
 
@@ -60,6 +62,47 @@ impl Capabilities {
             api: render(&self.api)?,
             connect: render(&self.connect)?,
         })
+    }
+}
+
+impl Capabilities {
+    pub fn shown(&self) -> Vec<String> {
+        let paths = |kind: &str, patterns: &[Pattern]| {
+            patterns
+                .iter()
+                .map(|pattern| format!("{kind} {pattern}"))
+                .collect::<Vec<_>>()
+        };
+        let commands = |kind: &str, commands: &[Vec<Pattern>]| {
+            commands
+                .iter()
+                .map(|words| {
+                    let words: Vec<String> = words.iter().map(ToString::to_string).collect();
+                    format!("{kind} {}", words.join(" "))
+                })
+                .collect::<Vec<_>>()
+        };
+        [
+            paths("read", &self.read),
+            paths("write", &self.write),
+            commands("run", &self.run),
+            commands("run in check mode", &self.run_while_checking),
+            paths("api", &self.api),
+            paths("connect", &self.connect),
+        ]
+        .concat()
+    }
+}
+
+impl fmt::Display for Pattern {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for piece in &self.pieces {
+            match piece {
+                Piece::Text(text) => f.write_str(text)?,
+                Piece::Arg(name) => write!(f, "{{{name}}}")?,
+            }
+        }
+        Ok(())
     }
 }
 

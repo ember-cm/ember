@@ -42,6 +42,7 @@ pub enum Symbol {
     Bar,
     Bottom,
     More,
+    To,
 }
 
 struct Live {
@@ -161,6 +162,8 @@ impl Style {
             (Symbol::Bottom, false) => "`-",
             (Symbol::More, true) => "…",
             (Symbol::More, false) => "...",
+            (Symbol::To, true) => "→",
+            (Symbol::To, false) => "->",
         }
     }
 }

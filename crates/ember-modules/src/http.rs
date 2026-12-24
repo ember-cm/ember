@@ -201,3 +201,21 @@ pub(crate) fn no_roots_hint(message: &str, ca_path: Option<&str>) -> String {
         message.to_owned()
     }
 }
+
+pub fn download(url: &str, ca_path: Option<&str>, limit: u64) -> Result<Vec<u8>, String> {
+    let shown = format!("`{url}`");
+    let response = Client::new(30, ca_path, true)?.get(url, &shown)?;
+    let mut body = Vec::new();
+    response
+        .body
+        .take(limit.saturating_add(1))
+        .read_to_end(&mut body)
+        .map_err(|error| format!("cannot download {shown}: {error}"))?;
+    if body.len() as u64 > limit {
+        return Err(format!(
+            "{shown} is larger than {} MB, which is more than Ember accepts",
+            limit / 1024 / 1024
+        ));
+    }
+    Ok(body)
+}

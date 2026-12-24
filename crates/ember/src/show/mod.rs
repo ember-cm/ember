@@ -1,3 +1,4 @@
+mod packages;
 mod parts;
 mod source;
 mod task;
@@ -13,6 +14,8 @@ use ember_protocol::Notice;
 use crate::console::{self, Paint, Style, Symbol};
 use crate::plan::Step;
 use crate::report::{Earlier, Ending, Fate, Finished, Report, Tally};
+
+pub use packages::{pins, write_lock};
 
 #[derive(Debug)]
 pub struct Task<'a> {

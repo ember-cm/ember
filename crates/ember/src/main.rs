@@ -4,6 +4,7 @@ mod console;
 mod data;
 mod destination;
 mod external;
+mod packages;
 mod plan;
 mod project;
 mod render;
@@ -77,6 +78,11 @@ enum Command {
         #[arg(default_value = ".")]
         dir: PathBuf,
     },
+    /// Fetch the packages that ember.yml takes from a source, show what they may do, and pin them in ember.lock
+    Update {
+        /// Only these namespaces; all packages with a source when left out
+        names: Vec<String>,
+    },
     /// Connect to hosts, start the agent on each and run a command
     Ping {
         /// Hosts or groups
@@ -140,6 +146,10 @@ fn main() -> ExitCode {
             })
         }
         Command::Init { dir } => project::init(&dir),
+        Command::Update { names } => std::env::current_dir()
+            .map_err(|error| format!("cannot read the current directory: {error}"))
+            .and_then(|dir| project::locate(&dir))
+            .and_then(|root| packages::update(&root, &names)),
         Command::Ping { hosts } => ping(&cli.inventory, &hosts),
         Command::Explain { name, target } => host_vars(&cli.inventory, &target)
             .and_then(|(vars, _)| explain(&vars, &name, &target.host)),

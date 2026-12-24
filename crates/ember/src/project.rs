@@ -1,7 +1,7 @@
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
-use ember_model::Value;
+use ember_model::{Node, Value};
 use ember_package::Packages;
 
 pub const FILE: &str = "ember.yml";
@@ -17,41 +17,54 @@ pub fn find(playbook: &Path) -> Result<Project, String> {
     let start = playbook
         .canonicalize()
         .map_err(|error| format!("cannot read `{}`: {error}", playbook.display()))?;
-    let start = start.parent().unwrap_or(&start);
-    for dir in start.ancestors() {
-        let path = dir.join(FILE);
-        if path.is_file() {
-            return load(&path, dir);
-        }
-    }
-    Err(format!(
-        "no {FILE} in `{}` or any directory above it\n  hint: run `ember init` in the project's root directory and commit {FILE}",
-        start.display()
-    ))
+    let root = locate(start.parent().unwrap_or(&start))?;
+    load(&root)
 }
 
-fn load(path: &Path, root: &Path) -> Result<Project, String> {
-    let text = std::fs::read_to_string(path)
+pub fn locate(start: &Path) -> Result<PathBuf, String> {
+    start
+        .ancestors()
+        .find(|dir| dir.join(FILE).is_file())
+        .map(Path::to_path_buf)
+        .ok_or_else(|| {
+            format!(
+                "no {FILE} in `{}` or any directory above it\n  hint: run `ember init` in the project's root directory and commit {FILE}",
+                start.display()
+            )
+        })
+}
+
+pub fn modules(root: &Path) -> Result<Node, String> {
+    let (node, map) = settings(root)?;
+    Ok(map.get("modules").cloned().unwrap_or(Node {
+        value: Value::Null,
+        tag: None,
+        origin: node.origin,
+    }))
+}
+
+fn settings(root: &Path) -> Result<(Node, ember_model::Map), String> {
+    let path = root.join(FILE);
+    let text = std::fs::read_to_string(&path)
         .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
     let shown = path.display().to_string();
     let node = ember_yaml::load(&text, &shown).map_err(|error| error.to_string())?;
-    let Value::Map(map) = node.value else {
+    let Value::Map(map) = node.value.clone() else {
         return Err(format!(
             "{}: {FILE} must be a map with an `id`",
             node.origin
         ));
     };
+    Ok((node, map))
+}
+
+fn load(root: &Path) -> Result<Project, String> {
+    let (node, map) = settings(root)?;
     let mut id = None;
     let mut modules = Packages::default();
     for (key, value) in map {
         if key == "modules" {
-            modules = Packages::from_settings(root, &value).map_err(|errors| {
-                errors
-                    .iter()
-                    .map(ToString::to_string)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            })?;
+            modules = crate::packages::load(root, &value)?;
             continue;
         }
         match (key.as_str(), value.value) {
