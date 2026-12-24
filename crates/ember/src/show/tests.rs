@@ -129,6 +129,18 @@ fn a_skipped_task_names_the_condition() {
 }
 
 #[test]
+fn a_condition_written_over_several_lines_shows_on_one() {
+    let origin = origin();
+    let task = step(&origin, None);
+    let skip = Skip::Condition(Condition::expression("a.changed or\n  b.changed\n"));
+    let reports = [report(vec![Entry::new(Outcome::Skipped(skip))])];
+    assert_eq!(
+        lines(PLAIN, &task, &reports, false),
+        ["· copy the config  tasks.yml:3  skipped: `a.changed or b.changed` is false"]
+    );
+}
+
+#[test]
 fn changes_are_listed_up_to_a_limit_without_repeats() {
     let origin = origin();
     let task = step(&origin, None);

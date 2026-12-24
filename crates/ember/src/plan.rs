@@ -9,6 +9,7 @@ use ember_template::Templar;
 
 use crate::connection::Destination;
 use crate::project::Project;
+use crate::report;
 use crate::{builtins, destination, scope};
 
 const NOT_YET: &[&str] = &["run_once", "vars", "any_errors_fatal"];
@@ -1677,7 +1678,7 @@ fn check_action(
         match templar.condition(condition) {
             Ok((false, _)) if !templar.used_shapes() && !unknown_when => {
                 let shown = match &condition.value {
-                    Value::Str(text) => format!("`{text}` is false"),
+                    Value::Str(text) => format!("`{}` is false", report::one_line(text)),
                     _ => "the condition is false".to_owned(),
                 };
                 let text = message(templar, "fail_msg")

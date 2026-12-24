@@ -51,6 +51,14 @@ impl Said {
     }
 }
 
+pub fn one_line(text: &str) -> String {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Condition {
     Expression(String),
@@ -58,6 +66,10 @@ pub enum Condition {
 }
 
 impl Condition {
+    pub fn expression(text: &str) -> Self {
+        Self::Expression(one_line(text))
+    }
+
     fn text(&self, verdict: &str) -> Text {
         match self {
             Self::Expression(expression) => Text::new().name(expression).plain(verdict),

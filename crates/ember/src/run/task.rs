@@ -785,7 +785,7 @@ fn action(templar: &Templar<'_>, step: &Step) -> Item {
 
 fn condition_of(condition: &Node) -> Condition {
     match &condition.value {
-        Value::Str(expression) => Condition::Expression(expression.clone()),
+        Value::Str(expression) => Condition::expression(expression),
         _ => Condition::Value,
     }
 }
