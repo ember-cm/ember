@@ -215,8 +215,8 @@ fn capabilities_refer_only_to_complete_scalar_arguments() {
             .contains("must be `host:port` or a socket path")
     );
     assert!(
-        caps("      a: str\n", "      run: [\"docker {a}\"]\n")
-            .contains("takes plain command prefixes")
+        caps("      a: str\n", "      run: [\"docker {b}\"]\n")
+            .contains("`{b}` in `modules.m.capabilities.run` is not an argument")
     );
     assert!(caps("      a: str\n", "      exec: [x]\n").contains("has no setting `exec`"));
     let ok = format!(
@@ -225,11 +225,9 @@ fn capabilities_refer_only_to_complete_scalar_arguments() {
     );
     let found = manifest(&yaml(&ok)).unwrap();
     let caps = &found.modules["m"].capabilities;
-    assert_eq!(
-        caps.run,
-        vec![vec!["docker".to_owned(), "compose".to_owned()]]
-    );
-    assert_eq!(caps.run_while_checking[0].len(), 3);
+    assert_eq!(caps.run.len(), 1);
+    assert_eq!(caps.run.first().map(Vec::len), Some(2));
+    assert_eq!(caps.run_while_checking.first().map(Vec::len), Some(3));
 }
 
 #[test]
@@ -304,5 +302,46 @@ fn grants_fill_in_the_checked_arguments() {
     assert_eq!(
         user.capabilities.grant(&widened).unwrap_err(),
         "`login_unix_socket` is `/run/*`, which cannot be part of the module's capabilities"
+    );
+}
+
+#[test]
+fn run_prefixes_fill_in_the_checked_arguments() {
+    let found = manifest(&yaml(
+        "package: docker
+version: 0.1.0
+interface: 1
+modules:
+  compose:
+    args:
+      project_src: path
+    capabilities:
+      run: [docker compose]
+      run_while_checking: [\"docker compose --project-directory {project_src} ps\"]
+",
+    ))
+    .unwrap();
+    let compose = &found.modules["compose"];
+    let checked = compose
+        .check("docker.compose", &yaml("{project_src: /srv/my app}"))
+        .unwrap();
+    let grants = compose.capabilities.grant(&checked).unwrap();
+    assert_eq!(
+        grants.run,
+        vec![vec!["docker".to_owned(), "compose".to_owned()]]
+    );
+    assert_eq!(
+        grants.run_while_checking,
+        vec![
+            [
+                "docker",
+                "compose",
+                "--project-directory",
+                "/srv/my app",
+                "ps"
+            ]
+            .map(str::to_owned)
+            .to_vec()
+        ]
     );
 }

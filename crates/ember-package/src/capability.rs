@@ -7,8 +7,8 @@ use crate::kind::{Arg, Kind, Need, known_keys};
 pub struct Capabilities {
     pub read: Vec<Pattern>,
     pub write: Vec<Pattern>,
-    pub run: Vec<Vec<String>>,
-    pub run_while_checking: Vec<Vec<String>>,
+    pub run: Vec<Vec<Pattern>>,
+    pub run_while_checking: Vec<Vec<Pattern>>,
     pub api: Vec<Pattern>,
     pub connect: Vec<Pattern>,
 }
@@ -46,11 +46,17 @@ impl Capabilities {
                 .map(|pattern| pattern.render(args))
                 .collect::<Result<Vec<_>, _>>()
         };
+        let commands = |commands: &[Vec<Pattern>]| {
+            commands
+                .iter()
+                .map(|words| render(words))
+                .collect::<Result<Vec<_>, _>>()
+        };
         Ok(Grants {
             read: render(&self.read)?,
             write: render(&self.write)?,
-            run: self.run.clone(),
-            run_while_checking: self.run_while_checking.clone(),
+            run: commands(&self.run)?,
+            run_while_checking: commands(&self.run_while_checking)?,
             api: render(&self.api)?,
             connect: render(&self.connect)?,
         })
@@ -127,7 +133,7 @@ pub fn parse(
             "run" | "run_while_checking" => {
                 let commands = texts
                     .into_iter()
-                    .map(|(text, origin)| command(&text, &origin, &shown))
+                    .map(|(text, origin)| command(&text, &origin, args, &shown))
                     .collect::<Result<Vec<_>, _>>()?;
                 if key == "run" {
                     out.run = commands;
@@ -183,14 +189,16 @@ fn texts(node: &Node, path: &str) -> Result<Vec<(String, Origin)>, Error> {
         .collect()
 }
 
-fn command(text: &str, origin: &Origin, path: &str) -> Result<Vec<String>, Error> {
-    if text.contains('{') {
-        return Err(Error::new(
-            origin.clone(),
-            format!("`{path}` takes plain command prefixes, without `{{…}}`"),
-        ));
-    }
-    let words: Vec<String> = text.split_whitespace().map(str::to_owned).collect();
+fn command(
+    text: &str,
+    origin: &Origin,
+    args: &[(String, Arg)],
+    path: &str,
+) -> Result<Vec<Pattern>, Error> {
+    let words = text
+        .split_whitespace()
+        .map(|word| pattern(word, origin, args, path))
+        .collect::<Result<Vec<_>, _>>()?;
     if words.is_empty() {
         return Err(Error::new(
             origin.clone(),
