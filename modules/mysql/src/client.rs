@@ -1,6 +1,11 @@
 use std::io::{Read, Write};
 
 use ember_module::{Connection, Error, Result};
+use getrandom::SysRng;
+use rsa::pkcs8::DecodePublicKey;
+use rsa::{Oaep, PublicKey};
+use sha1::Sha1;
+use sha2::{Digest, Sha256};
 
 const LONG_PASSWORD: u32 = 0x1;
 const PROTOCOL_41: u32 = 0x200;
@@ -12,6 +17,12 @@ const UTF8MB4: u8 = 45;
 const MAX_PACKET: usize = 0xff_ffff;
 
 pub type Row = Vec<Option<Vec<u8>>>;
+
+pub struct Login<'a> {
+    pub address: &'a str,
+    pub user: &'a str,
+    pub password: Option<&'a str>,
+}
 
 pub struct Client {
     stream: Connection,
@@ -109,9 +120,9 @@ fn quiet_error(packet: &[u8], quiet: bool) -> Error {
 }
 
 impl Client {
-    pub fn connect(address: &str) -> Result<Self> {
+    pub fn connect(login: &Login) -> Result<Self> {
         let mut client = Self {
-            stream: ember_module::connect(address)?,
+            stream: ember_module::connect(login.address)?,
             sequence: 0,
             status: 0,
         };
@@ -124,7 +135,9 @@ impl Client {
             return Err(Error::failed("the server speaks an unknown MySQL protocol"));
         }
         reader.until_nul()?;
-        reader.take(4 + 8 + 1)?;
+        reader.take(4)?;
+        let mut scramble = reader.take(8)?.to_vec();
+        reader.take(1)?;
         let lower = reader.number(2)?;
         reader.take(1)?;
         client.status = u16::try_from(reader.number(2)?).unwrap_or(0);
@@ -135,38 +148,77 @@ impl Client {
         }
         let plugin_data = usize::from(reader.byte()?);
         reader.take(10)?;
-        reader.take(plugin_data.saturating_sub(8).max(13))?;
-        let plugin = reader.until_nul().unwrap_or_default().to_vec();
+        let rest = reader.take(plugin_data.saturating_sub(8).max(13))?;
+        scramble.extend_from_slice(rest.strip_suffix(&[0]).unwrap_or(rest));
+        let plugin = String::from_utf8_lossy(reader.until_nul().unwrap_or_default()).into_owned();
         let mut response = Vec::new();
         let flags = LONG_PASSWORD | PROTOCOL_41 | TRANSACTIONS | SECURE_CONNECTION | PLUGIN_AUTH;
         response.extend_from_slice(&flags.to_le_bytes());
         response.extend_from_slice(&0x0100_0000_u32.to_le_bytes());
         response.push(UTF8MB4);
         response.extend_from_slice(&[0; 23]);
-        response.extend_from_slice(b"root\0");
+        response.extend_from_slice(login.user.as_bytes());
         response.push(0);
-        response.extend_from_slice(&plugin);
+        let proof = proof(&plugin, login.password, &scramble);
+        response.push(u8::try_from(proof.len()).unwrap_or(0));
+        response.extend_from_slice(&proof);
+        response.extend_from_slice(plugin.as_bytes());
         response.push(0);
         client.send(&response)?;
-        client.authenticate()?;
+        client.authenticate(login, scramble)?;
         Ok(client)
     }
 
-    fn authenticate(&mut self) -> Result<()> {
+    fn authenticate(&mut self, login: &Login, mut scramble: Vec<u8>) -> Result<()> {
         loop {
             let packet = self.receive()?;
             match packet.first() {
                 Some(0x00) => return Ok(()),
                 Some(0xff) => return Err(server_error(&packet)),
-                Some(0xfe) => self.send(&[])?,
+                Some(0xfe) => {
+                    let mut reader = Reader {
+                        data: packet.get(1..).unwrap_or_default(),
+                    };
+                    let plugin = String::from_utf8_lossy(reader.until_nul()?).into_owned();
+                    scramble = reader
+                        .data
+                        .strip_suffix(&[0])
+                        .unwrap_or(reader.data)
+                        .to_vec();
+                    self.send(&proof(&plugin, login.password, &scramble))?;
+                }
                 Some(0x01) => match packet.get(1) {
                     Some(3) => {}
-                    Some(4) => self.send(&[0])?,
+                    Some(4) => self.send_password(login, &scramble)?,
                     _ => return Err(broken("login answer")),
                 },
                 _ => return Err(broken("login answer")),
             }
         }
+    }
+
+    fn send_password(&mut self, login: &Login, scramble: &[u8]) -> Result<()> {
+        let mut clear = login.password.unwrap_or_default().as_bytes().to_vec();
+        clear.push(0);
+        if login.address.starts_with('/') {
+            return self.send(&clear);
+        }
+        self.send(&[2])?;
+        let packet = self.receive()?;
+        let key = match packet.split_first() {
+            Some((1, pem)) => std::str::from_utf8(pem)
+                .ok()
+                .and_then(|pem| PublicKey::from_public_key_pem(pem).ok()),
+            _ => None,
+        }
+        .ok_or_else(|| broken("public key"))?;
+        for (byte, salt) in clear.iter_mut().zip(scramble.iter().cycle()) {
+            *byte ^= salt;
+        }
+        let sealed = key
+            .encrypt(&mut SysRng, Oaep::<Sha1>::new(), &clear)
+            .map_err(|error| Error::failed(format!("cannot encrypt the password: {error}")))?;
+        self.send(&sealed)
     }
 
     fn receive(&mut self) -> Result<Vec<u8>> {
@@ -299,6 +351,38 @@ pub fn quote(text: &str, no_backslash_escapes: bool) -> String {
     quoted
 }
 
+fn proof(plugin: &str, password: Option<&str>, scramble: &[u8]) -> Vec<u8> {
+    let Some(password) = password.filter(|password| !password.is_empty()) else {
+        return Vec::new();
+    };
+    let xor = |a: &[u8], b: &[u8]| a.iter().zip(b).map(|(a, b)| a ^ b).collect();
+    match plugin {
+        "mysql_native_password" => {
+            let once = Sha1::digest(password);
+            let twice = Sha1::digest(once);
+            xor(
+                &once,
+                &Sha1::new()
+                    .chain_update(scramble)
+                    .chain_update(twice)
+                    .finalize(),
+            )
+        }
+        "caching_sha2_password" => {
+            let once = Sha256::digest(password);
+            let twice = Sha256::digest(once);
+            xor(
+                &once,
+                &Sha256::new()
+                    .chain_update(twice)
+                    .chain_update(scramble)
+                    .finalize(),
+            )
+        }
+        _ => Vec::new(),
+    }
+}
+
 pub fn identifier(name: &str) -> String {
     format!("`{}`", name.replace('`', "``"))
 }
@@ -311,7 +395,26 @@ pub fn text(value: &Option<Vec<u8>>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{identifier, quote};
+    use super::{identifier, proof, quote};
+
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+    }
+
+    #[test]
+    fn login_proofs_follow_each_plugin() {
+        let scramble = b"01234567890123456789";
+        assert_eq!(
+            hex(&proof("mysql_native_password", Some("secret"), scramble)),
+            "7abe1a8776b59e931059451f81e596a60dbbf7a8"
+        );
+        assert_eq!(
+            hex(&proof("caching_sha2_password", Some("secret"), scramble)),
+            "1a2da2573c2faa367e2afddb54cdfd11a95ed22eef0167151196a6fc8e3d3813"
+        );
+        assert!(proof("caching_sha2_password", None, scramble).is_empty());
+        assert!(proof("auth_socket", Some("secret"), scramble).is_empty());
+    }
 
     #[test]
     fn values_and_names_are_quoted_for_both_escape_modes() {

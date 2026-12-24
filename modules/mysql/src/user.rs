@@ -12,10 +12,18 @@ struct Args {
     name: String,
     host: String,
     plugin: Option<String>,
-    plugin_auth_string: Option<String>,
+    password: Option<String>,
+    update_password: Update,
     #[serde(rename = "priv")]
     privileges: Option<String>,
     state: State,
+}
+
+#[derive(Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+enum Update {
+    Always,
+    OnCreate,
 }
 
 pub fn validate(args: &Value) -> Vec<Problem> {
@@ -28,16 +36,6 @@ pub fn validate(args: &Value) -> Vec<Problem> {
             format!("`{plugin}` is not a plugin name"),
         ));
     }
-    if args
-        .get("plugin_auth_string")
-        .is_some_and(|value| *value != Value::Null)
-        && args.get("plugin").is_none_or(|value| *value == Value::Null)
-    {
-        problems.push(
-            Problem::new("plugin_auth_string", "`plugin_auth_string` needs `plugin`")
-                .hint("set `plugin`, such as caching_sha2_password"),
-        );
-    }
     if let Some(privileges) = args.get("priv").and_then(Value::as_str)
         && let Err(message) = grants::wanted(privileges)
     {
@@ -46,10 +44,14 @@ pub fn validate(args: &Value) -> Vec<Problem> {
     problems
 }
 
-fn identified(plugin: &str, password: Option<&str>, client: &Client) -> String {
-    match password {
-        Some(password) => format!(" IDENTIFIED WITH {plugin} BY {}", client.quote(password)),
-        None => format!(" IDENTIFIED WITH {plugin}"),
+fn identified(plugin: Option<&str>, password: Option<&str>, client: &Client) -> String {
+    match (plugin, password) {
+        (Some(plugin), Some(password)) => {
+            format!(" IDENTIFIED WITH {plugin} BY {}", client.quote(password))
+        }
+        (Some(plugin), None) => format!(" IDENTIFIED WITH {plugin}"),
+        (None, Some(password)) => format!(" IDENTIFIED BY {}", client.quote(password)),
+        (None, None) => String::new(),
     }
 }
 
@@ -153,7 +155,8 @@ pub fn run(client: &mut Client, args: &Value, check: bool) -> Result<Outcome> {
             .plain("user ")
             .name(format!("{}@{}", args.name, args.host))
     };
-    let password = args.plugin_auth_string.as_deref();
+    let password = args.password.as_deref();
+    let plugin = args.plugin.as_deref();
     let mut plan = Plan::default();
     let mut granted = Privileges::new();
     match (&args.state, current) {
@@ -165,39 +168,37 @@ pub fn run(client: &mut Client, args: &Value, check: bool) -> Result<Outcome> {
             shown(),
         ),
         (State::Present, None) => {
-            let identity = args
-                .plugin
-                .as_deref()
-                .map(|plugin| identified(plugin, password, client))
-                .unwrap_or_default();
             plan.add_secret(
-                format!("CREATE USER {account}{identity}"),
+                format!(
+                    "CREATE USER {account}{}",
+                    identified(plugin, password, client)
+                ),
                 Effect::Add,
                 "create",
                 shown(),
             );
         }
-        (State::Present, Some((plugin, stored))) => {
-            if let Some(wanted_plugin) = &args.plugin {
-                let verb = if *wanted_plugin != plugin {
-                    Some("change the login of")
-                } else {
-                    match password.map(|password| password::matches(&plugin, &stored, password)) {
-                        None | Some(Matches::Yes) => None,
-                        Some(Matches::No | Matches::Unknown) => Some("change the password of"),
+        (State::Present, Some((current, stored))) => {
+            let verb = match (plugin, password) {
+                (Some(wanted), _) if wanted != current => Some("change the login of"),
+                (_, Some(password)) if args.update_password == Update::Always => {
+                    match password::matches(&current, &stored, password) {
+                        Matches::Yes => None,
+                        Matches::No | Matches::Unknown => Some("change the password of"),
                     }
-                };
-                if let Some(verb) = verb {
-                    plan.add_secret(
-                        format!(
-                            "ALTER USER {account}{}",
-                            identified(wanted_plugin, password, client)
-                        ),
-                        Effect::Update,
-                        verb,
-                        shown(),
-                    );
                 }
+                _ => None,
+            };
+            if let Some(verb) = verb {
+                plan.add_secret(
+                    format!(
+                        "ALTER USER {account}{}",
+                        identified(plugin, password, client)
+                    ),
+                    Effect::Update,
+                    verb,
+                    shown(),
+                );
             }
             if wanted.is_some() {
                 let lines: Vec<String> = client

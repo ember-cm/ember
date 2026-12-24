@@ -2097,14 +2097,24 @@ fn mysql_play(password: &str, state: &str) -> String {
     - mysql.user:
         name: ember_app
         plugin: caching_sha2_password
-        plugin_auth_string: {password}
+        password: {password}
         priv: 'ember_app.*:ALL'
         state: {state}
     - mysql.user:
         name: ember_old
         plugin: mysql_native_password
-        plugin_auth_string: {password}
+        password: {password}
+        update_password: on_create
         state: {state}
+    - mysql.user:
+        name: ember_plain
+        password: {password}
+        state: {state}
+    - mysql.db:
+        name: ember_tcp
+        state: {state}
+        login_host: mysql
+        login_password: lab
     - mysql.user:
         name: ember_exporter
         plugin: auth_socket
@@ -2217,6 +2227,24 @@ fn docker_compose_drives_compose_in_the_lab() {
 #[test]
 #[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
 fn mysql_users_and_databases_reach_the_lab_server() {
+    let flushed = Command::new("docker")
+        .args([
+            "exec",
+            "ember-lab-mysql-1",
+            "mysql",
+            "-h127.0.0.1",
+            "-uroot",
+            "-plab",
+            "-e",
+            "FLUSH PRIVILEGES",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        flushed.status.success(),
+        "{}",
+        String::from_utf8_lossy(&flushed.stderr)
+    );
     let lab = LabSite::new(&mysql_play("one", "absent"));
     with_lab_package(&lab, "mysql");
     let run = |play: String, flags: &[&str]| {
@@ -2228,16 +2256,16 @@ fn mysql_users_and_databases_reach_the_lab_server() {
     run(mysql_play("one", "absent"), &[]);
     for _ in 0..2 {
         let out = run(mysql_play("one", "present"), &["--check"]);
-        assert!(out.contains("changed 4"), "{out}");
+        assert!(out.contains("changed 6"), "{out}");
     }
     let out = run(mysql_play("one", "present"), &[]);
-    assert!(out.contains("changed 4"), "{out}");
+    assert!(out.contains("changed 6"), "{out}");
     let out = run(mysql_play("one", "present"), &[]);
     assert!(out.contains("changed 0"), "{out}");
     let out = run(mysql_play("two", "present"), &[]);
     assert!(out.contains("changed 2"), "{out}");
     let out = run(mysql_play("two", "absent"), &[]);
-    assert!(out.contains("changed 4"), "{out}");
+    assert!(out.contains("changed 6"), "{out}");
     let out = run(mysql_play("two", "absent"), &[]);
     assert!(out.contains("changed 0"), "{out}");
 }
