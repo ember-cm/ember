@@ -473,8 +473,18 @@ impl Site {
     }
 
     fn ember(&self, args: &[&str], input: &str) -> (bool, String, String) {
+        self.ember_with(args, input, &[])
+    }
+
+    fn ember_with(
+        &self,
+        args: &[&str],
+        input: &str,
+        envs: &[(&str, &str)],
+    ) -> (bool, String, String) {
         let mut child = Command::new(env!("CARGO_BIN_EXE_ember"))
             .args(args)
+            .envs(envs.iter().copied())
             .current_dir(self.dir.path())
             .env("EMBER_AGE_IDENTITY", self.identity())
             .env("LANG", "C.UTF-8")
@@ -528,6 +538,27 @@ fn encrypted_values_open_with_the_project_key_only_when_running() {
     assert!(
         !ok && stderr.contains("already has a project key"),
         "{again}{stderr}"
+    );
+    let envs = [("EMBER_TEST_ONE", "first"), ("EMBER_TEST_TWO", "second")];
+    let (ok, lines, stderr) = site.ember_with(
+        &["encrypt", "--env", "EMBER_TEST_ONE,EMBER_TEST_TWO"],
+        "",
+        &envs,
+    );
+    assert!(ok, "{lines}{stderr}");
+    let names: Vec<&str> = lines
+        .lines()
+        .filter_map(|line| line.split(": !encrypted ").next())
+        .collect();
+    assert_eq!(names, ["EMBER_TEST_ONE", "EMBER_TEST_TWO"], "{lines}");
+    assert!(
+        !lines.contains("first") && !lines.contains("second"),
+        "{lines}"
+    );
+    let (ok, _, stderr) = site.ember(&["encrypt", "--env", "EMBER_TEST_UNSET"], "");
+    assert!(
+        !ok && stderr.contains("`EMBER_TEST_UNSET` is not set"),
+        "{stderr}"
     );
     let (ok, sealed, stderr) = site.ember(&["encrypt"], "{{ not a template }}\n");
     assert!(ok && sealed.starts_with("!encrypted "), "{sealed}{stderr}");

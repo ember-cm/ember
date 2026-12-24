@@ -129,7 +129,11 @@ enum Command {
         dir: PathBuf,
     },
     /// Encrypt a value read from the terminal or stdin and print it as an `!encrypted` value
-    Encrypt,
+    Encrypt {
+        /// Encrypt these environment variables instead, each as a `NAME: !encrypted …` line
+        #[arg(long, value_delimiter = ',')]
+        env: Vec<String>,
+    },
     /// Set up the project key that encrypted values belong to, and choose who can open it
     Secrets {
         #[command(subcommand)]
@@ -211,15 +215,7 @@ fn main() -> ExitCode {
             })
         }
         Command::Init { dir } => project::init(&dir),
-        Command::Encrypt => project::here().and_then(|project| {
-            let settings = project.secrets.ok_or_else(no_secrets)?;
-            let value = console::value("value to encrypt: ")?;
-            if value.is_empty() {
-                return Err("the value is empty".to_owned());
-            }
-            let unlocked = secrets::unlock(&settings, TERMINAL)?;
-            Ok(vec![format!("!encrypted {}", unlocked.encrypt(&value)?)])
-        }),
+        Command::Encrypt { env } => encrypt(&env),
         Command::Secrets { action } => secrets_command(action),
         Command::Update { names } => std::env::current_dir()
             .map_err(|error| format!("cannot read the current directory: {error}"))
@@ -471,6 +467,36 @@ const TERMINAL: secrets::Terminal = secrets::Terminal {
     line: console::line,
     hidden: console::hidden,
 };
+
+fn encrypt(names: &[String]) -> Result<Vec<String>, String> {
+    let settings = project::here()?.secrets.ok_or_else(no_secrets)?;
+    let mut values = Vec::new();
+    for name in names {
+        match std::env::var(name) {
+            Ok(value) if !value.is_empty() => values.push((Some(name), value)),
+            Ok(_) => return Err(format!("the environment variable `{name}` is empty")),
+            Err(_) => return Err(format!("the environment variable `{name}` is not set")),
+        }
+    }
+    if names.is_empty() {
+        let value = console::value("value to encrypt: ")?;
+        if value.is_empty() {
+            return Err("the value is empty".to_owned());
+        }
+        values.push((None, value));
+    }
+    let unlocked = secrets::unlock(&settings, TERMINAL)?;
+    values
+        .iter()
+        .map(|(name, value)| {
+            let sealed = unlocked.encrypt(value)?;
+            Ok(match name {
+                Some(name) => format!("{name}: !encrypted {sealed}"),
+                None => format!("!encrypted {sealed}"),
+            })
+        })
+        .collect()
+}
 
 fn no_secrets() -> String {
     format!(
