@@ -286,7 +286,13 @@ fn the_verbose_view_lists_every_item_with_its_label() {
     let mut second = changed(vec![Change::add("create", Text::new().path("/b"))]);
     second.label = Some(Label::Hidden);
     second.attempts = 3;
-    let reports = [report(vec![first, second])];
+    let mut third = Entry::new(Outcome::Ok(None));
+    third.label = Some(Label::Shown(String::new()));
+    third.changes = Changes::Listed(vec![Change::update(
+        "update",
+        Text::new().plain("the lists"),
+    )]);
+    let reports = [report(vec![first, second, third])];
     assert_eq!(
         lines(PLAIN, &task, &reports, true),
         [
@@ -294,6 +300,7 @@ fn the_verbose_view_lists_every_item_with_its_label() {
             &format!("  one  ok  ({}…)", "a".repeat(60)),
             "  one  changed after 3 attempts  (hidden)",
             "    + create /b",
+            "  one  ok  ('')",
         ]
     );
 }

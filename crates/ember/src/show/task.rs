@@ -45,6 +45,7 @@ fn detailed(canvas: &mut Canvas, task: &Task<'_>, reports: &[Report]) {
             let line = format!("  {host}  {head}{}", label(canvas, entry.label.as_ref()));
             canvas.line(line);
             match &entry.changes {
+                _ if matches!(entry.outcome, Outcome::Ok(_)) => {}
                 Changes::Listed(changes) => {
                     lines.extend(changes.iter().map(|found| change(canvas, found)));
                 }

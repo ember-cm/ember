@@ -129,6 +129,7 @@ pub(super) fn change(canvas: &Canvas, change: &Change) -> String {
 pub(super) fn label_text(canvas: &Canvas, label: &Label) -> String {
     match label {
         Label::Hidden => "hidden".to_owned(),
+        Label::Shown(text) if text.is_empty() => "''".to_owned(),
         Label::Shown(text) if text.chars().count() > LABEL_WIDTH => {
             let cut: String = text.chars().take(LABEL_WIDTH).collect();
             format!("{cut}{}", canvas.symbol(Symbol::More))
