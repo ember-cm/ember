@@ -134,7 +134,7 @@ impl Client {
         if reader.byte()? != 10 {
             return Err(Error::failed("the server speaks an unknown MySQL protocol"));
         }
-        reader.until_nul()?;
+        supported(reader.until_nul()?)?;
         reader.take(4)?;
         let mut scramble = reader.take(8)?.to_vec();
         reader.take(1)?;
@@ -351,6 +351,15 @@ pub fn quote(text: &str, no_backslash_escapes: bool) -> String {
     quoted
 }
 
+fn supported(version: &[u8]) -> Result<()> {
+    if version.windows(7).any(|part| part == b"MariaDB") {
+        return Err(Error::failed(
+            "the server is MariaDB; the mysql package supports MySQL and Percona Server",
+        ));
+    }
+    Ok(())
+}
+
 fn proof(plugin: &str, password: Option<&str>, scramble: &[u8]) -> Vec<u8> {
     let Some(password) = password.filter(|password| !password.is_empty()) else {
         return Vec::new();
@@ -395,7 +404,15 @@ pub fn text(value: &Option<Vec<u8>>) -> Option<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{identifier, proof, quote};
+    use super::{identifier, proof, quote, supported};
+
+    #[test]
+    fn mariadb_servers_are_turned_away() {
+        assert!(supported(b"5.5.5-10.11.6-MariaDB-0+deb12u1").is_err());
+        assert!(supported(b"11.4.2-MariaDB").is_err());
+        assert!(supported(b"8.4.3-3").is_ok());
+        assert!(supported(b"8.0.40").is_ok());
+    }
 
     fn hex(bytes: &[u8]) -> String {
         bytes.iter().map(|byte| format!("{byte:02x}")).collect()
