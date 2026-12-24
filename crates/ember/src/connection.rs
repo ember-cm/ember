@@ -621,18 +621,11 @@ mod tests {
     use std::path::PathBuf;
 
     fn built_agent() -> PathBuf {
-        let path = std::env::current_exe()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .parent()
-            .unwrap()
-            .join("ember-agent");
-        assert!(
-            path.is_file(),
-            "build the agent first: cargo build -p ember-agent"
-        );
-        path
+        let exe = std::env::current_exe().unwrap();
+        exe.ancestors()
+            .map(|dir| dir.join("ember-agent"))
+            .find(|path| path.is_file())
+            .expect("build the agent first: cargo build -p ember-agent")
     }
 
     struct Lab {
