@@ -11,6 +11,20 @@ services:
     volumes:
       - ./.state/lab_key.pub:/state/lab_key.pub:ro
       - ./.state/hostkeys/target:/hostkeys
+      - mysqld:/run/mysqld
+
+  mysql:
+    image: percona/percona-server:8.0
+    command: ["--socket=/run/mysqld/mysqld.sock", "--plugin-load-add=auth_socket.so"]
+    environment:
+      MYSQL_ROOT_PASSWORD: lab
+    healthcheck:
+      test: ["CMD-SHELL", "[ \"$$(cat /proc/1/comm)\" = mysqld ] && mysql -uhealth --socket=/run/mysqld/mysqld.sock -e 'SELECT 1'"]
+      interval: 2s
+      retries: 90
+    volumes:
+      - mysqld:/run/mysqld
+      - ./mysql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
 
   systemd:
     build: ./systemd
@@ -30,3 +44,10 @@ services:
     volumes:
       - ./.state/lab_key.pub:/state/lab_key.pub:ro
       - ./.state/hostkeys/systemd:/hostkeys
+
+volumes:
+  mysqld:
+    driver_opts:
+      type: tmpfs
+      device: tmpfs
+      o: uid=1001,gid=1001,mode=0755

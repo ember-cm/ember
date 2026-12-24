@@ -1,0 +1,29 @@
+package: mysql
+version: 0.1.0
+interface: 1
+modules:
+  user:
+    args:
+      name: str
+      host: {type: str, default: localhost}
+      plugin: {type: str, optional: true}
+      plugin_auth_string: {type: str, secret: true, optional: true}
+      priv: {type: str, optional: true}
+      state: {type: enum, values: [present, absent], default: present}
+      login_unix_socket: {type: path, default: /run/mysqld/mysqld.sock}
+    result:
+      user: str
+      host: str
+    capabilities:
+      connect: ["{login_unix_socket}"]
+  db:
+    args:
+      name: str
+      encoding: {type: str, optional: true}
+      collation: {type: str, optional: true}
+      state: {type: enum, values: [present, absent], default: present}
+      login_unix_socket: {type: path, default: /run/mysqld/mysqld.sock}
+    result:
+      db: str
+    capabilities:
+      connect: ["{login_unix_socket}"]

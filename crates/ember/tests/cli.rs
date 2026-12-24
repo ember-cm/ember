@@ -2031,6 +2031,90 @@ modules:
       run_while_checking: [echo hi]
 ";
 
+fn with_lab_package(lab: &LabSite, name: &str) {
+    let built = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../modules")
+        .join(name);
+    assert!(
+        built.join("module.wasm").is_file(),
+        "build the packages first: modules/build.sh"
+    );
+    let dir = lab.site.path().join("packages").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    for file in ["module.yml", "module.wasm"] {
+        std::fs::copy(built.join(file), dir.join(file)).unwrap();
+    }
+    let id = std::fs::read_to_string(lab.site.path().join("ember.yml")).unwrap();
+    std::fs::write(
+        lab.site.path().join("ember.yml"),
+        format!("{id}modules:\n  {name}: {{path: packages/{name}}}\n"),
+    )
+    .unwrap();
+}
+
+fn mysql_play(password: &str, state: &str) -> String {
+    format!(
+        "- hosts: lab
+  become: true
+  tasks:
+    - mysql.db:
+        name: ember_app
+        encoding: utf8mb4
+        collation: utf8mb4_unicode_ci
+        state: {state}
+    - mysql.user:
+        name: ember_app
+        plugin: caching_sha2_password
+        plugin_auth_string: {password}
+        priv: 'ember_app.*:ALL'
+        state: {state}
+    - mysql.user:
+        name: ember_old
+        plugin: mysql_native_password
+        plugin_auth_string: {password}
+        state: {state}
+    - mysql.user:
+        name: ember_exporter
+        plugin: auth_socket
+        priv: '*.*:PROCESS,REPLICATION CLIENT/performance_schema.*:SELECT'
+        state: {state}
+      register: exporter
+    - assert:
+        that:
+          - exporter.user == 'ember_exporter'
+          - exporter.host == 'localhost'
+"
+    )
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn mysql_users_and_databases_reach_the_lab_server() {
+    let lab = LabSite::new(&mysql_play("one", "absent"));
+    with_lab_package(&lab, "mysql");
+    let run = |play: String, flags: &[&str]| {
+        write(lab.site.path(), "site.yml", &play);
+        let (ok, out, err) = lab.run(flags);
+        assert!(ok, "{out}{err}");
+        out
+    };
+    run(mysql_play("one", "absent"), &[]);
+    for _ in 0..2 {
+        let out = run(mysql_play("one", "present"), &["--check"]);
+        assert!(out.contains("changed 4"), "{out}");
+    }
+    let out = run(mysql_play("one", "present"), &[]);
+    assert!(out.contains("changed 4"), "{out}");
+    let out = run(mysql_play("one", "present"), &[]);
+    assert!(out.contains("changed 0"), "{out}");
+    let out = run(mysql_play("two", "present"), &[]);
+    assert!(out.contains("changed 2"), "{out}");
+    let out = run(mysql_play("two", "absent"), &[]);
+    assert!(out.contains("changed 4"), "{out}");
+    let out = run(mysql_play("two", "absent"), &[]);
+    assert!(out.contains("changed 0"), "{out}");
+}
+
 #[test]
 #[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
 fn external_modules_run_on_the_host_within_their_capabilities() {

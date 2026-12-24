@@ -1,0 +1,17 @@
+[package]
+name = "ember-module"
+description = "Write Ember modules in Rust"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde = "1"
+wit-bindgen = "0.51"
+
+[dev-dependencies]
+serde = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true

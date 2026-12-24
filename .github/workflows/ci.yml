@@ -28,6 +28,25 @@ jobs:
       - run: cargo clippy --locked -p ember-agent --features wasm -- -D warnings
       - run: cargo test --locked
 
+  modules:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: modules
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: rustup toolchain install 1.95 --profile minimal --component rustfmt,clippy --target wasm32-wasip2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: modules
+      - run: cargo fmt --all --check
+      - run: cargo clippy --locked --target wasm32-wasip2 -- -D warnings
+      - run: cargo test --locked
+      - run: ./build.sh
+
   msrv:
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -47,3 +66,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2.1.5
+        with:
+          manifest-path: modules/Cargo.toml
+          arguments: --config deny.toml
