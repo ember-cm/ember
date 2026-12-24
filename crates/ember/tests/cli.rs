@@ -2224,6 +2224,74 @@ fn docker_compose_drives_compose_in_the_lab() {
     );
 }
 
+fn compose_files_play(recreate: &str, actions: &str) -> String {
+    format!(
+        "- hosts: lab
+  become: true
+  tasks:
+    - file:
+        path: /srv/ember-files
+        state: directory
+    - copy:
+        dest: /srv/ember-files/.env
+        content: \"COMPOSE_FILE=app.yml\\n\"
+    - copy:
+        dest: /srv/ember-files/app.yml
+        content: \"services:\\n  web:\\n    image: web\\n\"
+    - docker.compose:
+        project_src: /srv/ember-files
+        recreate: {recreate}
+        wait: true
+        timeout: 5
+      register: deployed
+    - assert:
+        that:
+          - \"(deployed.actions | selectattr('kind', 'equalto', 'container') | map(attribute='action') | list) == {actions}\"
+"
+    )
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn docker_compose_reads_its_files_from_the_env_file_and_recreates_on_request() {
+    lab_ssh(
+        "ember-target",
+        "sudo -n rm -rf /srv/ember-files /tmp/fake-docker",
+    );
+    let lab = LabSite::new(&compose_files_play("auto", "[]"));
+    with_lab_package(&lab, "docker");
+    let run = |play: String, flags: &[&str]| {
+        write(lab.site.path(), "site.yml", &play);
+        let (ok, out, err) = lab.run(flags);
+        assert!(ok, "{out}{err}");
+        out
+    };
+    let out = run(compose_files_play("auto", "[]"), &["--check"]);
+    assert!(out.contains("would be changed by an earlier task"), "{out}");
+    let out = run(compose_files_play("auto", "['create', 'start']"), &[]);
+    assert!(
+        out.contains("create container `ember-files-web-1`"),
+        "{out}"
+    );
+    let out = run(compose_files_play("auto", "[]"), &[]);
+    assert!(out.contains("changed 0"), "{out}");
+    let out = run(compose_files_play("always", "['recreate']"), &["--check"]);
+    assert!(out.contains("changed 1"), "{out}");
+    let out = run(compose_files_play("always", "['recreate', 'start']"), &[]);
+    assert!(out.contains("changed 1"), "{out}");
+    assert!(
+        lab_ssh("ember-target", "cat /tmp/fake-docker/calls").contains(
+            "compose --project-directory /srv/ember-files up --detach --no-color --force-recreate --wait --timeout 5"
+        )
+    );
+    let out = run(compose_files_play("never", "[]"), &[]);
+    assert!(out.contains("changed 0"), "{out}");
+    lab_ssh(
+        "ember-target",
+        "sudo -n rm -rf /srv/ember-files /tmp/fake-docker",
+    );
+}
+
 #[test]
 #[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
 fn mysql_users_and_databases_reach_the_lab_server() {

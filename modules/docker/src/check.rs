@@ -1,6 +1,6 @@
-use ember_module::{Effect, Error, Outcome, Result, Text};
+use ember_module::{Effect, Error, Outcome, Result};
 
-use crate::{Args, Pull, State, docker};
+use crate::{Actions, Args, Build, Pull, Recreate, State, docker};
 
 const INSPECT: &str = "{{index .Config.Labels \"com.docker.compose.service\"}} {{.Name}} {{.State.Status}} {{index .Config.Labels \"com.docker.compose.config-hash\"}} {{.Image}} {{.Config.Image}}";
 
@@ -58,14 +58,15 @@ fn current_image(container: &Container) -> Result<bool> {
     Ok(text(&ran.stdout).trim() == container.image)
 }
 
-fn named(kind: &str, name: &str) -> Text {
-    Text::new().plain(kind).plain(" ").name(name)
-}
-
 pub fn plan(args: &Args) -> Result<Outcome> {
     if args.state == State::Present && args.pull == Pull::Always {
         return Err(Error::unknown(
             "`pull: always` may fetch newer images, which check mode cannot know",
+        ));
+    }
+    if args.state == State::Present && args.build == Build::Always {
+        return Err(Error::unknown(
+            "`build: always` may build new images, which check mode cannot know",
         ));
     }
     let project = args.project_src.as_str();
@@ -100,7 +101,7 @@ pub fn plan(args: &Args) -> Result<Outcome> {
     let orphans = containers
         .iter()
         .filter(|container| args.remove_orphans && !declared(&container.service));
-    let mut outcome = Outcome::unchanged();
+    let mut actions = Actions::default();
     match args.state {
         State::Present => {
             for (service, hash) in hashes.iter().filter(|(service, _)| args.wants(service)) {
@@ -110,30 +111,23 @@ pub fn plan(args: &Args) -> Result<Outcome> {
                     .filter(|container| &container.service == service)
                 {
                     found = true;
-                    if &container.hash != hash || !current_image(container)? {
-                        outcome = outcome.change(
-                            Effect::Update,
-                            "recreate",
-                            named("container", &container.name),
-                        );
+                    let outdated = match args.recreate {
+                        Recreate::Always => true,
+                        Recreate::Never => false,
+                        Recreate::Auto => &container.hash != hash || !current_image(container)?,
+                    };
+                    if outdated {
+                        actions.add(Effect::Update, "recreate", "container", &container.name);
                     } else if !container.running {
-                        outcome = outcome.change(
-                            Effect::Update,
-                            "start",
-                            named("container", &container.name),
-                        );
+                        actions.add(Effect::Update, "start", "container", &container.name);
                     }
                 }
                 if !found {
-                    outcome = outcome.change(Effect::Add, "create", named("service", service));
+                    actions.add(Effect::Add, "create", "service", service);
                 }
             }
             for container in orphans {
-                outcome = outcome.change(
-                    Effect::Remove,
-                    "remove",
-                    named("container", &container.name),
-                );
+                actions.add(Effect::Remove, "remove", "container", &container.name);
             }
         }
         State::Absent => {
@@ -141,33 +135,23 @@ pub fn plan(args: &Args) -> Result<Outcome> {
                 .iter()
                 .filter(|container| declared(&container.service));
             for container in gone.chain(orphans) {
-                outcome = outcome.change(
-                    Effect::Remove,
-                    "remove",
-                    named("container", &container.name),
-                );
+                actions.add(Effect::Remove, "remove", "container", &container.name);
             }
         }
         State::Stopped | State::Restarted => {
-            let stopping = args.state == State::Stopped;
             for container in containers
                 .iter()
                 .filter(|container| args.wants(&container.service))
             {
-                if !stopping {
-                    outcome = outcome.change(
-                        Effect::Update,
-                        "restart",
-                        named("container", &container.name),
-                    );
+                if args.state == State::Restarted {
+                    actions.add(Effect::Update, "restart", "container", &container.name);
                 } else if container.running {
-                    outcome =
-                        outcome.change(Effect::Update, "stop", named("container", &container.name));
+                    actions.add(Effect::Update, "stop", "container", &container.name);
                 }
             }
         }
     }
-    Ok(outcome)
+    Ok(actions.outcome())
 }
 
 #[cfg(test)]

@@ -8,7 +8,16 @@ modules:
       state: {type: enum, values: [present, absent, stopped, restarted], default: present}
       services: {type: list, of: str, optional: true}
       pull: {type: enum, values: [always, missing, never, policy], default: policy}
+      build: {type: enum, values: [always, never, policy], default: policy}
+      recreate: {type: enum, values: [auto, always, never], default: auto}
       remove_orphans: {type: bool, default: false}
+      wait: {type: bool, default: false}
+      wait_timeout: {type: int, optional: true}
+      timeout: {type: int, optional: true}
+    result:
+      actions:
+        type: list
+        of: {type: map, fields: {action: str, kind: str, name: str}}
     capabilities:
       read: ["{project_src}/*"]
       run: [docker compose]

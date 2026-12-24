@@ -34,7 +34,7 @@ pub fn read(output: &str) -> Vec<Event> {
         let words: Vec<&str> = line.split_whitespace().collect();
         let (kind, name, verb) = match words.as_slice() {
             [kind, name, verb] if KINDS.contains(kind) => (kind.to_lowercase(), *name, *verb),
-            [service, verb @ "Pulled"] => ("image of".to_owned(), *service, *verb),
+            [service, verb @ "Pulled"] => ("image".to_owned(), *service, *verb),
             _ => continue,
         };
         if let Some((verb, effect)) = change(verb) {
@@ -76,7 +76,7 @@ DRY-RUN MODE -  Container app-old-1  Removed
             shown,
             vec![
                 "create network app_default",
-                "pull image of web",
+                "pull image web",
                 "recreate container app-web-1",
                 "start container app-web-1",
                 "remove container app-old-1",

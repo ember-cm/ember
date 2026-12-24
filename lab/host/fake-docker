@@ -28,17 +28,22 @@ action=$1
 shift
 pull=policy
 orphans=false
+recreate=auto
 wanted=
 while [ $# -gt 0 ]; do
   case $1 in
     --pull) pull=$2; shift 2 ;;
     --remove-orphans) orphans=true; shift ;;
+    --force-recreate) recreate=always; shift ;;
+    --no-recreate) recreate=never; shift ;;
+    --timeout|--wait-timeout) shift 2 ;;
     --*) shift ;;
     *) wanted="$wanted $1"; shift ;;
   esac
 done
 file=
-for name in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
+listed=$(sed -n 's/^COMPOSE_FILE=//p' "$dir/.env" 2>/dev/null || true)
+for name in ${listed%%:*} compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
   [ -f "$dir/$name" ] && { file=$dir/$name; break; }
 done
 [ -n "$file" ] || { echo "no configuration file provided: not found" >&2; exit 1; }
@@ -74,7 +79,7 @@ case $action in
         say "Container $container  Creating"; say "Container $container  Created"
         say "Container $container  Starting"; say "Container $container  Started"
         set_state "$service" "running $hash"
-      elif [ "${current#* }" != "$hash" ]; then
+      elif [ "$recreate" = always ] || { [ "$recreate" = auto ] && [ "${current#* }" != "$hash" ]; }; then
         say "Container $container  Recreate"; say "Container $container  Recreated"
         say "Container $container  Starting"; say "Container $container  Started"
         set_state "$service" "running $hash"
