@@ -47,6 +47,7 @@ pub struct Inherited {
     frames: Vec<Frame>,
     check_mode: Option<bool>,
     environment: Map,
+    tags: Vec<String>,
 }
 
 impl Inherited {
@@ -109,6 +110,13 @@ impl Inherited {
                 value.origin.clone(),
                 "`check_mode` must be true or false",
             )),
+            ("tags", _) => tags(value).map(|found| {
+                for tag in found {
+                    if !self.tags.contains(&tag) {
+                        self.tags.push(tag);
+                    }
+                }
+            }),
             ("become_method", Value::Str(method)) if method == "sudo" => Ok(()),
             ("become_method", _) => Err(Error::new(
                 value.origin.clone(),
@@ -212,6 +220,7 @@ pub struct Step {
     pub environment: Option<Node>,
     pub delegate: bool,
     pub external: Option<External>,
+    pub tags: Vec<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -345,8 +354,48 @@ fn position(message: &str) -> (String, u64, u64) {
     (file, line, column)
 }
 
-pub fn build(inventory: &Inventory, path: &Path, project: Project) -> Result<Plan, Problems> {
+#[derive(Debug, Default)]
+pub struct Selection {
+    pub limit: Vec<String>,
+    pub tags: Vec<String>,
+    pub skip_tags: Vec<String>,
+}
+
+const ALWAYS: &str = "always";
+const NEVER: &str = "never";
+
+impl Selection {
+    fn runs(&self, step: &Step) -> bool {
+        let named = |list: &[String]| step.tags.iter().any(|tag| list.contains(tag));
+        if step.flush {
+            return true;
+        }
+        if named(&self.skip_tags) {
+            return false;
+        }
+        if step.tags.iter().any(|tag| tag == NEVER) && !named(&self.tags) {
+            return false;
+        }
+        self.tags.is_empty() || named(&self.tags) || step.tags.iter().any(|tag| tag == ALWAYS)
+    }
+}
+
+pub fn build(
+    inventory: &Inventory,
+    path: &Path,
+    project: Project,
+    selection: &Selection,
+) -> Result<Plan, Problems> {
     let mut problems = Problems::default();
+    let limited: Option<Vec<&str>> =
+        (!selection.limit.is_empty()).then(|| inventory.matching(&selection.limit));
+    if limited.as_ref().is_some_and(Vec::is_empty) {
+        problems.add(
+            format!("`--limit {}` matches no hosts", selection.limit.join(",")),
+            None,
+        );
+        return Err(problems);
+    }
     let playbook = match ember_playbook::load(path) {
         Ok(playbook) => playbook,
         Err(error) => {
@@ -358,15 +407,38 @@ pub fn build(inventory: &Inventory, path: &Path, project: Project) -> Result<Pla
     let mut registered = HashMap::new();
     let hostvars = std::sync::Arc::new(host_table(inventory, path));
     let mut codes = Codes::default();
+    let mut tagged = std::collections::BTreeSet::new();
     let shared = Shared {
         inventory,
         path,
         hostvars: &hostvars,
         project: &project,
+        selection,
+        limited: limited.as_deref(),
     };
     for play in &playbook.plays {
-        if let Some(plan) = play_plan(&shared, &mut codes, play, &mut registered, &mut problems) {
+        if let Some(plan) = play_plan(
+            &shared,
+            &mut codes,
+            play,
+            &mut registered,
+            &mut tagged,
+            &mut problems,
+        ) {
             plays.push(plan);
+        }
+    }
+    for wanted in selection.tags.iter().chain(&selection.skip_tags) {
+        if !tagged.contains(wanted) && wanted != ALWAYS && wanted != NEVER {
+            let known: Vec<&str> = tagged.iter().map(String::as_str).collect();
+            let message = format!("no task has the tag `{wanted}`");
+            problems.add(
+                match ember_model::closest(wanted, &known) {
+                    Some(near) => format!("{message}\n  hint: did you mean `{near}`?"),
+                    None => message,
+                },
+                None,
+            );
         }
     }
     let mut seen: Vec<(&str, &str, &Destination)> = Vec::new();
@@ -400,6 +472,8 @@ struct Shared<'a> {
     path: &'a Path,
     hostvars: &'a std::sync::Arc<ember_template::Hosts>,
     project: &'a Project,
+    selection: &'a Selection,
+    limited: Option<&'a [&'a str]>,
 }
 
 fn play_plan(
@@ -407,6 +481,7 @@ fn play_plan(
     codes: &mut Codes,
     play: &Play,
     registered: &mut HashMap<String, Vec<(String, Shape)>>,
+    tagged: &mut std::collections::BTreeSet<String>,
     problems: &mut Problems,
 ) -> Option<PlayPlan> {
     let Shared {
@@ -414,6 +489,8 @@ fn play_plan(
         path,
         hostvars,
         project,
+        selection,
+        limited,
     } = *shared;
     let name = play.name.clone().unwrap_or_else(|| play.hosts.join(", "));
     let mut inherited = Inherited::default();
@@ -421,7 +498,6 @@ fn play_plan(
         match inherited.keyword(key, value) {
             Some(Ok(())) => {}
             Some(Err(error)) => problems.error(&error, None),
-            None if key == "tags" => {}
             None => problems.error(&not_yet(key, value), None),
         }
     }
@@ -431,13 +507,17 @@ fn play_plan(
             None,
         );
     }
-    let hosts = inventory.matching(&play.hosts);
+    let mut hosts = inventory.matching(&play.hosts);
     if hosts.is_empty() {
         problems.add(
             format!("{}: play `{name}` matches no hosts", play.origin),
             None,
         );
     }
+    if let Some(limited) = limited {
+        hosts.retain(|host| limited.contains(host));
+    }
+    let limited_away = limited.is_some() && hosts.is_empty();
     let root = match path.parent() {
         Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
         _ => PathBuf::from("."),
@@ -461,7 +541,6 @@ fn play_plan(
                     Ok(found) => entry.when.extend(found),
                     Err(error) => problems.error(&error, None),
                 },
-                "tags" => {}
                 _ => problems.error(&not_yet(key, value), None),
             }
         }
@@ -498,6 +577,13 @@ fn play_plan(
         &role_privileges,
         problems,
     );
+    for step in steps.iter().chain(&handlers) {
+        tagged.extend(step.tags.iter().cloned());
+    }
+    steps.retain(|step| selection.runs(step));
+    if limited_away || steps.iter().all(|step| step.flush) {
+        return None;
+    }
     notifications(&mut steps, &mut handlers, problems);
     for step in steps.iter_mut().chain(handlers.iter_mut()) {
         if step.module.contains('.') {
@@ -605,7 +691,6 @@ fn block_checks(block: &Block, inherited: &mut Inherited, problems: &mut Problem
                 Ok(found) => inherited.when.extend(found),
                 Err(error) => problems.error(&error, None),
             },
-            "tags" => {}
             _ => problems.error(&not_yet(key, value), None),
         }
     }
@@ -650,6 +735,7 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
         environment: None,
         delegate: false,
         external: None,
+        tags: Vec::new(),
     };
     let mut retrying = None;
     for (key, value) in &task.keywords {
@@ -680,7 +766,6 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
             "register" => identifier(value, "register").map(|name| step.register = Some(name)),
             "ignore_errors" => flag(value, "ignore_errors").map(|on| step.ignore_errors = on),
             "secret" => flag(value, "secret").map(|on| step.secret = on),
-            "tags" => Ok(()),
             "notify" => names(value).map(|found| step.notify = found),
             "listen" => Ok(()),
             "delegate_to" => match &value.value {
@@ -784,6 +869,7 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
     }
     step.run_as = privilege.user(&task.origin);
     step.check_mode = privilege.check_mode;
+    step.tags = privilege.tags.clone();
     if let (true, Some(node)) = (step.delegate, task.keywords.get("delegate_to")) {
         if step.run_as.is_some() {
             errors.push(
@@ -852,6 +938,38 @@ fn loop_control(node: &Node, step: &mut Step) -> Result<(), Error> {
         }
     }
     Ok(())
+}
+
+fn tags(node: &Node) -> Result<Vec<String>, Error> {
+    let wrong = || {
+        Error::new(
+            node.origin.clone(),
+            "`tags` must be a tag name or a list of tag names",
+        )
+    };
+    let texts: Vec<&str> = match &node.value {
+        Value::Str(text) => vec![text.as_str()],
+        Value::List(items) => items
+            .iter()
+            .map(|item| match &item.value {
+                Value::Str(text) => Ok(text.as_str()),
+                _ => Err(wrong()),
+            })
+            .collect::<Result<_, _>>()?,
+        _ => return Err(wrong()),
+    };
+    let mut found = Vec::new();
+    for tag in texts.iter().flat_map(|text| text.split(',')).map(str::trim) {
+        if tag.is_empty() || ember_template::has_template(tag) || tag.contains(char::is_whitespace)
+        {
+            return Err(
+                Error::new(node.origin.clone(), format!("`{tag}` is not a tag name"))
+                    .hint("tags are plain names, such as `nginx` or `config`"),
+            );
+        }
+        found.push(tag.to_owned());
+    }
+    Ok(found)
 }
 
 fn conditions(node: &Node) -> Result<Vec<Node>, Error> {

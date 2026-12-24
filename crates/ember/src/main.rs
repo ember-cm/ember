@@ -37,6 +37,35 @@ struct Cli {
     command: Command,
 }
 
+#[derive(clap::Args)]
+struct Select {
+    /// Only these hosts and groups, separated by commas
+    #[arg(short, long, value_delimiter = ',')]
+    limit: Vec<String>,
+    /// Only tasks with one of these tags, separated by commas
+    #[arg(short, long, value_delimiter = ',')]
+    tags: Vec<String>,
+    /// Leave out tasks with one of these tags, separated by commas
+    #[arg(long, value_delimiter = ',')]
+    skip_tags: Vec<String>,
+}
+
+impl Select {
+    fn selection(self) -> plan::Selection {
+        plan::Selection {
+            limit: self
+                .limit
+                .iter()
+                .flat_map(|pattern| pattern.split(':'))
+                .filter(|pattern| !pattern.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            tags: self.tags,
+            skip_tags: self.skip_tags,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 enum Command {
     /// Show the merged variables of a host
@@ -51,11 +80,15 @@ enum Command {
     Check {
         /// The playbook to check
         playbook: PathBuf,
+        #[command(flatten)]
+        select: Select,
     },
     /// Check a playbook, then run it on its hosts
     Run {
         /// The playbook to run
         playbook: PathBuf,
+        #[command(flatten)]
+        select: Select,
         /// Read the hosts and report what would change, without changing anything
         #[arg(long)]
         check: bool,
@@ -122,9 +155,12 @@ fn main() -> ExitCode {
                 }
             })
         }
-        Command::Check { playbook } => check(&cli.inventory, &playbook),
+        Command::Check { playbook, select } => {
+            check(&cli.inventory, &playbook, &select.selection())
+        }
         Command::Run {
             playbook,
+            select,
             check,
             diff,
             confirm,
@@ -132,7 +168,7 @@ fn main() -> ExitCode {
             color,
         } => {
             console::init(color, verbose);
-            planned(&cli.inventory, &playbook).and_then(|plan| {
+            planned(&cli.inventory, &playbook, &select.selection()).and_then(|plan| {
                 run::run(
                     &plan,
                     &agents()?,
@@ -391,10 +427,14 @@ fn ping_host(
     ))
 }
 
-fn planned(inventory: &Path, playbook: &Path) -> Result<plan::Plan, String> {
+fn planned(
+    inventory: &Path,
+    playbook: &Path,
+    selection: &plan::Selection,
+) -> Result<plan::Plan, String> {
     let project = project::find(playbook)?;
     let inventory = Inventory::load(inventory).map_err(|error| error.to_string())?;
-    plan::build(&inventory, playbook, project).map_err(|problems| {
+    plan::build(&inventory, playbook, project, selection).map_err(|problems| {
         let messages = problems.messages();
         let count = messages.len();
         format!(
@@ -405,8 +445,12 @@ fn planned(inventory: &Path, playbook: &Path) -> Result<plan::Plan, String> {
     })
 }
 
-fn check(inventory: &Path, playbook: &Path) -> Result<Vec<String>, String> {
-    let plan = planned(inventory, playbook)?;
+fn check(
+    inventory: &Path,
+    playbook: &Path,
+    selection: &plan::Selection,
+) -> Result<Vec<String>, String> {
+    let plan = planned(inventory, playbook, selection)?;
     let hosts: usize = plan.plays.iter().map(|play| play.hosts.len()).sum();
     Ok(vec![format!(
         "{}: ok, {} plays, {} tasks, {} hosts",

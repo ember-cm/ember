@@ -464,6 +464,73 @@ impl Site {
 }
 
 #[test]
+fn limit_and_tags_choose_hosts_and_tasks() {
+    let site = Site::new(
+        "- hosts: all
+  tags: base
+  tasks:
+    - command:
+        argv: [touch, '{{ out }}/plain-{{ inventory_hostname }}']
+    - block:
+        - command:
+            argv: [touch, '{{ out }}/web-{{ inventory_hostname }}']
+      tags: web
+    - command:
+        argv: [touch, '{{ out }}/always-{{ inventory_hostname }}']
+      tags: always
+    - command:
+        argv: [touch, '{{ out }}/debug-{{ inventory_hostname }}']
+      tags: [never, debug]
+",
+    );
+    let out = site.dir.path().join("out");
+    let made = |flags: &[&str]| {
+        std::fs::remove_dir_all(&out).unwrap();
+        std::fs::create_dir(&out).unwrap();
+        let (ok, stdout, stderr) = site.run_with(flags);
+        assert!(ok, "{stdout}{stderr}");
+        site.made()
+    };
+    assert_eq!(
+        made(&["--limit", "one", "--tags", "web"]),
+        ["always-one", "web-one"]
+    );
+    assert_eq!(
+        made(&["--skip-tags", "web,always"]),
+        ["plain-one", "plain-two"]
+    );
+    assert_eq!(
+        made(&["-l", "two", "-t", "debug"]),
+        ["always-two", "debug-two"]
+    );
+    assert_eq!(made(&["--tags", "base", "--limit", "one"]).len(), 4);
+    assert_eq!(
+        made(&[
+            "--tags",
+            "base",
+            "--skip-tags",
+            "debug",
+            "--limit",
+            "one:two"
+        ])
+        .len(),
+        6
+    );
+    let (ok, stdout, stderr) = site.run_with(&["--tags", "webb"]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("no task has the tag `webb`\n  hint: did you mean `web`?"),
+        "{stdout}{stderr}"
+    );
+    let (ok, stdout, stderr) = site.run_with(&["--limit", "three"]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("`--limit three` matches no hosts"),
+        "{stdout}{stderr}"
+    );
+}
+
+#[test]
 fn environment_reaches_commands_and_inner_values_win() {
     let site = Site::new(
         "- hosts: one
