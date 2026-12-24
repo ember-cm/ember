@@ -11,6 +11,7 @@ pub struct Project {
     pub id: String,
     pub root: PathBuf,
     pub modules: Packages,
+    pub secrets: Option<crate::secrets::Settings>,
 }
 
 pub fn find(playbook: &Path) -> Result<Project, String> {
@@ -19,6 +20,21 @@ pub fn find(playbook: &Path) -> Result<Project, String> {
         .map_err(|error| format!("cannot read `{}`: {error}", playbook.display()))?;
     let root = locate(start.parent().unwrap_or(&start))?;
     load(&root)
+}
+
+pub fn here() -> Result<Project, String> {
+    let dir = std::env::current_dir()
+        .map_err(|error| format!("cannot read the current directory: {error}"))?;
+    load(&locate(&dir)?)
+}
+
+pub fn replace(path: &Path, text: &str) -> Result<(), String> {
+    let failed = |error: std::io::Error| format!("cannot write `{}`: {error}", path.display());
+    let fresh = path.with_extension("yml.new");
+    let mut file = std::fs::File::create(&fresh).map_err(failed)?;
+    file.write_all(text.as_bytes()).map_err(failed)?;
+    file.sync_all().map_err(failed)?;
+    std::fs::rename(&fresh, path).map_err(failed)
 }
 
 pub fn locate(start: &Path) -> Result<PathBuf, String> {
@@ -62,9 +78,14 @@ fn load(root: &Path) -> Result<Project, String> {
     let (node, map) = settings(root)?;
     let mut id = None;
     let mut modules = Packages::default();
+    let mut secrets = None;
     for (key, value) in map {
         if key == "modules" {
             modules = crate::packages::load(root, &value)?;
+            continue;
+        }
+        if key == "secrets" {
+            secrets = Some(crate::secrets::settings(&value)?);
             continue;
         }
         match (key.as_str(), value.value) {
@@ -88,6 +109,7 @@ fn load(root: &Path) -> Result<Project, String> {
         id,
         root: root.to_path_buf(),
         modules,
+        secrets,
     })
 }
 

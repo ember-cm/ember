@@ -11,6 +11,7 @@ mod render;
 mod report;
 mod run;
 mod scope;
+mod secrets;
 mod show;
 mod transfer;
 
@@ -67,6 +68,22 @@ impl Select {
 }
 
 #[derive(Subcommand)]
+enum SecretsAction {
+    /// Make a new project key and write it to ember.yml, encrypted for these recipients
+    Init {
+        /// An age recipient, such as `age1…` or one from age-plugin-yubikey
+        #[arg(short, long = "recipient", required = true)]
+        recipients: Vec<String>,
+    },
+    /// Show who can open the project key, or encrypt it again for exactly these recipients
+    Recipients {
+        /// An age recipient, such as `age1…` or one from age-plugin-yubikey
+        #[arg(short, long = "recipient")]
+        recipients: Vec<String>,
+    },
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Show the merged variables of a host
     Vars {
@@ -110,6 +127,13 @@ enum Command {
         /// The project's root directory
         #[arg(default_value = ".")]
         dir: PathBuf,
+    },
+    /// Encrypt a value read from the terminal or stdin and print it as an `!encrypted` value
+    Encrypt,
+    /// Set up the project key that encrypted values belong to, and choose who can open it
+    Secrets {
+        #[command(subcommand)]
+        action: SecretsAction,
     },
     /// Fetch the packages that ember.yml takes from a source, show what they may do, and pin them in ember.lock
     Update {
@@ -168,7 +192,12 @@ fn main() -> ExitCode {
             color,
         } => {
             console::init(color, verbose);
-            planned(&cli.inventory, &playbook, &select.selection()).and_then(|plan| {
+            planned(&cli.inventory, &playbook, &select.selection()).and_then(|mut plan| {
+                if plan.encrypted {
+                    let settings = plan.project.secrets.as_ref().ok_or_else(no_secrets)?;
+                    let unlocked = secrets::unlock(settings, TERMINAL)?;
+                    plan.decrypt(&unlocked)?;
+                }
                 run::run(
                     &plan,
                     &agents()?,
@@ -182,6 +211,16 @@ fn main() -> ExitCode {
             })
         }
         Command::Init { dir } => project::init(&dir),
+        Command::Encrypt => project::here().and_then(|project| {
+            let settings = project.secrets.ok_or_else(no_secrets)?;
+            let value = console::value("value to encrypt: ")?;
+            if value.is_empty() {
+                return Err("the value is empty".to_owned());
+            }
+            let unlocked = secrets::unlock(&settings, TERMINAL)?;
+            Ok(vec![format!("!encrypted {}", unlocked.encrypt(&value)?)])
+        }),
+        Command::Secrets { action } => secrets_command(action),
         Command::Update { names } => std::env::current_dir()
             .map_err(|error| format!("cannot read the current directory: {error}"))
             .and_then(|dir| project::locate(&dir))
@@ -425,6 +464,60 @@ fn ping_host(
         connected.as_millis(),
         total.as_millis()
     ))
+}
+
+const TERMINAL: secrets::Terminal = secrets::Terminal {
+    tell: console::tell,
+    line: console::line,
+    hidden: console::hidden,
+};
+
+fn no_secrets() -> String {
+    format!(
+        "{} has no `secrets`\n  hint: set up the project key with `ember secrets init`",
+        project::FILE
+    )
+}
+
+fn secrets_command(action: SecretsAction) -> Result<Vec<String>, String> {
+    let project = project::here()?;
+    let path = project.root.join(project::FILE);
+    let (settings, done) = match (action, project.secrets) {
+        (SecretsAction::Init { .. }, Some(_)) => {
+            return Err(format!(
+                "{} already has a project key\n  hint: `ember secrets recipients` changes who can open it",
+                path.display()
+            ));
+        }
+        (SecretsAction::Init { recipients }, None) => {
+            let settings = secrets::init(&recipients, TERMINAL)?;
+            let done = format!(
+                "wrote a new project key to {}; commit it, then encrypt values with `ember encrypt`",
+                path.display()
+            );
+            (settings, done)
+        }
+        (SecretsAction::Recipients { .. }, None) => return Err(no_secrets()),
+        (SecretsAction::Recipients { recipients }, Some(current)) if recipients.is_empty() => {
+            return Ok(current.recipients);
+        }
+        (SecretsAction::Recipients { recipients }, Some(current)) => {
+            let settings = secrets::reseal(&current, &recipients, TERMINAL)?;
+            let done = format!(
+                "the project key now opens with {} recipient(s); commit {}",
+                recipients.len(),
+                project::FILE
+            );
+            (settings, done)
+        }
+    };
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
+    project::replace(
+        &path,
+        &secrets::replace_block(&text, &secrets::block(&settings)),
+    )?;
+    Ok(vec![done])
 }
 
 fn planned(

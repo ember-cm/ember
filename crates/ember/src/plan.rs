@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
 use ember_inventory::Inventory;
-use ember_model::{Error, Map, Node, Origin, Shape, Value};
+use ember_model::{Error, Map, Node, Origin, Shape, Tag, Value};
 use ember_playbook::{Block, ModuleTask, Play, Task};
 use ember_protocol::Notice;
 use ember_template::Templar;
@@ -149,6 +149,7 @@ impl Inherited {
 pub struct Plan {
     pub project: Project,
     pub plays: Vec<PlayPlan>,
+    pub encrypted: bool,
 }
 
 #[derive(Debug)]
@@ -307,6 +308,70 @@ impl Plan {
     pub fn tasks(&self) -> usize {
         self.plays.iter().map(|play| play.steps.len()).sum()
     }
+
+    pub fn decrypt(&mut self, unlocked: &crate::secrets::Unlocked) -> Result<(), String> {
+        for play in &mut self.plays {
+            let hostvars = std::sync::Arc::make_mut(&mut play.hostvars);
+            let shared = hostvars
+                .values_mut()
+                .flat_map(|vars| std::sync::Arc::make_mut(vars).values_mut());
+            let own = play
+                .hosts
+                .iter_mut()
+                .flat_map(|host| host.vars.values_mut());
+            let args = play
+                .steps
+                .iter_mut()
+                .chain(play.handlers.iter_mut())
+                .map(|step| &mut step.args);
+            for root in shared.chain(own).chain(args) {
+                open(root, unlocked)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn roots(play: &PlayPlan) -> impl Iterator<Item = &Node> {
+    let shared = play.hostvars.values().flat_map(|vars| vars.values());
+    let own = play.hosts.iter().flat_map(|host| host.vars.values());
+    let args = play
+        .steps
+        .iter()
+        .chain(&play.handlers)
+        .map(|step| &step.args);
+    shared.chain(own).chain(args)
+}
+
+fn sealed(node: &Node, found: &mut impl FnMut(&Node, &str)) {
+    match &node.value {
+        Value::Str(text) if node.tag == Some(Tag::Encrypted) => found(node, text),
+        Value::List(items) => items.iter().for_each(|item| sealed(item, found)),
+        Value::Map(entries) => entries.values().for_each(|entry| sealed(entry, found)),
+        _ => {}
+    }
+}
+
+fn open(node: &mut Node, unlocked: &crate::secrets::Unlocked) -> Result<(), String> {
+    match &mut node.value {
+        Value::Str(text) if node.tag == Some(Tag::Encrypted) => {
+            *text = unlocked
+                .decrypt(text)
+                .map_err(|error| format!("{}: {error}", node.origin))?;
+        }
+        Value::List(items) => {
+            for item in items {
+                open(item, unlocked)?;
+            }
+        }
+        Value::Map(entries) => {
+            for entry in entries.values_mut() {
+                open(entry, unlocked)?;
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 #[derive(Debug, Default)]
@@ -459,8 +524,36 @@ pub fn build(
             }
         }
     }
+    let mut encrypted = false;
+    for play in &plays {
+        for root in roots(play) {
+            sealed(root, &mut |node, text| {
+                encrypted = true;
+                if project.secrets.is_none() {
+                    problems.error(
+                        &Error::new(
+                            node.origin.clone(),
+                            "this value is encrypted, but ember.yml has no `secrets`",
+                        )
+                        .hint("set up the project key with `ember secrets init`"),
+                        None,
+                    );
+                } else if !crate::secrets::well_formed(text) {
+                    problems.error(
+                        &Error::new(node.origin.clone(), "this is not an encrypted value")
+                            .hint("encrypt a value with `ember encrypt` and paste what it prints"),
+                        None,
+                    );
+                }
+            });
+        }
+    }
     if problems.is_empty() {
-        Ok(Plan { project, plays })
+        Ok(Plan {
+            project,
+            plays,
+            encrypted,
+        })
     } else {
         Err(problems)
     }

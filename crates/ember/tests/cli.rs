@@ -432,6 +432,7 @@ impl Site {
             .arg(self.dir.path().join(playbook))
             .args(flags)
             .env("EMBER_AGENT_DIR", agents)
+            .env("EMBER_AGE_IDENTITY", self.identity())
             .env("XDG_CACHE_HOME", self.cache.path())
             .env("XDG_STATE_HOME", &self.state)
             .env("LANG", "C.UTF-8")
@@ -453,6 +454,44 @@ impl Site {
         )
     }
 
+    fn identity(&self) -> PathBuf {
+        self.cache.path().join("keys.txt")
+    }
+
+    fn encrypted(&self, plain: &str) -> String {
+        use age::secrecy::ExposeSecret;
+        if !self.identity().is_file() {
+            let identity = age::pq::Identity::generate();
+            std::fs::write(self.identity(), identity.to_string().expose_secret()).unwrap();
+            let recipient = identity.to_public().to_string();
+            let (ok, stdout, stderr) = self.ember(&["secrets", "init", "-r", &recipient], "");
+            assert!(ok, "{stdout}{stderr}");
+        }
+        let (ok, sealed, stderr) = self.ember(&["encrypt"], plain);
+        assert!(ok, "{sealed}{stderr}");
+        sealed
+    }
+
+    fn ember(&self, args: &[&str], input: &str) -> (bool, String, String) {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_ember"))
+            .args(args)
+            .current_dir(self.dir.path())
+            .env("EMBER_AGE_IDENTITY", self.identity())
+            .env("LANG", "C.UTF-8")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        std::io::Write::write_all(&mut child.stdin.take().unwrap(), input.as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        (
+            output.status.success(),
+            String::from_utf8_lossy(&output.stdout).into_owned(),
+            String::from_utf8_lossy(&output.stderr).into_owned(),
+        )
+    }
+
     fn made(&self) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(self.dir.path().join("out"))
             .unwrap()
@@ -461,6 +500,80 @@ impl Site {
         names.sort();
         names
     }
+}
+
+#[test]
+fn encrypted_values_open_with_the_project_key_only_when_running() {
+    use age::secrecy::ExposeSecret;
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - copy:
+        dest: '{{ out }}/password'
+        content: '{{ password }}'
+",
+    );
+    let (ok, stdout, stderr) = site.ember(&["encrypt"], "x");
+    assert!(
+        !ok && stderr.contains("has no `secrets`"),
+        "{stdout}{stderr}"
+    );
+    let mine = age::pq::Identity::generate();
+    let theirs = age::pq::Identity::generate();
+    let recipient = |identity: &age::pq::Identity| identity.to_public().to_string();
+    std::fs::write(site.identity(), mine.to_string().expose_secret()).unwrap();
+    let (ok, stdout, stderr) = site.ember(&["secrets", "init", "-r", &recipient(&mine)], "");
+    assert!(ok, "{stdout}{stderr}");
+    let (ok, again, stderr) = site.ember(&["secrets", "init", "-r", &recipient(&mine)], "");
+    assert!(
+        !ok && stderr.contains("already has a project key"),
+        "{again}{stderr}"
+    );
+    let (ok, sealed, stderr) = site.ember(&["encrypt"], "{{ not a template }}\n");
+    assert!(ok && sealed.starts_with("!encrypted "), "{sealed}{stderr}");
+    assert!(!sealed.contains("template"), "{sealed}");
+    let vars = site.dir.path().join("group_vars/all.yml");
+    let mut text = std::fs::read_to_string(&vars).unwrap();
+    text.push_str(&format!("password: {sealed}"));
+    std::fs::write(&vars, &text).unwrap();
+    std::fs::remove_file(site.identity()).unwrap();
+    let (ok, stdout, stderr) = site.ember(&["-i", "hosts.yml", "check", "site.yml"], "");
+    assert!(ok, "{stdout}{stderr}");
+    let (ok, stdout, stderr) = site.run();
+    assert!(
+        !ok && stderr.contains("no age identity at"),
+        "{stdout}{stderr}"
+    );
+    std::fs::write(site.identity(), mine.to_string().expose_secret()).unwrap();
+    let (ok, stdout, stderr) = site.run();
+    assert!(ok, "{stdout}{stderr}");
+    assert!(!stdout.contains("not a template"), "{stdout}");
+    let written = site.dir.path().join("out/password");
+    assert_eq!(
+        std::fs::read_to_string(&written).unwrap(),
+        "{{ not a template }}"
+    );
+    let (ok, stdout, stderr) =
+        site.ember(&["secrets", "recipients", "-r", &recipient(&theirs)], "");
+    assert!(ok, "{stdout}{stderr}");
+    let (_, listed, _) = site.ember(&["secrets", "recipients"], "");
+    assert_eq!(listed, format!("{}\n", recipient(&theirs)));
+    std::fs::remove_file(&written).unwrap();
+    let (ok, stdout, stderr) = site.run();
+    assert!(
+        !ok && stderr.contains("can open the project key"),
+        "{stdout}{stderr}"
+    );
+    std::fs::write(site.identity(), theirs.to_string().expose_secret()).unwrap();
+    let (ok, stdout, stderr) = site.run();
+    assert!(ok, "{stdout}{stderr}");
+    text.push_str("broken: !encrypted c2VjcmV0\n");
+    std::fs::write(&vars, &text).unwrap();
+    let (ok, stdout, stderr) = site.ember(&["-i", "hosts.yml", "check", "site.yml"], "");
+    assert!(
+        !ok && stderr.contains("this is not an encrypted value"),
+        "{stdout}{stderr}"
+    );
 }
 
 #[test]
@@ -1389,7 +1502,10 @@ fn motd_site() -> Site {
     write(
         root,
         "roles/motd/defaults/main.yml",
-        "motd_lines: [welcome, be nice]\nmotd_token: !encrypted s3cret\n",
+        &format!(
+            "motd_lines: [welcome, be nice]\nmotd_token: {}",
+            site.encrypted("s3cret")
+        ),
     );
     write(
         root,

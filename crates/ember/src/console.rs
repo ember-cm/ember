@@ -292,6 +292,55 @@ fn shorten(title: &str, room: usize) -> String {
     shown
 }
 
+pub fn tell(message: &str) {
+    idle();
+    let _ = writeln!(std::io::stderr(), "{message}");
+}
+
+pub fn line(prompt: &str) -> Option<String> {
+    idle();
+    from_terminal(prompt, false)
+}
+
+pub fn hidden(prompt: &str) -> Option<String> {
+    idle();
+    from_terminal(prompt, true)
+}
+
+pub fn value(prompt: &str) -> Result<String, String> {
+    if std::io::stdin().is_terminal() {
+        return hidden(prompt).ok_or_else(|| "cannot read from the terminal".to_owned());
+    }
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut std::io::stdin(), &mut text)
+        .map_err(|error| format!("cannot read stdin: {error}"))?;
+    Ok(text.strip_suffix('\n').map(str::to_owned).unwrap_or(text))
+}
+
+fn from_terminal(prompt: &str, hide: bool) -> Option<String> {
+    use rustix::termios::{LocalModes, OptionalActions, tcgetattr, tcsetattr};
+    let tty = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open("/dev/tty")
+        .ok()?;
+    let before = tcgetattr(&tty).ok()?;
+    if hide {
+        let mut quiet = before.clone();
+        quiet.local_modes.remove(LocalModes::ECHO);
+        tcsetattr(&tty, OptionalActions::Flush, &quiet).ok()?;
+    }
+    let _ = (&tty).write_all(prompt.as_bytes());
+    let mut answer = String::new();
+    let read = std::io::BufRead::read_line(&mut std::io::BufReader::new(&tty), &mut answer);
+    if hide {
+        let _ = tcsetattr(&tty, OptionalActions::Flush, &before);
+        let _ = (&tty).write_all(b"\n");
+    }
+    read.ok()?;
+    Some(answer.trim_end_matches(['\r', '\n']).to_owned())
+}
+
 pub fn ask(question: &str) -> bool {
     idle();
     {

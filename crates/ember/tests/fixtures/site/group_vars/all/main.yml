@@ -6,4 +6,4 @@ ssh_keys: !append [ops]
 users: !merge_by:name
   - {name: alice, groups: !append [sudo]}
   - {name: bob, groups: [dev]}
-db_password: !encrypted age1qyqszqgpqyqszqgpqyqszqgpqyqszqgp
+db_password: !encrypted ATAIymJsRvy0fQ7AWhRXJAmoCsKxsuwHXfav4RZAnDSU7Oj9l7cx+9VSt7Vh5+U=

@@ -15,6 +15,9 @@ ember-inventory.workspace = true
 ember-playbook.workspace = true
 ember-template.workspace = true
 clap = { version = "4", features = ["derive"] }
+age = { version = "0.13", default-features = false, features = ["armor", "plugin"] }
+chacha20poly1305 = "0.11"
+base64 = "0.22"
 ember-protocol.workspace = true
 ember-modules.workspace = true
 ember-package.workspace = true
@@ -27,6 +30,7 @@ similar = { version = "3.3", default-features = false, features = ["std", "text"
 workspace = true
 
 [dev-dependencies]
+age = { version = "0.13", default-features = false }
 tempfile = "3"
 rcgen = "0.14"
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
