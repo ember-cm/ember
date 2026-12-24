@@ -56,13 +56,13 @@ struct Live {
 struct Console {
     color: bool,
     unicode: bool,
-    verbose: bool,
+    verbosity: u8,
     live: Option<Mutex<Option<Live>>>,
 }
 
 static CONSOLE: OnceLock<Console> = OnceLock::new();
 
-pub fn init(color: Color, verbose: bool) {
+pub fn init(color: Color, verbosity: u8) {
     let terminal = std::io::stdout().is_terminal();
     let color = match color {
         Color::Always => true,
@@ -74,7 +74,7 @@ pub fn init(color: Color, verbose: bool) {
     let console = Console {
         color,
         unicode: utf8_locale(),
-        verbose,
+        verbosity,
         live: terminal.then(|| Mutex::new(None)),
     };
     if CONSOLE.set(console).is_ok() && terminal {
@@ -99,7 +99,7 @@ fn get() -> &'static Console {
     CONSOLE.get_or_init(|| Console {
         color: false,
         unicode: utf8_locale(),
-        verbose: false,
+        verbosity: 0,
         live: None,
     })
 }
@@ -176,8 +176,8 @@ pub fn style() -> Style {
     }
 }
 
-pub fn verbose() -> bool {
-    get().verbose
+pub fn verbosity() -> u8 {
+    get().verbosity
 }
 
 pub fn seconds(elapsed: Duration) -> String {

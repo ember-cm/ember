@@ -190,9 +190,7 @@ pub(super) fn perform(
         .into_iter()
         .map(|item| {
             let mut entry = item.entry;
-            if entry.outcome.status() == Status::Failed {
-                entry.output = output(&item.result);
-            }
+            entry.output = output(&item.result, entry.outcome.status() == Status::Failed);
             if step.secret && entry.outcome == Outcome::Changed {
                 entry.changes = Changes::Hidden;
             }
@@ -920,11 +918,15 @@ fn label(templar: &Templar<'_>, step: &Step, item: &Node, secret: bool) -> Label
     Label::Shown(compact(&shown.value))
 }
 
-fn output(result: &Node) -> Option<String> {
-    ["stderr", "stdout"]
-        .into_iter()
-        .find_map(|key| match field(result, key) {
-            Some(Value::Str(content)) if !content.is_empty() => Some(content.clone()),
-            _ => None,
-        })
+fn output(result: &Node, failed: bool) -> Option<String> {
+    let text = |key| match field(result, key) {
+        Some(Value::Str(content)) if !content.is_empty() => Some(content.as_str()),
+        _ => None,
+    };
+    match (text("stdout"), text("stderr")) {
+        (_, Some(stderr)) if failed => Some(stderr.to_owned()),
+        (Some(stdout), Some(stderr)) => Some(format!("{}\n{stderr}", stdout.trim_end())),
+        (Some(only), None) | (None, Some(only)) => Some(only.to_owned()),
+        (None, None) => None,
+    }
 }

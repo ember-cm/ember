@@ -65,9 +65,9 @@ enum Command {
         /// Check first, show what would change, and apply only after you confirm
         #[arg(long, conflicts_with = "check")]
         confirm: bool,
-        /// Show every task and item, not only changes and failures
-        #[arg(short, long)]
-        verbose: bool,
+        /// Show every task and item with its time and output (-v), and all of the output (-vv)
+        #[arg(short, long, action = clap::ArgAction::Count)]
+        verbose: u8,
         /// When to color the output
         #[arg(long, value_enum, default_value_t = console::Color::Auto)]
         color: console::Color,

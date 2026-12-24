@@ -672,7 +672,7 @@ fn shell_runs_scripts_with_pipes_and_environment() {
     );
     let (_, out, _) = site.run_raw("site.yml", &["--check", "-v"], None);
     assert!(
-        out.contains(
+        untimed(&out).contains(
             "task shell  (site.yml:3:7)\n  one  skipped: commands do not run in check mode\n"
         ),
         "{out}"
@@ -1244,7 +1244,10 @@ fn run_uses_when_loop_and_registered_results() {
     );
     let (ok, out, err) = site.run();
     assert!(ok, "{out}{err}");
-    assert!(out.contains("  one  ok\n  two  ok\n"), "{out}");
+    assert!(
+        out.contains("  one  ok\n    | 2\n  two  ok\n    | 2\n"),
+        "{out}"
+    );
     assert!(
         out.contains(
             "  one  changed  (a)\n  one  skipped: `item.wanted` is false  (b)\n  one  changed  (c)"
@@ -1560,7 +1563,7 @@ fn notified_handlers_survive_a_failed_run() {
     let (ok, out, err) = site.run();
     assert!(ok, "{out}{err}");
     assert!(
-        out.contains("task copy  (roles/web/tasks/main.yml:1:3)\n  one  ok\n"),
+        untimed(&out).contains("task copy  (roles/web/tasks/main.yml:1:3)\n  one  ok\n"),
         "{out}"
     );
     assert!(out.contains("  one  changed\nhandler web.restart"), "{out}");
@@ -2584,6 +2587,21 @@ fn accounts_sources_blocks_and_drop_ins_reach_the_systemd_lab() {
     assert!(!after.contains("ember-test.list"), "{after}");
 }
 
+fn untimed(out: &str) -> String {
+    out.lines()
+        .map(|line| match line.rsplit_once("  ") {
+            Some((head, time))
+                if (line.starts_with("task ") || line.starts_with("handler "))
+                    && time.ends_with(" s") =>
+            {
+                head
+            }
+            _ => line,
+        })
+        .map(|line| format!("{line}\n"))
+        .collect()
+}
+
 fn lab_ssh(host: &str, script: &str) -> String {
     let output = std::process::Command::new("ssh")
         .arg("-F")
@@ -2983,11 +3001,14 @@ fn apt_installs_and_removes_packages_in_the_lab() {
     assert!(out.contains("    - remove `ember-probe` (1.0)\n"), "{out}");
     let (_, out, _) = lab.run(&[]);
     assert!(
-        out.contains("task apt  (site.yml:7:7)\n  lab  changed"),
+        untimed(&out).contains("task apt  (site.yml:7:7)\n  lab  changed"),
         "{out}"
     );
     let (_, out, _) = lab.run(&[]);
-    assert!(out.contains("task apt  (site.yml:7:7)\n  lab  ok"), "{out}");
+    assert!(
+        untimed(&out).contains("task apt  (site.yml:7:7)\n  lab  ok"),
+        "{out}"
+    );
 }
 
 #[test]

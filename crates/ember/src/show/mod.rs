@@ -115,7 +115,7 @@ pub fn play(name: &str) {
 }
 
 pub fn facts(count: usize, elapsed: Duration, lost: &[(String, String)], width: usize) {
-    let verbose = console::verbose();
+    let verbose = console::verbosity() > 0;
     draw(|canvas| {
         if verbose {
             canvas.line(format!(
@@ -182,8 +182,8 @@ pub fn idle() {
 }
 
 pub fn task(task: &Task<'_>, reports: &[Report]) {
-    let verbose = console::verbose();
-    draw(|canvas| task::render(canvas, task, reports, verbose));
+    let view = task::View::from(console::verbosity());
+    draw(|canvas| task::render(canvas, task, reports, view));
 }
 
 pub fn summary(elapsed: Duration, check: bool, finished: &[Finished]) {

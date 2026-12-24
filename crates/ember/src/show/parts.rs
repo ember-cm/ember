@@ -173,12 +173,16 @@ pub(super) fn diff(canvas: &Canvas, diff: &Diff) -> Vec<String> {
     }
 }
 
-pub(super) fn output(canvas: &Canvas, output: &str, secret: bool) -> Vec<String> {
+pub(super) fn output(canvas: &Canvas, output: &str, secret: bool, cut: bool) -> Vec<String> {
     if secret {
         return vec![canvas.paint(Paint::Dim, "output hidden because the task is secret")];
     }
     let all: Vec<&str> = output.lines().collect();
-    let skipped = all.len().saturating_sub(OUTPUT_LINES);
+    let skipped = if cut {
+        all.len().saturating_sub(OUTPUT_LINES)
+    } else {
+        0
+    };
     let mut lines: Vec<String> = all
         .iter()
         .skip(skipped)
@@ -187,7 +191,10 @@ pub(super) fn output(canvas: &Canvas, output: &str, secret: bool) -> Vec<String>
     if skipped > 0 {
         lines.insert(
             0,
-            format!("| {} {skipped} earlier lines", canvas.symbol(Symbol::More)),
+            format!(
+                "| {} {skipped} earlier lines (-vv shows all)",
+                canvas.symbol(Symbol::More)
+            ),
         );
     }
     lines

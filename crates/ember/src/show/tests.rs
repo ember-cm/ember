@@ -5,6 +5,7 @@ use std::time::Duration;
 use ember_model::Origin;
 use ember_protocol::{Change, Notice, Text};
 
+use super::task::View;
 use super::{Canvas, Task, render_earlier, render_summary, utc};
 use crate::console::Style;
 use crate::report::{
@@ -82,8 +83,21 @@ fn changed(changes: Vec<Change>) -> Entry {
 }
 
 fn lines(style: Style, task: &Task<'_>, reports: &[Report], verbose: bool) -> Vec<String> {
+    viewed(
+        style,
+        task,
+        reports,
+        if verbose {
+            View::Verbose
+        } else {
+            View::Compact
+        },
+    )
+}
+
+fn viewed(style: Style, task: &Task<'_>, reports: &[Report], view: View) -> Vec<String> {
     let mut canvas = Canvas::new(style);
-    super::task::render(&mut canvas, task, reports, verbose);
+    super::task::render(&mut canvas, task, reports, view);
     canvas.lines
 }
 
@@ -228,7 +242,7 @@ fn a_failure_shows_the_exit_code_and_the_end_of_the_output() {
             &[
                 "✗ copy the config  tasks.yml:3".to_owned(),
                 "    failed with exit code 2".to_owned(),
-                "    | … 2 earlier lines".to_owned(),
+                "    | … 2 earlier lines (-vv shows all)".to_owned(),
                 "    | line 3".to_owned(),
             ][..]
         )
@@ -296,13 +310,32 @@ fn the_verbose_view_lists_every_item_with_its_label() {
     assert_eq!(
         lines(PLAIN, &task, &reports, true),
         [
-            "task copy the config  (tasks.yml:3:3)",
+            "task copy the config  (tasks.yml:3:3)  0.0 s",
             &format!("  one  ok  ({}…)", "a".repeat(60)),
             "  one  changed after 3 attempts  (hidden)",
             "    + create /b",
             "  one  ok  ('')",
         ]
     );
+}
+
+#[test]
+fn command_output_shows_from_the_verbose_view_and_in_full_with_vv() {
+    let origin = origin();
+    let task = step(&origin, None);
+    let mut entry = Entry::new(Outcome::Ok(None));
+    entry.output = Some((1..=25).map(|line| format!("line {line}\n")).collect());
+    let reports = [report(vec![entry])];
+    assert_eq!(lines(PLAIN, &task, &reports, false).len(), 1);
+    let verbose = viewed(PLAIN, &task, &reports, View::Verbose);
+    assert_eq!(
+        verbose.get(2).map(String::as_str),
+        Some("    | … 5 earlier lines (-vv shows all)")
+    );
+    assert_eq!(verbose.len(), 23);
+    let everything = viewed(PLAIN, &task, &reports, View::Everything);
+    assert_eq!(everything.get(2).map(String::as_str), Some("    | line 1"));
+    assert_eq!(everything.len(), 27);
 }
 
 #[test]

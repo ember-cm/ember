@@ -3,22 +3,39 @@ use super::parts::{
     plain_title, title,
 };
 use super::{Canvas, Task, source};
-use crate::console::{Paint, Symbol};
+use crate::console::{self, Paint, Symbol};
 use crate::report::{Changes, Entry, Outcome, Problem, Report, Status};
 
 const SHOWN_CHANGES: usize = 5;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum View {
+    Compact,
+    Verbose,
+    Everything,
+}
+
+impl From<u8> for View {
+    fn from(verbosity: u8) -> Self {
+        match verbosity {
+            0 => Self::Compact,
+            1 => Self::Verbose,
+            _ => Self::Everything,
+        }
+    }
+}
 const HIDDEN: &str = "details hidden because they contain secrets";
 
-pub(super) fn render(canvas: &mut Canvas, task: &Task<'_>, reports: &[Report], verbose: bool) {
-    if verbose {
-        detailed(canvas, task, reports);
-    } else {
+pub(super) fn render(canvas: &mut Canvas, task: &Task<'_>, reports: &[Report], view: View) {
+    if view == View::Compact {
         compact(canvas, task, reports);
+    } else {
+        detailed(canvas, task, reports, view);
     }
     source::context(canvas, task, reports, "    ");
 }
 
-fn detailed(canvas: &mut Canvas, task: &Task<'_>, reports: &[Report]) {
+fn detailed(canvas: &mut Canvas, task: &Task<'_>, reports: &[Report], view: View) {
     let name = parts::name(task, reports);
     let heading = match (task.handler, task.role) {
         (Some(_), Some(role)) => format!("handler {role}.{name}"),
@@ -27,10 +44,11 @@ fn detailed(canvas: &mut Canvas, task: &Task<'_>, reports: &[Report]) {
     };
     let (kind, rest) = heading.split_once(' ').unwrap_or(("", &heading));
     let line = format!(
-        "{} {}  {}",
+        "{} {}  {}  {}",
         canvas.paint(Paint::Dim, kind),
         canvas.paint(Paint::Bold, rest),
-        canvas.paint(Paint::Dim, &format!("({})", task.origin))
+        canvas.paint(Paint::Dim, &format!("({})", task.origin)),
+        canvas.paint(Paint::Dim, &console::seconds(parts::elapsed(reports)))
     );
     canvas.line(line);
     for report in reports {
@@ -51,7 +69,7 @@ fn detailed(canvas: &mut Canvas, task: &Task<'_>, reports: &[Report]) {
                 }
                 Changes::Hidden => lines.push(canvas.paint(Paint::Dim, HIDDEN)),
             }
-            lines.extend(details(canvas, task, entry));
+            lines.extend(details(canvas, task, entry, view));
             for line in lines {
                 canvas.line(format!("    {line}"));
             }
@@ -176,7 +194,7 @@ fn summary(canvas: &Canvas, task: &Task<'_>, report: &Report) -> Vec<String> {
                     first.push_str(&label(canvas, entry.label.as_ref()));
                 }
                 lines.extend(failed);
-                lines.extend(details(canvas, task, entry));
+                lines.extend(details(canvas, task, entry, View::Compact));
             }
             Outcome::Changed => {
                 let changes: Vec<String> = match &entry.changes {
@@ -210,7 +228,7 @@ fn summary(canvas: &Canvas, task: &Task<'_>, report: &Report) -> Vec<String> {
                     }
                     listed.push(line);
                 }
-                lines.extend(details(canvas, task, entry));
+                lines.extend(details(canvas, task, entry, View::Compact));
             }
             Outcome::Ok(Some(said)) => lines.extend(parts::said(said)),
             Outcome::Skipped(skip) if entry.outcome.unknown() => {
@@ -235,13 +253,18 @@ fn summary(canvas: &Canvas, task: &Task<'_>, report: &Report) -> Vec<String> {
     lines
 }
 
-fn details(canvas: &Canvas, task: &Task<'_>, entry: &Entry) -> Vec<String> {
+fn details(canvas: &Canvas, task: &Task<'_>, entry: &Entry, view: View) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(found) = &entry.diff {
         lines.extend(diff(canvas, found));
     }
-    if let Some(found) = &entry.output {
-        lines.extend(output(canvas, found, task.secret));
+    let failed = matches!(entry.outcome, Outcome::Failed(_));
+    if let Some(found) = entry
+        .output
+        .as_ref()
+        .filter(|_| failed || view != View::Compact)
+    {
+        lines.extend(output(canvas, found, task.secret, view != View::Everything));
     }
     lines
 }
