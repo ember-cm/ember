@@ -3693,6 +3693,7 @@ fn serve_releases() -> Releases {
 
 impl Releases {
     fn publish(&self, version: &str, manifest: &str, code: &[u8]) {
+        let manifest = manifest.replace("version: 0.1.0", &format!("version: {version}"));
         let mut files = self.files.lock().unwrap();
         files.insert(
             format!("/probe/{version}/module.yml"),
@@ -3828,6 +3829,19 @@ fn packages_from_a_source_are_pinned_fetched_and_checked() {
     assert!(!ok);
     assert!(
         err.contains("`web` is not a package with a `source` in ember.yml"),
+        "{err}"
+    );
+
+    releases.publish(
+        "1.2.0",
+        &MYSQL_PACKAGE.replace("version: 0.1.0", "version: 9.9.9"),
+        probe_module(),
+    );
+    declare("1.2.0");
+    let (ok, _, err) = update(&["db"], "y\n");
+    assert!(!ok);
+    assert!(
+        err.contains("the package says it is version 9.9.9, but ember.yml asks for 1.2.0"),
         "{err}"
     );
 }

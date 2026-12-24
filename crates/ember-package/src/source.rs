@@ -14,12 +14,15 @@ pub struct Remote {
 
 impl Remote {
     pub fn url(&self, file: &str) -> String {
-        match self.source.strip_prefix("github.com/") {
-            Some(repo) => format!(
-                "https://github.com/{repo}/releases/download/v{}/{file}",
-                self.version
+        let Some(path) = self.source.strip_prefix("github.com/") else {
+            return format!("{}/{}/{file}", self.source, self.version);
+        };
+        let version = &self.version;
+        match path.splitn(3, '/').collect::<Vec<_>>().as_slice() {
+            [owner, repo, package] => format!(
+                "https://github.com/{owner}/{repo}/releases/download/{package}-v{version}/{file}"
             ),
-            None => format!("{}/{}/{file}", self.source, self.version),
+            _ => format!("https://github.com/{path}/releases/download/v{version}/{file}"),
         }
     }
 }
@@ -48,7 +51,7 @@ pub fn remote(source: &Node, version: &Node, shown: &str) -> Result<Remote, Erro
         return Err(Error::new(
             source.origin.clone(),
             format!(
-                "`{shown}.source` must be `github.com/<owner>/<repo>` or an `https://` address"
+                "`{shown}.source` must be `github.com/<owner>/<repo>`, `github.com/<owner>/<repo>/<package>` or an `https://` address"
             ),
         ));
     }
@@ -75,7 +78,7 @@ fn source_ok(text: &str) -> bool {
     };
     if let Some(repo) = text.strip_prefix("github.com/") {
         let parts: Vec<&str> = repo.split('/').collect();
-        return parts.len() == 2 && parts.iter().all(|part| plain(part));
+        return (parts.len() == 2 || parts.len() == 3) && parts.iter().all(|part| plain(part));
     }
     text.strip_prefix("https://").is_some_and(|rest| {
         !rest.is_empty()

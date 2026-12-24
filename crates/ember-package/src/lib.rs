@@ -78,8 +78,21 @@ impl Package {
         let shown = remote.to_string();
         let display = format!("{shown}/{MANIFEST}");
         let node = ember_yaml::load(manifest, &display).map_err(|error| vec![error])?;
+        let manifest = self::manifest(&node)?;
+        if manifest.version != remote.version {
+            return Err(vec![
+                Error::new(
+                    node.origin,
+                    format!(
+                        "the package says it is version {}, but ember.yml asks for {}",
+                        manifest.version, remote.version
+                    ),
+                )
+                .hint("the release files do not belong to this version; tell the package's author"),
+            ]);
+        }
         Ok(Self {
-            manifest: self::manifest(&node)?,
+            manifest,
             shown,
             code,
         })
