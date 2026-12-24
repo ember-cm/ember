@@ -214,13 +214,9 @@ pub fn progress(title: &str, count: usize, total: usize) {
     let mut live = live
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let mut shown: String = title.chars().take(TITLE_WIDTH).collect();
-    if title.chars().count() > TITLE_WIDTH {
-        shown.push_str(style().symbol(Symbol::More));
-    }
     let frame = live.as_ref().map_or(0, |old| old.frame);
     let state = live.insert(Live {
-        title: shown,
+        title: title.to_owned(),
         count,
         total,
         started: Instant::now(),
@@ -259,13 +255,38 @@ fn draw(console: &Console, out: &mut impl Write, state: &Live) {
     if elapsed >= Duration::from_secs(1) {
         counter.push_str(&format!("  {}", seconds(elapsed)));
     }
+    let room = columns()
+        .map_or(TITLE_WIDTH, |columns| {
+            columns.saturating_sub(counter.chars().count() + 5)
+        })
+        .min(TITLE_WIDTH);
     let _ = write!(
         out,
         "\r\x1b[2K{frame} {}  {}",
-        state.title,
+        shorten(&state.title, room),
         style().paint(Paint::Dim, &counter)
     );
     let _ = out.flush();
+}
+
+fn columns() -> Option<usize> {
+    rustix::termios::tcgetwinsize(std::io::stdout())
+        .ok()
+        .map(|size| usize::from(size.ws_col))
+        .filter(|columns| *columns > 0)
+}
+
+fn shorten(title: &str, room: usize) -> String {
+    if title.chars().count() <= room {
+        return title.to_owned();
+    }
+    let more = style().symbol(Symbol::More);
+    let mut shown: String = title
+        .chars()
+        .take(room.saturating_sub(more.chars().count()))
+        .collect();
+    shown.push_str(more);
+    shown
 }
 
 pub fn ask(question: &str) -> bool {
@@ -283,5 +304,18 @@ pub fn ask(question: &str) -> bool {
     match read {
         Ok(0) | Err(_) => false,
         Ok(_) => matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shorten;
+
+    #[test]
+    fn titles_are_cut_to_the_room_left() {
+        assert_eq!(shorten("short", 10), "short");
+        let cut = shorten("system › Source the ops shell profile", 12);
+        assert!(cut.chars().count() <= 12, "{cut}");
+        assert!(cut.starts_with("system › S"), "{cut}");
     }
 }

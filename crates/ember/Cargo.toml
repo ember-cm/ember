@@ -19,6 +19,7 @@ ember-protocol.workspace = true
 ember-modules.workspace = true
 ember-package.workspace = true
 ember-wasm = { workspace = true, features = ["compile"] }
+rustix = { version = "1", default-features = false, features = ["std", "termios"] }
 sha2 = "0.11"
 similar = { version = "3.3", default-features = false, features = ["std", "text"] }
 
