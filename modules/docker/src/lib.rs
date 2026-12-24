@@ -1,6 +1,7 @@
+mod check;
 mod events;
 
-use ember_module::{Error, Outcome, Package, Result, Text, Value, from_value, read, run};
+use ember_module::{Error, Outcome, Output, Package, Result, Text, Value, from_value, read, run};
 use serde::Deserialize;
 
 const COMPOSE_FILES: [&str; 4] = [
@@ -38,12 +39,19 @@ struct Args {
     remove_orphans: bool,
 }
 
-fn command(args: &Args, check: bool) -> Vec<String> {
-    let mut argv: Vec<String> = ["docker", "compose"].map(str::to_owned).to_vec();
-    if check {
-        argv.push("--dry-run".to_owned());
+impl Args {
+    fn wants(&self, service: &str) -> bool {
+        self.services
+            .as_ref()
+            .is_none_or(|services| services.iter().any(|wanted| wanted == service))
     }
-    argv.extend(["--project-directory".to_owned(), args.project_src.clone()]);
+}
+
+fn command(args: &Args) -> Vec<String> {
+    let mut argv: Vec<String> = ["docker", "compose", "--project-directory"]
+        .map(str::to_owned)
+        .to_vec();
+    argv.push(args.project_src.clone());
     let action = match args.state {
         State::Present => "up",
         State::Absent => "down",
@@ -70,7 +78,29 @@ fn command(args: &Args, check: bool) -> Vec<String> {
     argv
 }
 
+fn docker(argv: &[&str]) -> Result<Output> {
+    let ran = run(argv, None)?;
+    if ran.code == 0 {
+        return Ok(ran);
+    }
+    let stderr = String::from_utf8_lossy(&ran.stderr);
+    let lines: Vec<&str> = stderr
+        .lines()
+        .filter(|line| !line.trim().is_empty())
+        .collect();
+    let shown = lines
+        .get(lines.len().saturating_sub(SHOWN_ERROR_LINES)..)
+        .unwrap_or_default();
+    Err(Error::failed(format!(
+        "`{}` failed with exit code {}: {}",
+        argv.iter().take(3).copied().collect::<Vec<_>>().join(" "),
+        ran.code,
+        shown.join("\n")
+    )))
+}
+
 fn compose_file_known(project: &str) -> Result<()> {
+    read(&format!("{project}/.env"))?;
     for name in COMPOSE_FILES {
         if read(&format!("{project}/{name}"))?.is_some() {
             return Ok(());
@@ -93,27 +123,13 @@ impl Package for Docker {
         let args: Args = from_value(args)?;
         if check {
             compose_file_known(&args.project_src)?;
+            return check::plan(&args);
         }
-        let argv = command(&args, check);
+        let argv = command(&args);
         let argv: Vec<&str> = argv.iter().map(String::as_str).collect();
-        let ran = run(&argv, None)?;
-        let stderr = String::from_utf8_lossy(&ran.stderr);
-        if ran.code != 0 {
-            let lines: Vec<&str> = stderr
-                .lines()
-                .filter(|line| !line.trim().is_empty())
-                .collect();
-            let shown = lines
-                .get(lines.len().saturating_sub(SHOWN_ERROR_LINES)..)
-                .unwrap_or_default();
-            return Err(Error::failed(format!(
-                "`docker compose` failed with exit code {}: {}",
-                ran.code,
-                shown.join("\n")
-            )));
-        }
+        let ran = docker(&argv)?;
         let mut outcome = Outcome::unchanged();
-        for event in events::read(&stderr) {
+        for event in events::read(&String::from_utf8_lossy(&ran.stderr)) {
             outcome = outcome.change(
                 event.effect,
                 event.verb,
@@ -143,29 +159,23 @@ mod tests {
     #[test]
     fn commands_follow_the_arguments() {
         assert_eq!(
-            command(
-                &Args {
-                    pull: Pull::Missing,
-                    ..args(State::Present)
-                },
-                true
-            )
+            command(&Args {
+                pull: Pull::Missing,
+                ..args(State::Present)
+            })
             .join(" "),
-            "docker compose --dry-run --project-directory /srv/app up --detach --no-color --pull missing --remove-orphans"
+            "docker compose --project-directory /srv/app up --detach --no-color --pull missing --remove-orphans"
         );
         assert_eq!(
-            command(
-                &Args {
-                    services: Some(vec!["web".to_owned()]),
-                    ..args(State::Restarted)
-                },
-                false
-            )
+            command(&Args {
+                services: Some(vec!["web".to_owned()]),
+                ..args(State::Restarted)
+            })
             .join(" "),
             "docker compose --project-directory /srv/app restart web"
         );
         assert_eq!(
-            command(&args(State::Absent), false).join(" "),
+            command(&args(State::Absent)).join(" "),
             "docker compose --project-directory /srv/app down --remove-orphans"
         );
     }

@@ -12,4 +12,8 @@ modules:
     capabilities:
       read: ["{project_src}/*"]
       run: [docker compose]
-      run_while_checking: [docker compose --dry-run]
+      run_while_checking:
+        - "docker compose --project-directory {project_src} config"
+        - "docker compose --project-directory {project_src} ps"
+        - docker inspect
+        - docker image inspect

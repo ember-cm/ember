@@ -2180,6 +2180,29 @@ fn docker_compose_drives_compose_in_the_lab() {
     assert!(out.contains("changed 0"), "{out}");
     let out = run(compose_play(&["web", "db"], "present", false), &[]);
     assert!(out.contains("changed 0"), "{out}");
+    let state = "/tmp/fake-docker";
+    lab_ssh(
+        "ember-target",
+        &format!(
+            "sudo -n sh -c 'cd {state} && cp images/db db.image && echo sha256:newer > images/db && sed -i s/running/exited/ projects/ember-compose/web'"
+        ),
+    );
+    let out = run(compose_play(&["web", "db"], "present", false), &["--check"]);
+    assert!(out.contains("changed 1"), "{out}");
+    assert!(
+        out.contains("start container `ember-compose-web-1`"),
+        "{out}"
+    );
+    assert!(
+        out.contains("recreate container `ember-compose-db-1`"),
+        "{out}"
+    );
+    lab_ssh(
+        "ember-target",
+        &format!(
+            "sudo -n sh -c 'cd {state} && mv db.image images/db && sed -i s/exited/running/ projects/ember-compose/web'"
+        ),
+    );
     let out = run(compose_play(&["web"], "present", true), &[]);
     assert!(out.contains("changed 3"), "{out}");
     assert!(out.contains("remove container"), "{out}");

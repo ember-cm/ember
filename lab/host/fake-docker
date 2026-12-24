@@ -1,20 +1,29 @@
 #!/bin/sh
-# Stands in for `docker compose` in the lab: keeps state under /tmp/fake-docker and prints progress like Compose.
+# Stands in for `docker` in the lab: keeps state under /tmp/fake-docker and prints progress like Compose.
 set -eu
 root=${FAKE_DOCKER_ROOT:-/tmp/fake-docker}
-mkdir -p "$root/images"
+mkdir -p "$root/images" "$root/projects"
 printf '%s\n' "$*" >> "$root/calls"
-[ "${1:-}" = compose ] || { echo "fake docker only knows compose" >&2; exit 1; }
-shift
-dry=false
+image_id() { echo "sha256:$(printf '%s' "$1" | cksum | cut -d' ' -f1)"; }
+case "${1:-}" in
+  inspect)
+    shift 3
+    for id in "$@"; do
+      project=${id%%/*}; service=${id#*/}
+      read -r status hash < "$root/projects/$project/$service"
+      echo "$service /$project-$service-1 $status $hash $(cat "$root/images/$service") $service"
+    done
+    exit 0 ;;
+  image)
+    tag=$5
+    [ -f "$root/images/$tag" ] || { echo "Error: No such image: $tag" >&2; exit 1; }
+    image_id "$tag"
+    exit 0 ;;
+  compose) shift ;;
+  *) echo "fake docker does not know $1" >&2; exit 1 ;;
+esac
 dir=$PWD
-while :; do
-  case "${1:-}" in
-    --dry-run) dry=true; shift ;;
-    --project-directory) dir=$2; shift 2 ;;
-    *) break ;;
-  esac
-done
+[ "${1:-}" = --project-directory ] && { dir=$2; shift 2; }
 action=$1
 shift
 pull=policy
@@ -38,21 +47,29 @@ state=$root/projects/$project
 services=$(awk '/^services:/ {s=1; next} /^[^ ]/ {s=0} s && /^  [A-Za-z0-9_-]+:/ {sub(":", "", $1); print $1}' "$file" | tr '\n' ' ')
 [ -n "$wanted" ] || wanted=$services
 hash=$(cksum < "$file" | cut -d' ' -f1)
-say() { if $dry; then echo "DRY-RUN MODE -  $*" >&2; else echo " $*" >&2; fi; }
-set_state() { $dry || { mkdir -p "$state"; printf '%s\n' "$2" > "$state/$1"; }; }
-drop_state() { $dry || rm -f "$state/$1"; }
+say() { echo " $* " >&2; }
+set_state() { { mkdir -p "$state"; printf '%s\n' "$2" > "$state/$1"; }; }
+drop_state() { rm -f "$state/$1"; }
 case $action in
+  config)
+    for service in $services; do echo "$service $hash"; done
+    ;;
+  ps)
+    if [ -d "$state" ]; then
+      for known in $(ls "$state"); do echo "$project/$known"; done
+    fi
+    ;;
   up)
     if [ ! -f "$state/.network" ]; then
       say "Network ${project}_default  Creating"; say "Network ${project}_default  Created"
-      $dry || { mkdir -p "$state"; touch "$state/.network"; }
+      { mkdir -p "$state"; touch "$state/.network"; }
     fi
     for service in $wanted; do
       container=$project-$service-1
       current=$(cat "$state/$service" 2>/dev/null || echo missing)
       if [ "$current" = missing ]; then
         if [ "$pull" != never ] && { [ "$pull" = always ] || [ ! -f "$root/images/$service" ]; }; then
-          say "$service Pulling"; say "$service Pulled"; $dry || touch "$root/images/$service"
+          say "$service Pulling"; say "$service Pulled"; image_id "$service" > "$root/images/$service"
         fi
         say "Container $container  Creating"; say "Container $container  Created"
         say "Container $container  Starting"; say "Container $container  Started"
@@ -84,7 +101,7 @@ case $action in
     done
     if [ -f "$state/.network" ]; then
       say "Network ${project}_default  Removing"; say "Network ${project}_default  Removed"
-      $dry || rm -rf "$state"
+      rm -rf "$state"
     fi
     ;;
   stop|restart)
