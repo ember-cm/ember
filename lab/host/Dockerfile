@@ -4,4 +4,5 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/* /etc/ssh/ssh_host_* \
     && mkdir -p /run/sshd
 COPY entrypoint.sh /entrypoint.sh
+COPY fake-docker /usr/local/bin/docker
 ENTRYPOINT ["/entrypoint.sh"]

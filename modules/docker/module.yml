@@ -1,0 +1,15 @@
+package: docker
+version: 0.1.0
+interface: 1
+modules:
+  compose:
+    args:
+      project_src: path
+      state: {type: enum, values: [present, absent, stopped, restarted], default: present}
+      services: {type: list, of: str, optional: true}
+      pull: {type: enum, values: [always, missing, never, policy], default: policy}
+      remove_orphans: {type: bool, default: false}
+    capabilities:
+      read: ["{project_src}/*"]
+      run: [docker compose]
+      run_while_checking: [docker compose --dry-run]

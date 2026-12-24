@@ -1,0 +1,106 @@
+#!/bin/sh
+# Stands in for `docker compose` in the lab: keeps state under /tmp/fake-docker and prints progress like Compose.
+set -eu
+root=${FAKE_DOCKER_ROOT:-/tmp/fake-docker}
+mkdir -p "$root/images"
+printf '%s\n' "$*" >> "$root/calls"
+[ "${1:-}" = compose ] || { echo "fake docker only knows compose" >&2; exit 1; }
+shift
+dry=false
+dir=$PWD
+while :; do
+  case "${1:-}" in
+    --dry-run) dry=true; shift ;;
+    --project-directory) dir=$2; shift 2 ;;
+    *) break ;;
+  esac
+done
+action=$1
+shift
+pull=policy
+orphans=false
+wanted=
+while [ $# -gt 0 ]; do
+  case $1 in
+    --pull) pull=$2; shift 2 ;;
+    --remove-orphans) orphans=true; shift ;;
+    --*) shift ;;
+    *) wanted="$wanted $1"; shift ;;
+  esac
+done
+file=
+for name in compose.yaml compose.yml docker-compose.yaml docker-compose.yml; do
+  [ -f "$dir/$name" ] && { file=$dir/$name; break; }
+done
+[ -n "$file" ] || { echo "no configuration file provided: not found" >&2; exit 1; }
+project=$(basename "$dir")
+state=$root/projects/$project
+services=$(awk '/^services:/ {s=1; next} /^[^ ]/ {s=0} s && /^  [A-Za-z0-9_-]+:/ {sub(":", "", $1); print $1}' "$file" | tr '\n' ' ')
+[ -n "$wanted" ] || wanted=$services
+hash=$(cksum < "$file" | cut -d' ' -f1)
+say() { if $dry; then echo "DRY-RUN MODE -  $*" >&2; else echo " $*" >&2; fi; }
+set_state() { $dry || { mkdir -p "$state"; printf '%s\n' "$2" > "$state/$1"; }; }
+drop_state() { $dry || rm -f "$state/$1"; }
+case $action in
+  up)
+    if [ ! -f "$state/.network" ]; then
+      say "Network ${project}_default  Creating"; say "Network ${project}_default  Created"
+      $dry || { mkdir -p "$state"; touch "$state/.network"; }
+    fi
+    for service in $wanted; do
+      container=$project-$service-1
+      current=$(cat "$state/$service" 2>/dev/null || echo missing)
+      if [ "$current" = missing ]; then
+        if [ "$pull" != never ] && { [ "$pull" = always ] || [ ! -f "$root/images/$service" ]; }; then
+          say "$service Pulling"; say "$service Pulled"; $dry || touch "$root/images/$service"
+        fi
+        say "Container $container  Creating"; say "Container $container  Created"
+        say "Container $container  Starting"; say "Container $container  Started"
+        set_state "$service" "running $hash"
+      elif [ "${current#* }" != "$hash" ]; then
+        say "Container $container  Recreate"; say "Container $container  Recreated"
+        say "Container $container  Starting"; say "Container $container  Started"
+        set_state "$service" "running $hash"
+      elif [ "${current% *}" = exited ]; then
+        say "Container $container  Starting"; say "Container $container  Started"
+        set_state "$service" "running $hash"
+      else
+        say "Container $container  Running"
+      fi
+    done
+    if $orphans && [ -d "$state" ]; then
+      for known in $(ls "$state"); do
+        case " $services " in *" $known "*) ;; *)
+          say "Container $project-$known-1  Removing"; say "Container $project-$known-1  Removed"; drop_state "$known" ;;
+        esac
+      done
+    fi
+    ;;
+  down)
+    for known in $(ls "$state" 2>/dev/null); do
+      say "Container $project-$known-1  Stopping"; say "Container $project-$known-1  Stopped"
+      say "Container $project-$known-1  Removing"; say "Container $project-$known-1  Removed"
+      drop_state "$known"
+    done
+    if [ -f "$state/.network" ]; then
+      say "Network ${project}_default  Removing"; say "Network ${project}_default  Removed"
+      $dry || rm -rf "$state"
+    fi
+    ;;
+  stop|restart)
+    for service in $wanted; do
+      current=$(cat "$state/$service" 2>/dev/null || echo missing)
+      [ "$current" = missing ] && continue
+      container=$project-$service-1
+      if [ "$action" = stop ]; then
+        [ "${current% *}" = running ] || continue
+        say "Container $container  Stopping"; say "Container $container  Stopped"
+        set_state "$service" "exited ${current#* }"
+      else
+        say "Container $container  Restarting"; say "Container $container  Restarted"
+        set_state "$service" "running ${current#* }"
+      fi
+    done
+    ;;
+  *) echo "fake docker does not know compose $action" >&2; exit 1 ;;
+esac

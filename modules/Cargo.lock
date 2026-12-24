@@ -59,6 +59,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "docker"
+version = "0.1.0"
+dependencies = [
+ "ember-module",
+ "serde",
+]
+
+[[package]]
 name = "ember-module"
 version = "0.1.0"
 dependencies = [

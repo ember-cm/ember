@@ -2087,6 +2087,78 @@ fn mysql_play(password: &str, state: &str) -> String {
     )
 }
 
+fn compose_play(images: &[&str], state: &str, restart: bool) -> String {
+    let services: String = images
+        .iter()
+        .map(|image| format!("  {image}:\\n    image: {image}\\n"))
+        .collect();
+    let restart = if restart {
+        "    - docker.compose:
+        project_src: /srv/ember-compose
+        state: restarted
+        services: [web]
+"
+    } else {
+        ""
+    };
+    format!(
+        "- hosts: lab
+  become: true
+  tasks:
+    - file:
+        path: /srv/ember-compose
+        state: directory
+    - copy:
+        dest: /srv/ember-compose/compose.yml
+        content: \"services:\\n{services}\"
+    - docker.compose:
+        project_src: /srv/ember-compose
+        state: {state}
+        pull: missing
+        remove_orphans: true
+{restart}"
+    )
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn docker_compose_drives_compose_in_the_lab() {
+    lab_ssh(
+        "ember-target",
+        "sudo -n rm -rf /srv/ember-compose /tmp/fake-docker",
+    );
+    let lab = LabSite::new(&compose_play(&["web", "db"], "present", false));
+    with_lab_package(&lab, "docker");
+    let run = |play: String, flags: &[&str]| {
+        write(lab.site.path(), "site.yml", &play);
+        let (ok, out, err) = lab.run(flags);
+        assert!(ok, "{out}{err}");
+        out
+    };
+    let out = run(compose_play(&["web", "db"], "present", false), &["--check"]);
+    assert!(out.contains("would be changed by an earlier task"), "{out}");
+    let out = run(compose_play(&["web", "db"], "present", false), &[]);
+    assert!(out.contains("changed 3"), "{out}");
+    assert!(
+        lab_ssh("ember-target", "cat /tmp/fake-docker/calls").contains(
+            "compose --project-directory /srv/ember-compose up --detach --no-color --pull missing --remove-orphans"
+        )
+    );
+    let out = run(compose_play(&["web", "db"], "present", false), &["--check"]);
+    assert!(out.contains("changed 0"), "{out}");
+    let out = run(compose_play(&["web", "db"], "present", false), &[]);
+    assert!(out.contains("changed 0"), "{out}");
+    let out = run(compose_play(&["web"], "present", true), &[]);
+    assert!(out.contains("changed 3"), "{out}");
+    assert!(out.contains("remove container"), "{out}");
+    let out = run(compose_play(&["web"], "absent", false), &[]);
+    assert!(out.contains("changed 1"), "{out}");
+    lab_ssh(
+        "ember-target",
+        "sudo -n rm -rf /srv/ember-compose /tmp/fake-docker",
+    );
+}
+
 #[test]
 #[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
 fn mysql_users_and_databases_reach_the_lab_server() {
