@@ -12,7 +12,7 @@ use crate::project::Project;
 use crate::report;
 use crate::{builtins, destination, scope};
 
-const NOT_YET: &[&str] = &["run_once", "any_errors_fatal"];
+const NOT_YET: &[&str] = &["any_errors_fatal"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
@@ -49,6 +49,8 @@ pub struct Inherited {
     environment: Map,
     tags: Vec<String>,
     vars: Vec<Node>,
+    delegate: Option<Node>,
+    run_once: bool,
 }
 
 impl Inherited {
@@ -118,6 +120,22 @@ impl Inherited {
                     }
                 }
             }),
+            ("delegate_to", Value::Str(_)) => {
+                self.delegate = Some(value.clone());
+                Ok(())
+            }
+            ("delegate_to", _) => Err(Error::new(
+                value.origin.clone(),
+                "`delegate_to` must be a host name",
+            )),
+            ("run_once", Value::Bool(flag)) => {
+                self.run_once = *flag;
+                Ok(())
+            }
+            ("run_once", _) => Err(Error::new(
+                value.origin.clone(),
+                "`run_once` must be true or false",
+            )),
             ("vars", Value::Map(entries)) => match entries
                 .iter()
                 .find(|(name, _)| builtins::NAMES.contains(&name.as_str()))
@@ -168,6 +186,7 @@ pub struct Plan {
     pub project: Project,
     pub plays: Vec<PlayPlan>,
     pub encrypted: bool,
+    pub helpers: Vec<Destination>,
 }
 
 #[derive(Debug)]
@@ -189,6 +208,22 @@ pub struct HostPlan {
     pub users: Vec<String>,
     pub destination: Destination,
     pub vars: Map,
+    pub delegates: Vec<(usize, Delegate)>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Delegate {
+    Local,
+    Host(String),
+}
+
+impl HostPlan {
+    pub fn delegate(&self, step: &Step) -> Option<&Delegate> {
+        self.delegates
+            .iter()
+            .find(|(id, _)| *id == step.id)
+            .map(|(_, delegate)| delegate)
+    }
 }
 
 #[derive(Debug)]
@@ -239,7 +274,9 @@ pub struct Step {
     pub frames: Vec<Frame>,
     pub check_mode: Option<bool>,
     pub environment: Option<Node>,
-    pub delegate: bool,
+    pub delegate: Option<Node>,
+    pub run_once: bool,
+    pub id: usize,
     pub external: Option<External>,
     pub tags: Vec<String>,
     pub vars: Vec<Node>,
@@ -570,11 +607,34 @@ pub fn build(
             });
         }
     }
+    let mut helpers: Vec<Destination> = Vec::new();
+    for play in &plays {
+        for planned in &play.hosts {
+            for (_, delegate) in &planned.delegates {
+                let Delegate::Host(name) = delegate else {
+                    continue;
+                };
+                let known = plays
+                    .iter()
+                    .flat_map(|play| &play.hosts)
+                    .any(|planned| planned.host == *name)
+                    || helpers.iter().any(|helper| helper.name == *name);
+                if known {
+                    continue;
+                }
+                match destination::for_host(inventory, name) {
+                    Ok(destination) => helpers.push(destination),
+                    Err(message) => problems.add(message, Some(name)),
+                }
+            }
+        }
+    }
     if problems.is_empty() {
         Ok(Plan {
             project,
             plays,
             encrypted,
+            helpers,
         })
     } else {
         Err(problems)
@@ -733,6 +793,17 @@ fn play_plan(
                     });
                 }
                 Err(error) => problems.error(&error, None),
+            }
+        }
+    }
+    for (id, step) in steps.iter_mut().chain(handlers.iter_mut()).enumerate() {
+        step.id = id;
+        if let Some(node) = &step.delegate
+            && let Value::Str(target) = &node.value
+            && !ember_template::has_template(target)
+        {
+            for error in delegation(step, target, node) {
+                problems.error(&error, None);
             }
         }
     }
@@ -908,7 +979,9 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
         frames: inherited.frames.clone(),
         check_mode: None,
         environment: None,
-        delegate: false,
+        delegate: None,
+        run_once: false,
+        id: 0,
         external: None,
         tags: Vec::new(),
         vars: Vec::new(),
@@ -944,16 +1017,6 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
             "secret" => flag(value, "secret").map(|on| step.secret = on),
             "notify" => names(value).map(|found| step.notify = found),
             "listen" => Ok(()),
-            "delegate_to" => match &value.value {
-                Value::Str(target) if target == "localhost" || target == "127.0.0.1" => {
-                    step.delegate = true;
-                    Ok(())
-                }
-                _ => Err(Error::new(
-                    value.origin.clone(),
-                    "only `delegate_to: localhost` is supported for now",
-                )),
-            },
             _ => Err(not_yet(key, value)),
         };
         if let Err(error) = result {
@@ -1047,26 +1110,8 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
     step.check_mode = privilege.check_mode;
     step.tags = privilege.tags.clone();
     step.vars = privilege.vars.clone();
-    if let (true, Some(node)) = (step.delegate, task.keywords.get("delegate_to")) {
-        if step.run_as.is_some() {
-            errors.push(
-                Error::new(
-                    node.origin.clone(),
-                    "a task delegated to localhost runs as you, without `become`",
-                )
-                .hint("set `become: false` on the task"),
-            );
-        }
-        if CONTROLLER.contains(&task.module.as_str())
-            || crate::transfer::handles(&task.module)
-            || task.module == ember_modules::unpack::NAME
-        {
-            errors.push(Error::new(
-                node.origin.clone(),
-                format!("`{}` cannot be delegated to localhost yet", task.module),
-            ));
-        }
-    }
+    step.delegate = privilege.delegate.clone();
+    step.run_once = privilege.run_once;
     if let Some(own) = task.keywords.get("environment")
         && !ember_modules::command::RUNNERS.contains(&task.module.as_str())
     {
@@ -1282,6 +1327,7 @@ fn host_plan(
     let deferred = std::cell::Cell::new(false);
     let facts;
     let mut users: Vec<String> = Vec::new();
+    let mut delegates = Vec::new();
     {
         let templar = Templar::new(&vars).with_hosts(std::sync::Arc::clone(hostvars));
         templar.bind_shape("facts", ember_modules::facts::shape());
@@ -1307,6 +1353,12 @@ fn host_plan(
                 }
             };
             check_step(templar, step, &deferred, &mut report);
+            if let Some(node) = &step.delegate {
+                match delegate_of(templar, inventory, step, node) {
+                    Ok(delegate) => delegates.push((step.id, delegate)),
+                    Err(errors) => errors.into_iter().for_each(&mut report),
+                }
+            }
             if let Some(node) = &step.run_as {
                 templar.forget_shapes();
                 match templar.render(node) {
@@ -1351,7 +1403,94 @@ fn host_plan(
         users,
         destination,
         vars,
+        delegates,
     })
+}
+
+fn delegate_of(
+    templar: &Templar<'_>,
+    inventory: &Inventory,
+    step: &Step,
+    node: &Node,
+) -> Result<Delegate, Vec<Error>> {
+    templar.forget_shapes();
+    let rendered = templar.render(node).map_err(|error| vec![error])?;
+    let target = match rendered.map(|rendered| rendered.value) {
+        _ if templar.used_shapes() => {
+            return Err(vec![
+                Error::new(
+                    node.origin.clone(),
+                    "`delegate_to` must be known before the run",
+                )
+                .hint("it cannot depend on task results"),
+            ]);
+        }
+        Some(Value::Str(target)) => target,
+        _ => {
+            return Err(vec![Error::new(
+                node.origin.clone(),
+                "`delegate_to` must be a host name",
+            )]);
+        }
+    };
+    let templated = matches!(&node.value, Value::Str(raw) if ember_template::has_template(raw));
+    if templated {
+        let errors = delegation(step, &target, node);
+        if !errors.is_empty() {
+            return Err(errors);
+        }
+    }
+    if local(&target) {
+        return Ok(Delegate::Local);
+    }
+    if inventory.host(&target).is_some() {
+        return Ok(Delegate::Host(target));
+    }
+    let known: Vec<&str> = inventory.hosts().collect();
+    let error = Error::new(
+        node.origin.clone(),
+        format!("`{target}` in `delegate_to` is not a host in the inventory"),
+    );
+    Err(vec![match ember_model::closest(&target, &known) {
+        Some(near) => error.hint(format!("did you mean `{near}`?")),
+        None => error,
+    }])
+}
+
+fn local(target: &str) -> bool {
+    target == "localhost" || target == "127.0.0.1"
+}
+
+fn delegation(step: &Step, target: &str, node: &Node) -> Vec<Error> {
+    let mut errors = Vec::new();
+    if [ember_modules::reboot::NAME, META].contains(&step.module.as_str())
+        || step.external.is_some()
+    {
+        errors.push(Error::new(
+            node.origin.clone(),
+            format!("`{}` cannot be delegated yet", step.module),
+        ));
+    } else if local(target) {
+        if step.run_as.is_some() {
+            errors.push(
+                Error::new(
+                    node.origin.clone(),
+                    "a task delegated to localhost runs as you, without `become`",
+                )
+                .hint("set `become: false` on the task"),
+            );
+        }
+        if CONTROLLER.contains(&step.module.as_str())
+            || crate::transfer::handles(&step.module)
+            || step.module == ember_modules::unpack::NAME
+        {
+            errors.push(Error::new(
+                node.origin.clone(),
+                format!("`{}` cannot be delegated to localhost yet", step.module),
+            ));
+        }
+    }
+    errors
 }
 
 pub fn pattern_problem(what: &str, near: Option<&str>) -> String {

@@ -628,6 +628,62 @@ fn encrypted_values_open_with_the_project_key_only_when_running() {
 }
 
 #[test]
+fn delegated_tasks_use_the_other_host_and_run_once_shares_its_result() {
+    let site = Site::new(
+        "- hosts: one:two
+  tasks:
+    - shell: echo $PPID > {{ out }}/{{ inventory_hostname }}-own
+    - shell: echo $PPID > {{ out }}/{{ inventory_hostname }}-delegated
+      delegate_to: \"{{ 'thr' ~ 'ee' }}\"
+    - block:
+        - shell: echo {{ inventory_hostname }} >> {{ out }}/ran
+        - command: echo {{ inventory_hostname }}
+          register: once
+      run_once: true
+    - copy:
+        content: '{{ once.stdout }}'
+        dest: '{{ out }}/{{ inventory_hostname }}-once'
+",
+    );
+    write(
+        site.dir.path(),
+        "hosts.yml",
+        "all:\n  hosts:\n    one:\n    two:\n    three:\n",
+    );
+    let (ok, stdout, stderr) = site.run();
+    assert!(ok, "{stdout}{stderr}");
+    let read =
+        |name: &str| std::fs::read_to_string(site.dir.path().join("out").join(name)).unwrap();
+    assert_eq!(read("one-delegated"), read("two-delegated"));
+    assert_ne!(read("one-delegated"), read("one-own"));
+    assert_ne!(read("two-delegated"), read("two-own"));
+    assert_eq!(read("ran"), "one\n");
+    assert_eq!(read("one-once"), "one");
+    assert_eq!(read("two-once"), "one");
+    assert!(!stdout.contains("  three"), "{stdout}");
+    for (target, expected) in [
+        (
+            "thre",
+            "`thre` in `delegate_to` is not a host in the inventory\n  hint: did you mean `three`?",
+        ),
+        (
+            "'{{ found.stdout }}'",
+            "`delegate_to` must be known before the run",
+        ),
+    ] {
+        std::fs::write(
+            site.dir.path().join("site.yml"),
+            format!(
+                "- hosts: one\n  tasks:\n    - command: echo three\n      register: found\n    - command: echo\n      delegate_to: {target}\n"
+            ),
+        )
+        .unwrap();
+        let (ok, _, stderr) = site.run();
+        assert!(!ok && stderr.contains(expected), "{stderr}");
+    }
+}
+
+#[test]
 fn blocks_tasks_and_imports_bring_their_own_vars() {
     let site = Site::new(
         "- hosts: one
@@ -876,7 +932,8 @@ fn limit_and_tags_choose_hosts_and_tasks() {
     let (ok, stdout, stderr) = site.run_with(&["--limit", "!onee"]);
     assert!(!ok);
     assert!(
-        stderr.contains("`onee` in `--limit` matches no host or group\n  hint: did you mean `one`?"),
+        stderr
+            .contains("`onee` in `--limit` matches no host or group\n  hint: did you mean `one`?"),
         "{stdout}{stderr}"
     );
     let (ok, stdout, stderr) = site.run_with(&["--limit", "!o*"]);
@@ -935,8 +992,7 @@ fn delegation_is_checked_before_the_run() {
         dest: /tmp/x
       delegate_to: localhost
       become: false
-    - stat:
-        path: /
+    - reboot: {}
       delegate_to: two
 ",
     );
@@ -946,7 +1002,7 @@ fn delegation_is_checked_before_the_run() {
         "a task delegated to localhost runs as you, without `become`",
         "set `become: false` on the task",
         "`copy` cannot be delegated to localhost yet",
-        "only `delegate_to: localhost` is supported for now",
+        "`reboot` cannot be delegated yet",
     ] {
         assert!(err.contains(expected), "missing {expected:?} in:\n{err}");
     }

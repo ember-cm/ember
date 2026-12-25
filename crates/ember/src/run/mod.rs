@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use crate::connection::Agents;
-use crate::plan::{HostPlan, Plan, PlayPlan, Step};
+use crate::plan::{Delegate, HostPlan, Plan, PlayPlan, Step};
 use crate::report::{Ending, Finished, Report};
 use crate::show;
 
@@ -10,7 +10,7 @@ mod task;
 mod value;
 
 use host::{Host, connect, gather, review};
-use task::{lost_report, perform};
+use task::{Via, lost_report, perform};
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
@@ -36,7 +36,7 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<(), String>
             .map(|host| host.name.chars().count())
             .max()
             .unwrap_or(0),
-        single: hosts.len() == 1,
+        single: hosts.iter().filter(|host| !host.helper).count() == 1,
         total: plan
             .plays
             .iter()
@@ -197,6 +197,11 @@ fn finished(hosts: &[Host], closing: &[Option<String>]) -> Vec<Finished> {
     hosts
         .iter()
         .enumerate()
+        .filter(|(index, host)| {
+            !host.helper
+                || host.unreachable.is_some()
+                || closing.get(*index).is_some_and(Option::is_some)
+        })
         .map(|(index, host)| {
             let ending = if let Some(Some(error)) = closing.get(index) {
                 Ending::NotClosed(error.clone())
@@ -272,48 +277,147 @@ fn execute(
                 && batch.contains(&host.name.as_str())
                 && host.joins(step));
     }
-    let mut active: Vec<(&mut Host, &HostPlan)> = hosts
-        .iter_mut()
-        .filter(|host| {
+    let planned_of = |name: &str| play.hosts.iter().find(|planned| planned.host == name);
+    let mut chosen: Vec<(usize, &HostPlan)> = hosts
+        .iter()
+        .enumerate()
+        .filter(|(_, host)| {
             host.connection.is_some() && host.takes_part && batch.contains(&host.name.as_str())
         })
-        .filter(|host| index.is_none_or(|index| host.notified.contains(&index)))
-        .filter_map(|host| {
-            let planned = play
-                .hosts
-                .iter()
-                .find(|planned| planned.host == host.name)?;
-            Some((host, planned))
-        })
+        .filter(|(_, host)| index.is_none_or(|index| host.notified.contains(&index)))
+        .filter_map(|(at, host)| Some((at, planned_of(&host.name)?)))
         .collect();
-    if active.is_empty() {
+    let others: Vec<usize> = if step.run_once {
+        chosen.drain(1..).map(|(at, _)| at).collect()
+    } else {
+        Vec::new()
+    };
+    if chosen.is_empty() {
         return;
     }
-    let reports: Vec<Report> = std::thread::scope(|scope| {
-        let handles: Vec<_> = active
-            .iter_mut()
-            .map(|(host, planned)| {
-                let host: &mut Host = host;
-                let vars = &planned.vars;
-                let hostvars = &play.hostvars;
-                scope.spawn(move || perform(host, vars, hostvars, agents, step, options))
-            })
-            .collect();
-        handles
-            .into_iter()
-            .map(|handle| {
-                handle.join().unwrap_or_else(|_| {
-                    lost_report("", &step.title, "the task thread failed".to_owned())
-                })
-            })
-            .collect()
+    let elsewhere = chosen.iter().any(|(at, planned)| {
+        matches!(planned.delegate(step), Some(Delegate::Host(name))
+            if hosts.get(*at).is_some_and(|host| host.name != *name))
     });
+    let reports: Vec<Report> = if elsewhere {
+        chosen
+            .iter()
+            .map(|(at, planned)| delegated(hosts, *at, planned, play, step, agents, options))
+            .collect()
+    } else {
+        std::thread::scope(|scope| {
+            let handles: Vec<_> =
+                hosts
+                    .iter_mut()
+                    .enumerate()
+                    .filter_map(|(at, host)| {
+                        let (_, planned) = chosen.iter().find(|(chosen, _)| *chosen == at)?;
+                        let via = match planned.delegate(step) {
+                            Some(Delegate::Local) => Via::Local,
+                            _ => Via::Own,
+                        };
+                        let vars = &planned.vars;
+                        let hostvars = &play.hostvars;
+                        Some(scope.spawn(move || {
+                            perform(host, via, vars, hostvars, agents, step, options)
+                        }))
+                    })
+                    .collect();
+            handles
+                .into_iter()
+                .map(|handle| {
+                    handle.join().unwrap_or_else(|_| {
+                        lost_report("", &step.title, "the task thread failed".to_owned())
+                    })
+                })
+                .collect()
+        })
+    };
     let task = show::Task::of(step, &view.root, view.width, view.single);
     show::task(&task, &reports);
-    for ((host, _), report) in active.iter_mut().zip(reports) {
-        if let Some(message) = report.lost {
+    for ((at, _), report) in chosen.iter().zip(reports) {
+        if let (Some(message), Some(host)) = (report.lost, hosts.get_mut(*at)) {
             host.unreachable = Some(message);
             host.connection = None;
+        }
+    }
+    if let Some((first, _)) = chosen.first() {
+        share(hosts, *first, &others, step);
+    }
+}
+
+fn delegated(
+    hosts: &mut [Host],
+    at: usize,
+    planned: &HostPlan,
+    play: &PlayPlan,
+    step: &Step,
+    agents: &Agents,
+    options: Options,
+) -> Report {
+    let vars = &planned.vars;
+    let hostvars = &play.hostvars;
+    let target = match planned.delegate(step) {
+        Some(Delegate::Host(name)) => hosts.iter().position(|host| host.name == *name),
+        _ => None,
+    };
+    match (target, planned.delegate(step)) {
+        (Some(other), _) if other != at => match pair(hosts, at, other) {
+            Some((host, other)) => perform(
+                host,
+                Via::Other(other),
+                vars,
+                hostvars,
+                agents,
+                step,
+                options,
+            ),
+            None => lost_report(
+                &planned.host,
+                &step.title,
+                "the host to delegate to is gone".to_owned(),
+            ),
+        },
+        (_, Some(Delegate::Local)) => match hosts.get_mut(at) {
+            Some(host) => perform(host, Via::Local, vars, hostvars, agents, step, options),
+            None => lost_report(&planned.host, &step.title, "the host is gone".to_owned()),
+        },
+        _ => match hosts.get_mut(at) {
+            Some(host) => perform(host, Via::Own, vars, hostvars, agents, step, options),
+            None => lost_report(&planned.host, &step.title, "the host is gone".to_owned()),
+        },
+    }
+}
+
+fn pair(hosts: &mut [Host], first: usize, second: usize) -> Option<(&mut Host, &mut Host)> {
+    if first < second {
+        let (low, high) = hosts.split_at_mut(second);
+        Some((low.get_mut(first)?, high.first_mut()?))
+    } else if second < first {
+        let (low, high) = hosts.split_at_mut(first);
+        Some((high.first_mut()?, low.get_mut(second)?))
+    } else {
+        None
+    }
+}
+
+fn share(hosts: &mut [Host], first: usize, others: &[usize], step: &Step) {
+    let mut names = crate::plan::set_names(step);
+    names.extend(step.register.clone());
+    let Some(source) = hosts.get(first) else {
+        return;
+    };
+    let shared: Vec<_> = source
+        .registered
+        .iter()
+        .filter(|(name, _)| names.contains(name))
+        .cloned()
+        .collect();
+    for other in others {
+        if let Some(host) = hosts.get_mut(*other) {
+            for (name, registered) in &shared {
+                host.register(name, registered.clone());
+            }
         }
     }
 }

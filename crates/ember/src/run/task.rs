@@ -22,8 +22,15 @@ struct Item {
     facts: Vec<(String, Registered)>,
 }
 
+pub(super) enum Via<'a> {
+    Own,
+    Local,
+    Other(&'a mut Host),
+}
+
 pub(super) fn perform(
     host: &mut Host,
+    mut via: Via<'_>,
     vars: &Map,
     hostvars: &std::sync::Arc<ember_template::Hosts>,
     agents: &Agents,
@@ -76,11 +83,21 @@ pub(super) fn perform(
             Err(error) => Err(error.to_string()),
         },
     };
-    match user.and_then(|user| connection_for(host, user.as_deref(), agents)) {
+    let local = matches!(via, Via::Local);
+    let elsewhere = !matches!(via, Via::Own);
+    let connection = user.and_then(|user| match &mut via {
+        Via::Other(other) if other.connection.is_none() => Err(format!(
+            "cannot delegate to `{}`: it is not connected",
+            other.name
+        )),
+        Via::Other(other) => connection_for(other, user.as_deref(), agents),
+        _ => connection_for(host, user.as_deref(), agents),
+    });
+    match connection {
         Err(message) => items.push(Item::error(message, &step.origin)),
         Ok(connection) => {
             let mut session = ember_modules::Session::default();
-            let mut target = if step.delegate {
+            let mut target = if local {
                 Target::Local(&mut session)
             } else {
                 Target::Remote(connection)
@@ -120,7 +137,7 @@ pub(super) fn perform(
             .iter_mut()
             .filter(|item| item.status() == Status::Changed)
         {
-            let waited = if options.check || step.delegate {
+            let waited = if options.check || elsewhere {
                 Ok(0)
             } else {
                 reboot(host, agents, &templar, step, item)

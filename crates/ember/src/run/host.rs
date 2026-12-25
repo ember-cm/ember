@@ -48,6 +48,7 @@ pub(super) struct Host {
     pub(super) takes_part: bool,
     pub(super) left_out: bool,
     pub(super) halted: bool,
+    pub(super) helper: bool,
 }
 
 impl Host {
@@ -211,12 +212,17 @@ fn build_for(plan: &Plan, name: &str) -> Build {
 
 pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
     let mut destinations: Vec<&Destination> = Vec::new();
-    for planned in plan.plays.iter().flat_map(|play| &play.hosts) {
+    let planned = plan
+        .plays
+        .iter()
+        .flat_map(|play| &play.hosts)
+        .map(|planned| &planned.destination);
+    for destination in planned.chain(&plan.helpers) {
         if !destinations
             .iter()
-            .any(|known| known.name == planned.destination.name)
+            .any(|known| known.name == destination.name)
         {
-            destinations.push(&planned.destination);
+            destinations.push(destination);
         }
     }
     let started = Instant::now();
@@ -311,6 +317,10 @@ pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
             takes_part: true,
             left_out: false,
             halted: false,
+            helper: plan
+                .helpers
+                .iter()
+                .any(|helper| helper.name == destination.name),
         });
     }
     let reached = hosts
