@@ -28,6 +28,7 @@ services:
 
   systemd:
     build: ./systemd
+    restart: unless-stopped
     cap_add: [NET_ADMIN, SYS_ADMIN]
     security_opt: ["apparmor=unconfined"]
     cgroup: private

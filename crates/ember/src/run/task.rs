@@ -123,6 +123,34 @@ pub(super) fn perform(
             }
         }
     }
+    if step.module == ember_modules::reboot::NAME {
+        for item in items
+            .iter_mut()
+            .filter(|item| item.status() == Status::Changed)
+        {
+            let waited = if options.check || step.delegate {
+                Ok(0)
+            } else {
+                reboot(host, agents, &templar, step, item)
+            };
+            if let Value::Map(entries) = &mut item.result.value {
+                entries.shift_remove("boot");
+            }
+            match waited {
+                Ok(seconds) => {
+                    insert(&mut item.result, "rebooted", boolean(true, &step.origin));
+                    insert(
+                        &mut item.result,
+                        "elapsed",
+                        node(Value::Int(seconds), &step.origin),
+                    );
+                }
+                Err(message) => {
+                    lost.get_or_insert(message);
+                }
+            }
+        }
+    }
     if let Some(message) = lost {
         return lost_report(&host.name, &name, message);
     }
@@ -250,6 +278,31 @@ pub(super) fn perform(
         elapsed: started.elapsed(),
         sources,
     }
+}
+
+fn reboot(
+    host: &mut Host,
+    agents: &Agents,
+    templar: &Templar<'_>,
+    step: &Step,
+    item: &Item,
+) -> Result<i64, String> {
+    let Some(Value::Str(before)) = field(&item.result, "boot").cloned() else {
+        return Err("the agent did not say when the host started".to_owned());
+    };
+    let args = templar
+        .render(&step.args)
+        .map_err(|error| error.to_string())?
+        .ok_or("the reboot arguments are gone")?;
+    let args = ember_modules::reboot::from_node(&args).map_err(|error| error.message)?;
+    let started = Instant::now();
+    host.rebooted(
+        agents,
+        &before,
+        std::time::Duration::from_secs(args.reboot_timeout),
+    )?;
+    std::thread::sleep(std::time::Duration::from_secs(args.post_reboot_delay));
+    Ok(i64::try_from(started.elapsed().as_secs()).unwrap_or(i64::MAX))
 }
 
 pub(super) fn lost_report(host: &str, name: &str, message: String) -> Report {

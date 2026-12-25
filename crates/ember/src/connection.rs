@@ -133,29 +133,8 @@ impl Transport {
     fn command(&self, remote: &str) -> Command {
         match self {
             Self::Ssh(destination) => {
-                let dir = control_dir();
-                let _ = std::fs::DirBuilder::new()
-                    .recursive(true)
-                    .mode(0o700)
-                    .create(&dir);
-                let mut command = Command::new("ssh");
-                command
-                    .arg("-T")
-                    .args(["-o", "ControlMaster=auto"])
-                    .arg("-o")
-                    .arg(format!("ControlPath={}/%C", dir.display()))
-                    .args(["-o", "ControlPersist=60"]);
-                if let Some(user) = &destination.user {
-                    command.arg("-l").arg(user);
-                }
-                if let Some(port) = destination.port {
-                    command.arg("-p").arg(port.to_string());
-                }
-                command
-                    .args(&destination.options)
-                    .arg("--")
-                    .arg(&destination.host)
-                    .arg(remote);
+                let mut command = ssh(destination);
+                command.arg("--").arg(&destination.host).arg(remote);
                 command
             }
             Self::Local { env, .. } => {
@@ -167,6 +146,30 @@ impl Transport {
         }
     }
 
+    pub fn patient(&self, seconds: u64) -> Self {
+        match self {
+            Self::Ssh(destination) => {
+                let mut destination = destination.clone();
+                destination
+                    .options
+                    .extend(["-o".to_owned(), format!("ConnectTimeout={seconds}")]);
+                Self::Ssh(destination)
+            }
+            Self::Local { .. } => self.clone(),
+        }
+    }
+
+    pub fn end_shared(&self) {
+        if let Self::Ssh(destination) = self {
+            let _ = ssh(destination)
+                .args(["-O", "exit", "--", &destination.host])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status();
+        }
+    }
+
     fn name(&self) -> &str {
         match self {
             Self::Ssh(destination) if destination.name.is_empty() => &destination.host,
@@ -174,6 +177,29 @@ impl Transport {
             Self::Local { name, .. } => name,
         }
     }
+}
+
+fn ssh(destination: &Destination) -> Command {
+    let dir = control_dir();
+    let _ = std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&dir);
+    let mut command = Command::new("ssh");
+    command
+        .arg("-T")
+        .args(["-o", "ControlMaster=auto"])
+        .arg("-o")
+        .arg(format!("ControlPath={}/%C", dir.display()))
+        .args(["-o", "ControlPersist=60"]);
+    if let Some(user) = &destination.user {
+        command.arg("-l").arg(user);
+    }
+    if let Some(port) = destination.port {
+        command.arg("-p").arg(port.to_string());
+    }
+    command.args(&destination.options);
+    command
 }
 
 fn control_dir() -> PathBuf {

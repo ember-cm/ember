@@ -1,4 +1,4 @@
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use ember_model::{Node, Origin, Shape};
 use ember_protocol::{Data, Notice, Request};
@@ -95,6 +95,42 @@ impl Host {
         for connection in connections {
             let _ = connection.call(&Request::Forget);
         }
+    }
+
+    pub(super) fn rebooted(
+        &mut self,
+        agents: &Agents,
+        before: &str,
+        timeout: Duration,
+    ) -> Result<(), String> {
+        let _ = self.close();
+        let deadline = Instant::now() + timeout;
+        let transport = self.transport.patient(10);
+        let mut last = "it did not go down".to_owned();
+        while Instant::now() < deadline {
+            transport.end_shared();
+            std::thread::sleep(Duration::from_secs(2));
+            let mut connection = match Connection::open_as(&transport, agents, None, self.build) {
+                Ok(connection) => connection,
+                Err(error) => {
+                    last = error;
+                    continue;
+                }
+            };
+            match boot(&mut connection) {
+                Ok(boot) if boot != before => {
+                    self.connection = Some(connection);
+                    return Ok(());
+                }
+                Ok(_) => last = "it did not go down".to_owned(),
+                Err(error) => last = error,
+            }
+            let _ = connection.close();
+        }
+        Err(format!(
+            "the host did not come back within {} s after the reboot: {last}",
+            timeout.as_secs()
+        ))
     }
 
     pub(super) fn halt(&mut self) {
@@ -475,4 +511,28 @@ pub(super) fn connection_for<'a>(
         .find(|(known, _)| known == user)
         .map(|(_, connection)| connection)
         .ok_or_else(|| "the become agent is gone".to_owned())
+}
+
+fn boot(connection: &mut Connection) -> Result<String, String> {
+    let args = ember_modules::reboot::RebootArgs {
+        pre_reboot_delay: 0,
+        post_reboot_delay: 0,
+        reboot_timeout: 1,
+    };
+    let request = Request::Module {
+        name: ember_modules::reboot::NAME.to_owned(),
+        args: ember_protocol::to_body(&args).map_err(|error| error.to_string())?,
+        check: true,
+    };
+    let reply = connection
+        .call(&request)?
+        .map_err(|failure| failure.message)?;
+    let data = reply
+        .data
+        .unpack()
+        .map_err(|error| format!("the agent sent broken data: {error}"))?;
+    match data_field(&data, "boot") {
+        Some(Data::Str(boot)) => Ok(boot.clone()),
+        _ => Err("the agent did not say when the host started".to_owned()),
+    }
 }

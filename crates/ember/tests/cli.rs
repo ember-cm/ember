@@ -340,7 +340,7 @@ fn check_reports_every_problem_before_anything_runs() {
         "check_bad.yml:6:15: no handler answers to `restart`",
         "unknown module `comand`",
         "did you mean `command`?",
-        "check_bad.yml:9:9: module `reboot` is not available yet",
+        "check_bad.yml:9:9: module `lineinfile` is not available yet",
         "module `mysql.user` is external",
         "check_bad.yml:12:16: a value is undefined",
         "not defined: `missing`",
@@ -2882,6 +2882,37 @@ fn accounts_sources_blocks_and_drop_ins_reach_the_systemd_lab() {
     assert!(after.starts_with("lab-systemd\n"), "{after}");
     assert!(after.contains("no such user"), "{after}");
     assert!(!after.contains("ember-test.list"), "{after}");
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn reboot_waits_for_the_systemd_lab_to_come_back() {
+    let started = || lab_ssh("ember-systemd", "cut -d' ' -f22 /proc/1/stat");
+    let before = started();
+    let lab = LabSite::on(
+        "ember-systemd",
+        "- hosts: lab
+  become: true
+  tasks:
+    - reboot:
+        reboot_timeout: 120
+      register: restart
+    - assert:
+        that:
+          - restart.rebooted
+          - restart.elapsed >= 0
+          - restart.boot is not defined
+    - command: id -un
+      changed_when: false
+",
+    );
+    let (ok, out, err) = lab.run(&["--check"]);
+    assert!(ok, "{out}{err}");
+    assert_eq!(started(), before);
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("ok 2  changed 1"), "{out}");
+    assert_ne!(started(), before);
 }
 
 fn untimed(out: &str) -> String {

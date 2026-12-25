@@ -16,6 +16,7 @@ pub mod inspect;
 pub mod mount;
 pub mod pending;
 mod process;
+pub mod reboot;
 pub mod sources;
 pub mod system;
 pub mod systemd;
@@ -41,6 +42,7 @@ pub const AVAILABLE: &[&str] = &[
     inspect::FIND,
     system::SYSCTL,
     system::TIMEZONE,
+    reboot::NAME,
     fetch::NAME,
     unpack::NAME,
     accounts::USER,
@@ -53,7 +55,7 @@ pub const AVAILABLE: &[&str] = &[
     mount::NAME,
 ];
 
-pub const PLANNED: &[&str] = &["deb822_repository", "lineinfile", "reboot"];
+pub const PLANNED: &[&str] = &["deb822_repository", "lineinfile"];
 
 fn common() -> Vec<(&'static str, Shape)> {
     vec![
@@ -103,6 +105,7 @@ pub fn shape(name: &str) -> Shape {
             fields.extend([("user", Shape::Unknown), ("path", Shape::Unknown)])
         }
         system::HOSTNAME => fields.push(("name", Shape::Unknown)),
+        reboot::NAME => fields.extend([("rebooted", Shape::Unknown), ("elapsed", Shape::Unknown)]),
         mount::NAME => fields.extend([("path", Shape::Unknown), ("fstab", Shape::Unknown)]),
         block::NAME => fields.push(("path", Shape::Unknown)),
         web::NAME => fields.extend([
@@ -225,6 +228,7 @@ pub fn prepare(name: &str, args: &Node) -> Result<Vec<u8>, Error> {
         fetch::NAME => to_body(&fetch::from_node(args)?),
         unpack::NAME => to_body(&unpack::from_node(args)?),
         system::TIMEZONE => to_body(&system::timezone_args(args)?),
+        reboot::NAME => to_body(&reboot::from_node(args)?),
         inspect::STAT => to_body(&inspect::stat_args(args)?),
         inspect::SLURP => to_body(&inspect::slurp_args(args)?),
         inspect::FIND => to_body(&inspect::find_args(args)?),
@@ -372,6 +376,7 @@ fn run(name: &str, args: &[u8], overlay: Option<&mut file::Overlay>) -> Result<O
         systemd::NAME => systemd::run(&decode(args)?, overlay.is_some()),
         system::SYSCTL => system::sysctl(&decode(args)?, overlay.is_some()),
         system::TIMEZONE => system::timezone(&decode(args)?, overlay.is_some()),
+        reboot::NAME => reboot::run(&decode(args)?, overlay.is_some()),
         inspect::STAT => inspect::stat(&decode(args)?, overlay.as_deref()),
         fetch::NAME => settle(fetch::run(&decode(args)?, overlay)),
         unpack::NAME => unpack::run(&decode(args)?, overlay),
