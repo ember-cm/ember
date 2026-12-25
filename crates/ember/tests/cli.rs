@@ -3167,6 +3167,53 @@ fn kernel_modules_are_kept_loaded_at_boot() {
 
 #[test]
 #[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn locales_are_generated_and_removed() {
+    let _systemd = SYSTEMD_LAB
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let play = |state: &str| {
+        format!(
+            "- hosts: lab
+  become: true
+  tasks:
+    - locale.generate:
+        name: de_DE.UTF-8
+        state: {state}
+"
+        )
+    };
+    let lab = LabSite::on("ember-systemd", &play("present"));
+    with_lab_package(&lab, "locale");
+    let listed = || lab_ssh("ember-systemd", "locale -a").contains("de_DE.utf8");
+    assert!(!listed());
+    let (ok, out, err) = lab.run(&["--check"]);
+    assert!(ok && out.contains("changed 1"), "{out}{err}");
+    assert!(!listed());
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 1"), "{out}{err}");
+    assert!(listed());
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 0"), "{out}{err}");
+    write(lab.site.path(), "site.yml", &play("absent"));
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 1"), "{out}{err}");
+    assert!(!listed());
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 0"), "{out}{err}");
+    write(
+        lab.site.path(),
+        "site.yml",
+        &play("present").replace("de_DE.UTF-8", "xx_XX.UTF-8"),
+    );
+    let (ok, out, err) = lab.run(&[]);
+    assert!(
+        !ok && out.contains("is not listed in `/etc/locale.gen`"),
+        "{out}{err}"
+    );
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
 fn external_modules_run_on_the_host_within_their_capabilities() {
     let path = format!("/tmp/ember-probe-{}.conf", std::process::id());
     let lab = LabSite::new(&format!(

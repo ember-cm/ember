@@ -10,6 +10,7 @@ Ember is at an early stage and not usable yet.
 - [docker](modules/docker/README.md): Docker Compose projects
 - [cron](modules/cron/README.md): cron jobs and variables
 - [kernel](modules/kernel/README.md): kernel modules
+- [locale](modules/locale/README.md): generated locales
 
 ## Development
 
