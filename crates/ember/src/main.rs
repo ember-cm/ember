@@ -71,13 +71,13 @@ impl Select {
 enum SecretsAction {
     /// Make a new project key and write it to ember.yml, encrypted for these recipients
     Init {
-        /// An age recipient, such as `age1…` or one from age-plugin-yubikey
+        /// An age recipient: a post-quantum key such as `age1pq1…`, or one from age-plugin-yubikey
         #[arg(short, long = "recipient", required = true)]
         recipients: Vec<String>,
     },
     /// Show who can open the project key, or encrypt it again for exactly these recipients
     Recipients {
-        /// An age recipient, such as `age1…` or one from age-plugin-yubikey
+        /// An age recipient: a post-quantum key such as `age1pq1…`, or one from age-plugin-yubikey
         #[arg(short, long = "recipient")]
         recipients: Vec<String>,
     },
