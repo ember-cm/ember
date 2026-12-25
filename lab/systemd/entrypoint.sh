@@ -11,6 +11,7 @@ install -m 600 -o ops -g ops /state/lab_key.pub /home/ops/.ssh/authorized_keys
 passwd -l ops >/dev/null
 echo 'ops ALL=(ALL) NOPASSWD: ALL' > /etc/sudoers.d/ops
 chmod 440 /etc/sudoers.d/ops
+echo 'permit nopass ops' > /etc/doas.conf
 
 cat > /etc/ssh/sshd_config.d/lab.conf <<CONF
 PasswordAuthentication no

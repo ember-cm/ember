@@ -5567,3 +5567,59 @@ fn pip_installs_into_a_virtualenv() {
     assert!(!ok && out.contains("break_system_packages"), "{out}{err}");
     lab_ssh("ember-systemd", "sudo rm -rf /opt/ember-venv");
 }
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn become_works_with_doas_and_in_a_container_with_su() {
+    let _systemd = SYSTEMD_LAB
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let play = "- hosts: lab
+  tasks:
+    - command: id -un
+      register: me
+    - command: id -un
+      become: true
+      register: root
+    - command: id -un
+      become: true
+      become_user: nobody
+      register: nobody
+    - assert:
+        that:
+          - root.stdout == 'root'
+          - nobody.stdout == 'nobody'
+";
+    let lab = LabSite::on("ember-systemd", play);
+    let config = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../lab/.state/ssh_config")
+        .canonicalize()
+        .unwrap();
+    write(
+        lab.site.path(),
+        "host_vars/lab.yml",
+        &format!(
+            "connection:\n  host: ember-systemd\n  become: doas\n  ssh_options: [-F, '{}']\n",
+            config.display()
+        ),
+    );
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok, "{out}{err}");
+    write(
+        lab.site.path(),
+        "host_vars/lab.yml",
+        "connection: {type: docker, host: ember-lab-systemd-1, become: su}\n",
+    );
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok, "{out}{err}");
+    write(
+        lab.site.path(),
+        "host_vars/lab.yml",
+        "connection: {type: docker, host: ember-lab-systemd-1, user: ops, become: su}\n",
+    );
+    let (ok, out, err) = lab.run(&[]);
+    assert!(
+        !ok && out.contains("su can become `root` only when the connection's user is root"),
+        "{out}{err}"
+    );
+}

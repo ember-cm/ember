@@ -140,7 +140,8 @@ connection:
 | `user` | the login user |
 | `port` | the port, a number from 1 to 65535 |
 | `ssh_options` | a list of extra arguments for `ssh` |
-| `type` | `ssh` (the default) or `local` |
+| `become` | how `become` switches users: `sudo` (the default), `doas` or `su` |
+| `type` | `ssh` (the default), `local`, `docker` or `podman` |
 
 `connection` is a variable like any other, so it can be set for a group,
 merged from several layers and use templates. Its settings cannot be
@@ -148,7 +149,7 @@ secrets, because they become `ssh` arguments that other users can see in
 the process list.
 
 `type: local` runs on the controller as the current user, without `ssh`;
-the other settings are errors with it.
+the other settings except `become` are errors with it.
 
 ```yaml
 all:
@@ -157,8 +158,21 @@ all:
       connection: {type: local}
 ```
 
+`type: docker` and `type: podman` run in a container on the controller with
+`docker exec` or `podman exec`. `host` names the container, the inventory
+name when left out, and `user` is the user inside it; `port` and
+`ssh_options` are errors with them.
+
+```yaml
+all:
+  hosts:
+    app:
+      connection: {type: docker, host: app-1, become: su}
+```
+
 Settings from `~/.ssh/config` apply as usual: `ssh` reads them itself.
 
-`become: true` runs a task as root, or as `become_user`, with `sudo -n`.
-Only passwordless sudo works for now, and `sudo` is the only
-`become_method`.
+`become: true` runs a task as root, or as `become_user`, with `sudo -n`,
+or with `doas -n` or `su` when `connection.become` says so. Only switching
+without a password works for now; for `su`, that means the connection's
+user is root, as it often is in a container.

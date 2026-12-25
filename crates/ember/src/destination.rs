@@ -3,10 +3,10 @@ use ember_model::{Error, Node, Tag, Value};
 use ember_template::Templar;
 
 use crate::builtins;
-use crate::connection::{Destination, Via};
+use crate::connection::{Become, Destination, Via};
 
 pub const NAME: &str = "connection";
-const SETTINGS: &str = "the settings are host, user, port, ssh_options and type";
+const SETTINGS: &str = "the settings are host, user, port, ssh_options, become and type";
 
 pub fn for_host(inventory: &Inventory, host: &str) -> Result<Destination, String> {
     let mut scope = crate::scope::inventory_vars(inventory, host)?;
@@ -43,11 +43,11 @@ pub fn parse(host: &str, node: &Node) -> Result<Destination, Error> {
         host: host.to_owned(),
         ..Destination::default()
     };
-    let mut ssh_only = None;
+    let mut given = Vec::new();
     for (key, value) in entries {
         let path = format!("{NAME}.{key}");
-        if key != "type" && ssh_only.is_none() {
-            ssh_only = Some((path.clone(), value.origin.clone()));
+        if key != "type" {
+            given.push((key.as_str(), path.clone(), value.origin.clone()));
         }
         match key.as_str() {
             "host" => {
@@ -61,6 +61,20 @@ pub fn parse(host: &str, node: &Node) -> Result<Destination, Error> {
             }
             "user" => destination.user = Some(text(value, &path)?),
             "port" => destination.port = Some(port(value, &path)?),
+            "become" => {
+                destination.switch = match text(value, &path)?.as_str() {
+                    "sudo" => Become::Sudo,
+                    "doas" => Become::Doas,
+                    "su" => Become::Su,
+                    other => {
+                        return Err(Error::new(
+                            value.origin.clone(),
+                            format!("`{other}` is not a way to become another user"),
+                        )
+                        .hint("`connection.become` is sudo, doas or su"));
+                    }
+                };
+            }
             "ssh_options" => {
                 let Value::List(items) = &value.value else {
                     return Err(Error::new(
@@ -77,12 +91,14 @@ pub fn parse(host: &str, node: &Node) -> Result<Destination, Error> {
                 destination.via = match text(value, &path)?.as_str() {
                     "ssh" => Via::Ssh,
                     "local" => Via::Local,
+                    "docker" => Via::Docker,
+                    "podman" => Via::Podman,
                     other => {
                         return Err(Error::new(
                             value.origin.clone(),
                             format!("connection type `{other}` is not supported"),
                         )
-                        .hint("the connection types are ssh and local"));
+                        .hint("the connection types are ssh, local, docker and podman"));
                     }
                 };
             }
@@ -95,12 +111,34 @@ pub fn parse(host: &str, node: &Node) -> Result<Destination, Error> {
             }
         }
     }
-    if let (Via::Local, Some((path, origin))) = (destination.via, ssh_only) {
+    let (kept, hint): (&[&str], &str) = match destination.via {
+        Via::Ssh => return Ok(destination),
+        Via::Local => (
+            &["become"],
+            "a local connection runs on this machine as the current user",
+        ),
+        Via::Docker | Via::Podman => (
+            &["host", "user", "become"],
+            "a container connection takes `host`, the container's name, and `user`",
+        ),
+    };
+    if let Some((_, path, origin)) = given.into_iter().find(|(key, _, _)| !kept.contains(key)) {
+        let kind = match destination.via {
+            Via::Docker => "docker",
+            Via::Podman => "podman",
+            _ => "local",
+        };
         return Err(Error::new(
             origin,
-            format!("`{path}` has no effect with connection type local"),
+            format!("`{path}` has no effect with connection type {kind}"),
         )
-        .hint("a local connection runs on this machine as the current user"));
+        .hint(hint));
+    }
+    if destination.host.starts_with('-') {
+        return Err(Error::new(
+            node.origin.clone(),
+            format!("`{}` is not a container name", destination.host),
+        ));
     }
     Ok(destination)
 }
@@ -179,6 +217,19 @@ mod tests {
             parse("web", &node("{type: local}")).unwrap().via,
             super::Via::Local
         );
+        let container = parse("web", &node("{type: podman, host: web-1, user: app}")).unwrap();
+        assert_eq!(container.via, super::Via::Podman);
+        assert_eq!(container.host, "web-1");
+        assert_eq!(
+            parse("web", &node("{become: doas}")).unwrap().switch,
+            super::Become::Doas
+        );
+        assert!(
+            parse("web", &node("{become: pbrun}"))
+                .unwrap_err()
+                .to_string()
+                .contains("sudo, doas or su")
+        );
     }
 
     #[test]
@@ -196,7 +247,11 @@ mod tests {
         assert!(error("{port: 0}").contains("from 1 to 65535"));
         assert!(error("{ssh_options: -v}").contains("must be a list"));
         assert!(error("{ssh_options: [1]}").contains("must be text"));
-        assert!(error("{type: docker}").contains("`docker` is not supported"));
+        assert!(error("{type: lxc}").contains("`lxc` is not supported"));
+        assert!(
+            error("{type: docker, port: 22}")
+                .contains("`connection.port` has no effect with connection type docker")
+        );
         assert!(error("{type: local, user: x}").contains("`connection.user` has no effect"));
         assert!(error("{host: ''}").contains("is empty"));
         assert!(error("[a]").contains("must be a map"));

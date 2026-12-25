@@ -98,6 +98,42 @@ pub enum Via {
     #[default]
     Ssh,
     Local,
+    Docker,
+    Podman,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Become {
+    #[default]
+    Sudo,
+    Doas,
+    Su,
+}
+
+impl Become {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sudo => "sudo",
+            Self::Doas => "doas",
+            Self::Su => "su",
+        }
+    }
+
+    fn exec(self, user: &str) -> String {
+        match self {
+            Self::Sudo => format!("exec sudo -n -H -u {user} -- \"$f\""),
+            Self::Doas => format!("exec doas -n -u {user} -- \"$f\""),
+            Self::Su => format!("{SU_ROOT} exec su -s /bin/sh -c \"exec $f\" {user}"),
+        }
+    }
+
+    fn script(self, user: &str, body: &str) -> String {
+        match self {
+            Self::Sudo => format!("sudo -n -H -u {user} -- sh -c '{body}'"),
+            Self::Doas => format!("doas -n -u {user} -- sh -c '{body}'"),
+            Self::Su => format!("{SU_ROOT} su -s /bin/sh -c '{body}' {user}"),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -108,6 +144,7 @@ pub struct Destination {
     pub user: Option<String>,
     pub port: Option<u16>,
     pub options: Vec<String>,
+    pub switch: Become,
 }
 
 #[derive(Clone, Debug)]
@@ -116,6 +153,14 @@ pub enum Transport {
     Local {
         name: String,
         env: Vec<(String, String)>,
+        switch: Become,
+    },
+    Container {
+        name: String,
+        engine: &'static str,
+        container: String,
+        user: Option<String>,
+        switch: Become,
     },
 }
 
@@ -251,7 +296,34 @@ impl Transport {
             Via::Local => Self::Local {
                 name: destination.name,
                 env: Vec::new(),
+                switch: destination.switch,
             },
+            Via::Docker | Via::Podman => Self::Container {
+                name: destination.name,
+                engine: if destination.via == Via::Docker {
+                    "docker"
+                } else {
+                    "podman"
+                },
+                container: destination.host,
+                user: destination.user,
+                switch: destination.switch,
+            },
+        }
+    }
+
+    fn becomes(&self) -> Become {
+        match self {
+            Self::Ssh(destination, _) => destination.switch,
+            Self::Local { switch, .. } | Self::Container { switch, .. } => *switch,
+        }
+    }
+
+    fn program(&self) -> &str {
+        match self {
+            Self::Ssh(..) => "ssh",
+            Self::Local { .. } => "sh",
+            Self::Container { engine, .. } => engine,
         }
     }
 
@@ -268,6 +340,20 @@ impl Transport {
                 command.envs(env.iter().map(|(key, value)| (key, value)));
                 command
             }
+            Self::Container {
+                engine,
+                container,
+                user,
+                ..
+            } => {
+                let mut command = Command::new(engine);
+                command.args(["exec", "-i"]);
+                if let Some(user) = user {
+                    command.arg("--user").arg(user);
+                }
+                command.arg(container).args(["sh", "-c", remote]);
+                command
+            }
         }
     }
 
@@ -280,7 +366,7 @@ impl Transport {
                     .extend(["-o".to_owned(), format!("ConnectTimeout={seconds}")]);
                 Self::Ssh(destination, sharing.clone())
             }
-            Self::Local { .. } => self.clone(),
+            Self::Local { .. } | Self::Container { .. } => self.clone(),
         }
     }
 
@@ -299,7 +385,7 @@ impl Transport {
         match self {
             Self::Ssh(destination, _) if destination.name.is_empty() => &destination.host,
             Self::Ssh(destination, _) => &destination.name,
-            Self::Local { name, .. } => name,
+            Self::Local { name, .. } | Self::Container { name, .. } => name,
         }
     }
 }
@@ -338,6 +424,9 @@ fn control_dir() -> PathBuf {
 }
 
 const CACHE: &str = "${XDG_CACHE_HOME:-$HOME/.cache}/ember";
+const SU_ONLY_ROOT: &str = "su switches users only for root";
+const SU_ROOT: &str =
+    "[ \"$(id -u)\" = 0 ] || { echo su switches users only for root >&2; exit 3; };";
 const SHARED: &str = "/var/cache/ember";
 
 pub fn valid_user(name: &str) -> bool {
@@ -352,7 +441,7 @@ fn cache(user: Option<&str>) -> &'static str {
     if user.is_some() { SHARED } else { CACHE }
 }
 
-fn start_script(agents: &Agents, user: Option<&str>, build: Build) -> String {
+fn start_script(agents: &Agents, user: Option<&str>, method: Become, build: Build) -> String {
     let mut cases = String::new();
     for binary in agents.of(build) {
         let pattern = match binary.arch.as_str() {
@@ -363,37 +452,40 @@ fn start_script(agents: &Agents, user: Option<&str>, build: Build) -> String {
     }
     let dir = cache(user);
     let run = match user {
-        Some(user) => format!("sudo -n -H -u {user} -- \"$f\""),
-        None => "\"$f\"".to_owned(),
+        Some(user) => method.exec(user),
+        None => "exec \"$f\"".to_owned(),
     };
     format!(
         "sh -c 'a=$(uname -m); case $a in {cases}*) echo {UNSUPPORTED}$a; exit 3;; esac; \
-         f={dir}/agent-$h; if [ -x \"$f\" ]; then exec {run}; fi; echo {NEED}$a; exit 3'"
+         f={dir}/agent-$h; if [ -x \"$f\" ]; then {run}; fi; echo {NEED}$a; exit 3'"
     )
 }
 
-fn upload_script(hash: &str, user: Option<&str>) -> String {
+fn upload_script(hash: &str, user: Option<&str>, method: Become) -> String {
     match user {
         None => format!(
             "sh -c 'umask 077; d={CACHE}; mkdir -p \"$d\" && t=$(mktemp \"$d/.agent.XXXXXX\") && \
              {{ cat > \"$t\" && chmod 700 \"$t\" && mv -f \"$t\" \"$d/agent-{hash}\" || {{ rm -f \"$t\"; exit 1; }}; }}'"
         ),
-        Some(_) => format!(
-            "sudo -n -- sh -c 'umask 022; d={SHARED}; mkdir -p \"$d\" && chown 0:0 \"$d\" && chmod 755 \"$d\" && \
-             t=$(mktemp \"$d/.agent.XXXXXX\") && \
-             {{ cat > \"$t\" && chmod 755 \"$t\" && mv -f \"$t\" \"$d/agent-{hash}\" || {{ rm -f \"$t\"; exit 1; }}; }}'"
+        Some(_) => method.script(
+            "root",
+            &format!(
+                "umask 022; d={SHARED}; mkdir -p \"$d\" && chown 0:0 \"$d\" && chmod 755 \"$d\" && \
+                 t=$(mktemp \"$d/.agent.XXXXXX\") && \
+                 {{ cat > \"$t\" && chmod 755 \"$t\" && mv -f \"$t\" \"$d/agent-{hash}\" || {{ rm -f \"$t\"; exit 1; }}; }}"
+            ),
         ),
     }
 }
 
-fn file_upload_script(kind: &str, hash: &str, user: Option<&str>) -> String {
+fn file_upload_script(kind: &str, hash: &str, user: Option<&str>, method: Become) -> String {
     let store = format!(
         "umask 077; d={CACHE}/{kind}; mkdir -p \"$d\" && t=$(mktemp \"$d/.upload.XXXXXX\") && \
          {{ cat > \"$t\" && mv -f \"$t\" \"$d/{hash}\" || {{ rm -f \"$t\"; exit 1; }}; }}"
     );
     match user {
         None => format!("sh -c '{store}'"),
-        Some(user) => format!("sudo -n -H -u {user} -- sh -c '{store}'"),
+        Some(user) => method.script(user, &store),
     }
 }
 
@@ -483,7 +575,7 @@ impl Connection {
         let host = self.transport.name();
         let mut file = std::fs::File::open(path)
             .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
-        let script = file_upload_script(kind, hash, self.user.as_deref());
+        let script = file_upload_script(kind, hash, self.user.as_deref(), self.transport.becomes());
         let mut child = self
             .transport
             .command(&script)
@@ -491,7 +583,9 @@ impl Connection {
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|error| format!("{host}: cannot start ssh: {error}"))?;
+            .map_err(|error| {
+                format!("{host}: cannot start {}: {error}", self.transport.program())
+            })?;
         let errors = child.stderr.take().map(collect);
         let sent = child
             .stdin
@@ -633,12 +727,12 @@ fn start(
 ) -> Result<Start, String> {
     let host = transport.name().to_owned();
     let mut child = transport
-        .command(&start_script(agents, user, build))
+        .command(&start_script(agents, user, transport.becomes(), build))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| format!("{host}: cannot start ssh: {error}"))?;
+        .map_err(|error| format!("{host}: cannot start {}: {error}", transport.program()))?;
     let (Some(input), Some(mut output), Some(stderr)) =
         (child.stdin.take(), child.stdout.take(), child.stderr.take())
     else {
@@ -666,7 +760,7 @@ fn start(
             ));
         }
         if let Some(user) = user {
-            return Err(become_failure(&host, user, &errors));
+            return Err(become_failure(&host, user, transport.becomes(), &errors));
         }
         return Err(failure_message(
             &format!("{host}: the agent did not start"),
@@ -727,13 +821,31 @@ fn start(
     Ok(Start::Ready(Box::new(connection)))
 }
 
-fn become_failure(host: &str, user: &str, errors: &str) -> String {
-    if errors.contains("password is required") {
+fn become_failure(host: &str, user: &str, method: Become, errors: &str) -> String {
+    let name = method.name();
+    if errors.contains(SU_ONLY_ROOT) {
         return format!(
-            "{host}: sudo asks for a password to become `{user}`\n  hint: Ember uses passwordless sudo only for now"
+            "{host}: su can become `{user}` only when the connection's user is root\n  hint: set `connection.become` to sudo or doas, or connect as root"
         );
     }
-    failure_message(&format!("{host}: cannot become `{user}` with sudo"), errors)
+    let asks = [
+        "password is required",
+        "must be run from a terminal",
+        "Authentication failure",
+    ];
+    if asks.iter().any(|text| errors.contains(text)) {
+        let hint = match method {
+            Become::Su => "su works without a password only when the connection's user is root",
+            Become::Sudo | Become::Doas => {
+                "Ember becomes other users only without a password for now"
+            }
+        };
+        return format!("{host}: {name} asks for a password to become `{user}`\n  hint: {hint}");
+    }
+    failure_message(
+        &format!("{host}: cannot become `{user}` with {name}"),
+        errors,
+    )
 }
 
 fn upload(transport: &Transport, binary: &AgentBinary, user: Option<&str>) -> Result<(), String> {
@@ -747,12 +859,12 @@ fn upload(transport: &Transport, binary: &AgentBinary, user: Option<&str>) -> Re
         ));
     }
     let mut child = transport
-        .command(&upload_script(&binary.hash, user))
+        .command(&upload_script(&binary.hash, user, transport.becomes()))
         .stdin(Stdio::piped())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|error| format!("{host}: cannot start ssh: {error}"))?;
+        .map_err(|error| format!("{host}: cannot start {}: {error}", transport.program()))?;
     let errors = child.stderr.take().map(collect);
     let sent = child.stdin.take().map(|mut input| input.write_all(&bytes));
     let status = child
@@ -767,7 +879,7 @@ fn upload(transport: &Transport, binary: &AgentBinary, user: Option<&str>) -> Re
             _ => Ok(()),
         }
     } else if let Some(user) = user {
-        Err(become_failure(host, user, &errors))
+        Err(become_failure(host, user, transport.becomes(), &errors))
     } else {
         Err(failure_message(
             &format!("{host}: cannot store the agent in {CACHE}"),
@@ -778,7 +890,7 @@ fn upload(transport: &Transport, binary: &AgentBinary, user: Option<&str>) -> Re
 
 #[cfg(test)]
 mod tests {
-    use super::{Agents, Build, CACHE, Connection, Transport, start_script, upload_script};
+    use super::{Agents, Become, Build, CACHE, Connection, Transport, start_script, upload_script};
     use ember_modules::command;
     use ember_protocol::{Data, Request, to_body};
     use std::os::unix::fs::PermissionsExt;
@@ -828,6 +940,7 @@ mod tests {
                     "XDG_CACHE_HOME".to_owned(),
                     self.cache.path().to_string_lossy().into_owned(),
                 )],
+                switch: Become::Sudo,
             }
         }
 
@@ -867,10 +980,14 @@ mod tests {
     fn scripts_stay_on_one_line_without_characters_that_login_shells_treat_specially() {
         let agents = Lab::new().agents();
         for script in [
-            start_script(&agents, None, Build::Plain),
-            start_script(&agents, Some("www-data"), Build::Plain),
-            upload_script("abc", None),
-            upload_script("abc", Some("root")),
+            start_script(&agents, None, Become::Sudo, Build::Plain),
+            start_script(&agents, Some("www-data"), Become::Sudo, Build::Plain),
+            start_script(&agents, Some("www-data"), Become::Doas, Build::Plain),
+            start_script(&agents, Some("www-data"), Become::Su, Build::Plain),
+            upload_script("abc", None, Become::Sudo),
+            upload_script("abc", Some("root"), Become::Sudo),
+            upload_script("abc", Some("root"), Become::Doas),
+            upload_script("abc", Some("root"), Become::Su),
         ] {
             assert!(!script.contains('\n'), "{script}");
             assert!(!script.contains('!'), "{script}");
@@ -981,6 +1098,7 @@ mod tests {
                 "XDG_CACHE_HOME".to_owned(),
                 "/proc/ember-cannot-write".to_owned(),
             )],
+            switch: Become::Sudo,
         };
         let error = Connection::open(&transport, &lab.agents()).unwrap_err();
         assert!(
