@@ -152,6 +152,7 @@ fn run_batch(
     let started = connected(hosts, batch);
     gather(play, batch, hosts, view);
     for step in &play.steps {
+        let before = connected(hosts, batch);
         if step.flush {
             flush(play, batch, hosts, agents, options, view);
         } else {
@@ -159,7 +160,8 @@ fn run_batch(
             show::progress(step, *count, view.total);
             execute(play, batch, step, hosts, agents, options, view);
         }
-        if play.any_errors_fatal && connected(hosts, batch) < started {
+        let now = connected(hosts, batch);
+        if play.any_errors_fatal && now < started || step.fatal && now < before {
             return false;
         }
     }

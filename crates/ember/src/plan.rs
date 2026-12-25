@@ -12,7 +12,7 @@ use crate::project::Project;
 use crate::report;
 use crate::{builtins, destination, scope};
 
-const NOT_YET: &[&str] = &["any_errors_fatal"];
+const NOT_YET: &[&str] = &["strategy"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
@@ -51,6 +51,7 @@ pub struct Inherited {
     vars: Vec<Node>,
     delegate: Option<Node>,
     run_once: bool,
+    fatal: bool,
 }
 
 impl Inherited {
@@ -127,6 +128,14 @@ impl Inherited {
             ("delegate_to", _) => Err(Error::new(
                 value.origin.clone(),
                 "`delegate_to` must be a host name",
+            )),
+            ("any_errors_fatal", Value::Bool(flag)) => {
+                self.fatal = *flag;
+                Ok(())
+            }
+            ("any_errors_fatal", _) => Err(Error::new(
+                value.origin.clone(),
+                "`any_errors_fatal` must be true or false",
             )),
             ("run_once", Value::Bool(flag)) => {
                 self.run_once = *flag;
@@ -276,6 +285,7 @@ pub struct Step {
     pub environment: Option<Node>,
     pub delegate: Option<Node>,
     pub run_once: bool,
+    pub fatal: bool,
     pub id: usize,
     pub external: Option<External>,
     pub tags: Vec<String>,
@@ -981,6 +991,7 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
         environment: None,
         delegate: None,
         run_once: false,
+        fatal: false,
         id: 0,
         external: None,
         tags: Vec::new(),
@@ -1112,6 +1123,7 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
     step.vars = privilege.vars.clone();
     step.delegate = privilege.delegate.clone();
     step.run_once = privilege.run_once;
+    step.fatal = privilege.fatal;
     if let Some(own) = task.keywords.get("environment")
         && !ember_modules::command::RUNNERS.contains(&task.module.as_str())
     {

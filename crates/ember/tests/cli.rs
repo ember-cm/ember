@@ -835,6 +835,32 @@ fn serial_runs_the_play_batch_by_batch_and_failures_stop_the_rest() {
     );
     let (made, _) = failing("");
     assert_eq!(made, ["two"]);
+    for (rescue, expected) in [
+        ("", Vec::<String>::new()),
+        (
+            "      rescue:\n        - command: 'true'\n",
+            vec!["one".to_owned(), "two".to_owned()],
+        ),
+    ] {
+        std::fs::remove_dir_all(site.dir.path().join("out")).unwrap();
+        std::fs::create_dir(site.dir.path().join("out")).unwrap();
+        std::fs::write(
+            site.dir.path().join("site.yml"),
+            format!(
+                "- hosts: all
+  tasks:
+    - block:
+        - shell: test {{{{ inventory_hostname }}}} != one
+{rescue}      any_errors_fatal: true
+    - command:
+        argv: [touch, '{{{{ out }}}}/{{{{ inventory_hostname }}}}']
+"
+            ),
+        )
+        .unwrap();
+        let (_, stdout, stderr) = site.run();
+        assert_eq!(site.made(), expected, "{stdout}{stderr}");
+    }
     std::fs::write(
         site.dir.path().join("site.yml"),
         "- hosts: all
