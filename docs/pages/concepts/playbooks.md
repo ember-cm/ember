@@ -381,6 +381,17 @@ inside.
 A tag given to `--tags` or `--skip-tags` that no task has is an error.
 `meta: flush_handlers` always runs.
 
+## Starting later and stepping
+
+`--start-at-task NAME` leaves out every task before the first one named
+`NAME`, across all plays; earlier plays without it are left out whole. The
+name is the task's `name` as written, and a name that no task has is an
+error. Variables that the left-out tasks would register are missing, so a
+later task that reads them fails.
+
+`ember run --step` asks before each task: `y` runs it, `n` leaves it out,
+and `c` runs it and the rest without asking again.
+
 ## delegate_to and run_once
 
 `delegate_to` runs a task on another host from the inventory, or on the
