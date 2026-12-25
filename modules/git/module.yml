@@ -1,0 +1,26 @@
+package: git
+version: 0.1.0
+interface: 1
+modules:
+  repo:
+    args:
+      repo: str
+      dest: path
+      version: {type: str, optional: true}
+      remote: {type: str, default: origin}
+      update: {type: bool, default: true}
+      force: {type: bool, default: false}
+      depth: {type: int, optional: true}
+      recursive: {type: bool, default: false}
+    result:
+      before: str
+      after: str
+      remote_url_changed: bool
+    capabilities:
+      read: ["{dest}/.git/HEAD"]
+      run: [git]
+      run_while_checking:
+        - git ls-remote
+        - "git -C {dest} rev-parse"
+        - "git -C {dest} status"
+        - "git -C {dest} remote get-url"

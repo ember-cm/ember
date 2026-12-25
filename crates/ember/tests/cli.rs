@@ -3325,6 +3325,87 @@ fn known_hosts_are_found_by_openssh() {
 
 #[test]
 #[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn git_checkouts_follow_branches_and_tags() {
+    let _systemd = SYSTEMD_LAB
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let commit = |text: &str| {
+        lab_ssh(
+            "ember-systemd",
+            &format!(
+                "cd /tmp/ember-work && echo {text} > file && git add file && git -c user.name=lab -c user.email=lab@example.org commit -qm {text} && git push -q origin HEAD:main --tags 2>&1"
+            ),
+        )
+    };
+    lab_ssh(
+        "ember-systemd",
+        "rm -rf /tmp/ember-src.git /tmp/ember-work /tmp/ember-checkout && git init -q --bare -b main /tmp/ember-src.git && git clone -q /tmp/ember-src.git /tmp/ember-work 2>/dev/null; cd /tmp/ember-work && git checkout -q -b main",
+    );
+    commit("one");
+    lab_ssh(
+        "ember-systemd",
+        "cd /tmp/ember-work && git tag v1 && git push -q origin v1",
+    );
+    let play = |version: &str, force: bool| {
+        format!(
+            "- hosts: lab
+  tasks:
+    - git.repo:
+        repo: /tmp/ember-src.git
+        dest: /tmp/ember-checkout
+        version: {version}
+        force: {force}
+      register: checkout
+    - debug:
+        msg: '{{{{ checkout.before }}}} -> {{{{ checkout.after }}}}'
+"
+        )
+    };
+    let content = || lab_ssh("ember-systemd", "cat /tmp/ember-checkout/file");
+    let lab = LabSite::on("ember-systemd", &play("main", false));
+    with_lab_package(&lab, "git");
+    let (ok, out, err) = lab.run(&["--check"]);
+    assert!(ok && out.contains("changed 1"), "{out}{err}");
+    assert!(content().contains("No such file"));
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 1"), "{out}{err}");
+    assert_eq!(content(), "one\n");
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 0"), "{out}{err}");
+    commit("two");
+    let (ok, out, err) = lab.run(&["--check"]);
+    assert!(ok && out.contains("changed 1"), "{out}{err}");
+    assert_eq!(content(), "one\n");
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 1"), "{out}{err}");
+    assert_eq!(content(), "two\n");
+    assert_eq!(
+        lab_ssh(
+            "ember-systemd",
+            "git -C /tmp/ember-checkout rev-parse --abbrev-ref HEAD"
+        ),
+        "main\n"
+    );
+    write(lab.site.path(), "site.yml", &play("v1", false));
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 1"), "{out}{err}");
+    assert_eq!(content(), "one\n");
+    lab_ssh("ember-systemd", "echo local > /tmp/ember-checkout/file");
+    write(lab.site.path(), "site.yml", &play("main", false));
+    let (ok, out, err) = lab.run(&[]);
+    assert!(!ok && out.contains("has local changes"), "{out}{err}");
+    write(lab.site.path(), "site.yml", &play("main", true));
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 1"), "{out}{err}");
+    assert_eq!(content(), "two\n");
+    lab_ssh(
+        "ember-systemd",
+        "rm -rf /tmp/ember-src.git /tmp/ember-work /tmp/ember-checkout",
+    );
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
 fn external_modules_run_on_the_host_within_their_capabilities() {
     let path = format!("/tmp/ember-probe-{}.conf", std::process::id());
     let lab = LabSite::new(&format!(
