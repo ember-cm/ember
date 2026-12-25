@@ -724,6 +724,23 @@ fn serial_runs_the_play_batch_by_batch_and_failures_stop_the_rest() {
     assert_eq!(made, ["two"]);
     std::fs::write(
         site.dir.path().join("site.yml"),
+        "- hosts: all
+  tasks:
+    - shell: test {{ inventory_hostname }} != one
+- hosts: all
+  serial: 1
+  tasks:
+    - command:
+        argv: [touch, '{{ out }}/later-{{ inventory_hostname }}']
+",
+    )
+    .unwrap();
+    let (ok, stdout, _) = site.run();
+    assert!(!ok);
+    assert!(!stdout.contains("batch "), "{stdout}");
+    assert!(site.made().contains(&"later-two".to_owned()), "{stdout}");
+    std::fs::write(
+        site.dir.path().join("site.yml"),
         "- hosts: all\n  serial: 0%\n  tasks:\n    - command: echo\n",
     )
     .unwrap();

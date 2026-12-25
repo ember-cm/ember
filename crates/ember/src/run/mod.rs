@@ -99,6 +99,11 @@ fn pass(plan: &Plan, hosts: &mut [Host], agents: &Agents, options: Options, view
             .hosts
             .iter()
             .map(|planned| planned.host.as_str())
+            .filter(|name| {
+                hosts
+                    .iter()
+                    .any(|host| host.name == *name && host.connection.is_some())
+            })
             .collect();
         let batches: Vec<&[&str]> = names.chunks(play.batch.max(1)).collect();
         for (number, batch) in batches.iter().enumerate() {
