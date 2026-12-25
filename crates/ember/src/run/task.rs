@@ -97,22 +97,9 @@ pub(super) fn perform(
                         ..
                     })) => {
                         let secret = step.secret || tag.is_some();
-                        for (index, value) in values.iter().enumerate() {
-                            templar.bind(&step.loop_var, value, secret);
-                            if let Some(index_var) = &step.index_var {
-                                templar.bind(index_var, &plan::int(index, &step.origin), false);
-                            }
-                            match run_item(&templar, step, connection, options) {
-                                Ok(mut item) => {
-                                    item.entry.label = Some(label(&templar, step, value, secret));
-                                    insert(&mut item.result, &step.loop_var, value.clone());
-                                    items.push(item);
-                                }
-                                Err(message) => {
-                                    lost = Some(message);
-                                    break;
-                                }
-                            }
+                        match loop_items(&templar, step, &values, secret, connection, options) {
+                            Ok(done) => items = done,
+                            Err(message) => lost = Some(message),
                         }
                     }
                     Ok(Some(other)) => items.push(Item::error(
@@ -378,6 +365,20 @@ impl Target<'_> {
         }
     }
 
+    fn send(&mut self, request: &Request) -> Result<u32, String> {
+        match self {
+            Self::Remote(connection) => connection.send(request),
+            Self::Local(_) => Err("requests to localhost are not queued".to_owned()),
+        }
+    }
+
+    fn answer(&mut self, id: u32) -> Result<Result<Reply, Refused>, String> {
+        match self {
+            Self::Remote(connection) => connection.answer(id),
+            Self::Local(_) => Err("requests to localhost are not queued".to_owned()),
+        }
+    }
+
     fn upload_file(&mut self, hash: &str, path: &std::path::Path) -> Result<(), String> {
         match self {
             Self::Remote(connection) => connection.upload_file(hash, path),
@@ -463,40 +464,163 @@ fn attempt(
     connection: &mut Target<'_>,
     options: Options,
 ) -> Result<Item, String> {
+    match prepare(templar, step, connection, options)? {
+        Prepared::Done(item) => Ok(*item),
+        Prepared::Ready(outgoing) => {
+            let answer = connection.call(&outgoing.request)?;
+            complete(templar, step, connection, options, *outgoing, answer)
+        }
+    }
+}
+
+const IN_FLIGHT: usize = 32 * 1024;
+
+fn loop_items(
+    templar: &Templar<'_>,
+    step: &Step,
+    values: &[Node],
+    secret: bool,
+    target: &mut Target<'_>,
+    options: Options,
+) -> Result<Vec<Item>, String> {
+    let bind = |index: usize| {
+        let value = values.get(index)?;
+        templar.bind(&step.loop_var, value, secret);
+        if let Some(index_var) = &step.index_var {
+            templar.bind(index_var, &plan::int(index, &step.origin), false);
+        }
+        Some(value)
+    };
+    let finish = |mut item: Item, value: &Node| {
+        item.entry.label = Some(label(templar, step, value, secret));
+        insert(&mut item.result, &step.loop_var, value.clone());
+        item
+    };
+    let completion = |index: usize,
+                      answer: Result<Reply, Refused>,
+                      outgoing: Outgoing,
+                      target: &mut Target<'_>|
+     -> Result<Item, String> {
+        let value = bind(index).ok_or("a loop item is gone")?;
+        let item = complete(templar, step, target, options, outgoing, answer)?;
+        Ok(finish(item, value))
+    };
+    let mut items: Vec<Option<Item>> = values.iter().map(|_| None).collect();
+    let pipelined =
+        step.until.is_empty() && step.external.is_none() && matches!(target, Target::Remote(_));
+    let mut waiting: Vec<(usize, Box<Outgoing>, u32)> = Vec::new();
+    let mut in_flight = 0;
+    for index in 0..values.len() {
+        let Some(value) = bind(index) else { break };
+        let outgoing = if pipelined {
+            match prepare(templar, step, target, options)? {
+                Prepared::Done(item) => Err(*item),
+                Prepared::Ready(outgoing) => Ok(outgoing),
+            }
+        } else {
+            Err(run_item(templar, step, target, options)?)
+        };
+        let outgoing = match outgoing {
+            Ok(outgoing) => outgoing,
+            Err(item) => {
+                if let Some(slot) = items.get_mut(index) {
+                    *slot = Some(finish(item, value));
+                }
+                continue;
+            }
+        };
+        let size = match &outgoing.request {
+            Request::Module { args, .. } => args.len(),
+            _ => 0,
+        };
+        if in_flight + size > IN_FLIGHT {
+            drain(&mut waiting, &mut items, target, &completion)?;
+            in_flight = 0;
+        }
+        let id = target.send(&outgoing.request)?;
+        in_flight += size;
+        waiting.push((index, outgoing, id));
+    }
+    drain(&mut waiting, &mut items, target, &completion)?;
+    Ok(items.into_iter().flatten().collect())
+}
+
+type Completion<'a> =
+    dyn Fn(usize, Result<Reply, Refused>, Outgoing, &mut Target<'_>) -> Result<Item, String> + 'a;
+
+fn drain(
+    waiting: &mut Vec<(usize, Box<Outgoing>, u32)>,
+    items: &mut [Option<Item>],
+    target: &mut Target<'_>,
+    completion: &Completion<'_>,
+) -> Result<(), String> {
+    let mut answers = Vec::with_capacity(waiting.len());
+    for (_, _, id) in waiting.iter() {
+        answers.push(target.answer(*id)?);
+    }
+    for ((index, outgoing, _), answer) in waiting.drain(..).zip(answers) {
+        let item = completion(index, answer, *outgoing, target)?;
+        if let Some(slot) = items.get_mut(index) {
+            *slot = Some(item);
+        }
+    }
+    Ok(())
+}
+
+enum Prepared {
+    Done(Box<Item>),
+    Ready(Box<Outgoing>),
+}
+
+struct Outgoing {
+    request: Request,
+    args: Node,
+    transfer: Option<crate::transfer::Prepared>,
+    archive: Option<crate::transfer::Archive>,
+}
+
+fn prepare(
+    templar: &Templar<'_>,
+    step: &Step,
+    connection: &mut Target<'_>,
+    options: Options,
+) -> Result<Prepared, String> {
+    let done = |item| Ok(Prepared::Done(Box::new(item)));
     templar.forget_shapes();
     for condition in &step.when {
         match templar.condition(condition) {
-            _ if templar.used_shapes() => return Ok(reads_unknown(templar, step)),
+            _ if templar.used_shapes() => return done(reads_unknown(templar, step)),
             Ok((true, _)) => {}
             Ok((false, _)) => {
                 let skip = Skip::Condition(condition_of(condition));
-                return Ok(Item::skipped(skip, &step.origin));
+                return done(Item::skipped(skip, &step.origin));
             }
-            Err(error) => return Ok(Item::error(error.to_string(), &step.origin)),
+            Err(error) => return done(Item::error(error.to_string(), &step.origin)),
         }
     }
     if step.module == plan::SET_FACT {
-        return Ok(set_facts(templar, step));
+        return done(set_facts(templar, step));
     }
     if [plan::ASSERT, plan::DEBUG, plan::FAIL].contains(&step.module.as_str()) {
         let item = action(templar, step);
         if templar.used_shapes() {
-            return Ok(reads_unknown(templar, step));
+            return done(reads_unknown(templar, step));
         }
-        return Ok(item);
+        return done(item);
     }
     let args = match templar.render(&step.args) {
-        _ if templar.used_shapes() => return Ok(reads_unknown(templar, step)),
+        _ if templar.used_shapes() => return done(reads_unknown(templar, step)),
         Ok(rendered) => rendered.unwrap_or_else(|| plan::empty(&step.args.origin)),
-        Err(error) => return Ok(Item::error(error.to_string(), &step.origin)),
+        Err(error) => return done(Item::error(error.to_string(), &step.origin)),
     };
     if let Some(external) = &step.external {
-        return run_external(templar, step, external, &args, connection, options);
+        return run_external(templar, step, external, &args, connection, options)
+            .map(|item| Prepared::Done(Box::new(item)));
     }
     let transfer = if crate::transfer::handles(&step.module) {
         match crate::transfer::prepare(templar, step, &args, options.diff) {
             Ok(prepared) => Some(prepared),
-            Err(error) => return Ok(Item::error(error.to_string(), &step.origin)),
+            Err(error) => return done(Item::error(error.to_string(), &step.origin)),
         }
     } else {
         None
@@ -504,7 +628,7 @@ fn attempt(
     let archive = if step.module == ember_modules::unpack::NAME {
         match crate::transfer::archive(step, &args) {
             Ok(archive) => archive,
-            Err(message) => return Ok(Item::error(message, &step.origin)),
+            Err(message) => return done(Item::error(message, &step.origin)),
         }
     } else {
         None
@@ -531,16 +655,38 @@ fn attempt(
     };
     let bytes = match bytes {
         Ok(bytes) => bytes,
-        Err(message) => return Ok(Item::error(message, &step.origin)),
+        Err(message) => return done(Item::error(message, &step.origin)),
     };
-    let mut request = Request::Module {
-        name: name.to_owned(),
-        args: bytes,
-        check: options.check,
-    };
+    Ok(Prepared::Ready(Box::new(Outgoing {
+        request: Request::Module {
+            name: name.to_owned(),
+            args: bytes,
+            check: options.check,
+        },
+        args,
+        transfer,
+        archive,
+    })))
+}
+
+fn complete(
+    templar: &Templar<'_>,
+    step: &Step,
+    connection: &mut Target<'_>,
+    options: Options,
+    outgoing: Outgoing,
+    answer: Result<Reply, Refused>,
+) -> Result<Item, String> {
+    let Outgoing {
+        mut request,
+        args,
+        transfer,
+        archive,
+    } = outgoing;
+    let mut answer = answer;
     let mut uploaded = false;
     let (reply, mut data) = loop {
-        let reply = match connection.call(&request)? {
+        let reply = match answer {
             Ok(reply) => reply,
             Err(failure) => return Ok(Item::error(failure.message, &step.origin)),
         };
@@ -556,6 +702,7 @@ fn attempt(
                         return Ok(Item::error(message, &step.origin));
                     }
                     uploaded = true;
+                    answer = connection.call(&request)?;
                     continue;
                 }
                 _ => return Err("the agent asked for the archive twice".to_owned()),
@@ -567,10 +714,11 @@ fn attempt(
                 let mut full = prepared.args.clone();
                 full.content = Some(prepared.content.clone());
                 request = Request::Module {
-                    name: name.to_owned(),
+                    name: ember_modules::copy::NAME.to_owned(),
                     args: ember_protocol::to_body(&full).map_err(|error| error.to_string())?,
                     check: options.check,
                 };
+                answer = connection.call(&request)?;
             }
             (_, true) => return Err("the agent asked for content twice".to_owned()),
             (_, false) => break (reply, data),

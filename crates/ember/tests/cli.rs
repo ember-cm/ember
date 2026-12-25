@@ -628,6 +628,50 @@ fn encrypted_values_open_with_the_project_key_only_when_running() {
 }
 
 #[test]
+fn loop_items_are_sent_together_and_keep_their_order() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - copy:
+        content: \"{{ item }} {{ range(1500) | join(',') }}\"
+        dest: '{{ out }}/{{ item }}'
+      loop: '{{ range(12) | list }}'
+      when: item != 3
+      changed_when: item != 5
+      register: copied
+    - assert:
+        that:
+          - copied.results | length == 12
+          - copied.results[3].skipped
+          - not copied.results[5].changed
+          - copied.results | map(attribute='item') | list == range(12) | list
+",
+    );
+    let (ok, stdout, stderr) = site.run();
+    assert!(ok, "{stdout}{stderr}");
+    let mut made = site.made();
+    made.sort_by_key(|name| name.parse::<u32>().unwrap());
+    assert_eq!(
+        made,
+        ["0", "1", "2", "4", "5", "6", "7", "8", "9", "10", "11"]
+    );
+    for name in &made {
+        let text = std::fs::read_to_string(site.dir.path().join("out").join(name)).unwrap();
+        assert!(text.starts_with(&format!("{name} 0,1,2,")), "{name}");
+    }
+    std::fs::write(
+        site.dir.path().join("site.yml"),
+        std::fs::read_to_string(site.dir.path().join("site.yml"))
+            .unwrap()
+            .replace("      changed_when: item != 5\n", ""),
+    )
+    .unwrap();
+    let (ok, stdout, stderr) = site.run();
+    assert!(ok, "{stdout}{stderr}");
+    assert!(stdout.contains("changed 0"), "{stdout}");
+}
+
+#[test]
 fn serial_runs_the_play_batch_by_batch_and_failures_stop_the_rest() {
     let site = Site::new(
         "- hosts: all

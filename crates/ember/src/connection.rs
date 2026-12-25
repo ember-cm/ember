@@ -390,6 +390,11 @@ impl Connection {
     }
 
     pub fn call(&mut self, request: &Request) -> Result<Result<Reply, Failure>, String> {
+        let id = self.send(request)?;
+        self.answer(id)
+    }
+
+    pub fn send(&mut self, request: &Request) -> Result<u32, String> {
         self.next = self.next.wrapping_add(1).max(1);
         let id = self.next;
         let body = to_body(request).map_err(|error| error.to_string())?;
@@ -403,6 +408,10 @@ impl Connection {
             .write_all(&bytes)
             .and_then(|()| self.input.flush())
             .map_err(|error| self.lost(&format!("cannot send to the agent: {error}")))?;
+        Ok(id)
+    }
+
+    pub fn answer(&mut self, id: u32) -> Result<Result<Reply, Failure>, String> {
         let frame = self.receive()?;
         if frame.request != id {
             return Err(self.lost(&format!(
