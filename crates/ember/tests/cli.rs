@@ -2341,6 +2341,9 @@ fn check_reports_missing_hostvars_and_keeps_secrets() {
     }
 }
 
+static SYSTEMD_LAB: std::sync::RwLock<()> = std::sync::RwLock::new(());
+static FAKE_DOCKER: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 struct LabSite {
     agents: tempfile::TempDir,
     site: tempfile::TempDir,
@@ -2526,6 +2529,9 @@ fn compose_play(images: &[&str], state: &str, restart: bool) -> String {
 #[test]
 #[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
 fn docker_compose_drives_compose_in_the_lab() {
+    let _docker = FAKE_DOCKER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     lab_ssh(
         "ember-target",
         "sudo -n rm -rf /srv/ember-compose /tmp/fake-docker",
@@ -2615,6 +2621,9 @@ fn compose_files_play(recreate: &str, actions: &str) -> String {
 #[test]
 #[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
 fn docker_compose_reads_its_files_from_the_env_file_and_recreates_on_request() {
+    let _docker = FAKE_DOCKER
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     lab_ssh(
         "ember-target",
         "sudo -n rm -rf /srv/ember-files /tmp/fake-docker",
@@ -2814,6 +2823,9 @@ fn delegation_uri_environment_and_rescue_work_over_ssh() {
 #[test]
 #[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
 fn accounts_sources_blocks_and_drop_ins_reach_the_systemd_lab() {
+    let _systemd = SYSTEMD_LAB
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let key =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEmberLabTestKeyOnlyForTheLabNotRealAAAAAAA ember@lab";
     let setup = format!(
@@ -2948,6 +2960,9 @@ fn accounts_sources_blocks_and_drop_ins_reach_the_systemd_lab() {
 #[test]
 #[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
 fn reboot_waits_for_the_systemd_lab_to_come_back() {
+    let _systemd = SYSTEMD_LAB
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let started = || lab_ssh("ember-systemd", "cut -d' ' -f22 /proc/1/stat");
     let before = started();
     let lab = LabSite::on(
