@@ -190,6 +190,25 @@ fn commands_run_only_by_prefix_and_not_in_check_mode() {
 }
 
 #[test]
+fn a_program_that_does_not_exist_yet_is_unknown_in_check_mode() {
+    let mut host = Host::new();
+    let argv = Data::List(vec![text("/nonexistent/bin/python"), text("-V")]);
+    let grants = Grants {
+        run_while_checking: vec![vec!["/nonexistent/bin/python".to_owned()]],
+        run: vec![vec!["/nonexistent/bin/python".to_owned()]],
+        ..Grants::default()
+    };
+    let reply = host
+        .run("exec", map(&[("argv", argv.clone())]), true, grants.clone())
+        .unwrap();
+    assert!(matches!(reply.skipped, Some(Skip::Unknown(_))), "{reply:?}");
+    let error = host
+        .run("exec", map(&[("argv", argv)]), false, grants)
+        .unwrap_err();
+    assert!(error.contains("cannot run"), "{error}");
+}
+
+#[test]
 fn api_calls_reach_granted_sockets_and_only_read_in_check_mode() {
     let mut host = Host::new();
     let dir = tempfile::tempdir().unwrap();

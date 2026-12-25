@@ -195,6 +195,14 @@ impl Granted {
     }
 }
 
+fn installed(program: &str) -> bool {
+    if program.contains('/') {
+        return Path::new(program).is_file();
+    }
+    std::env::var_os("PATH")
+        .is_some_and(|path| std::env::split_paths(&path).any(|dir| dir.join(program).is_file()))
+}
+
 fn clean(path: &str) -> bool {
     path.starts_with('/')
         && path
@@ -346,6 +354,12 @@ impl host::Host for State {
     fn run(&mut self, argv: Vec<String>, stdin: Option<Vec<u8>>) -> Result<Output, Error> {
         let granted = self.granted("run")?;
         granted.command(&argv)?;
+        let program = argv.first().cloned().unwrap_or_default();
+        if granted.check && !installed(&program) {
+            return Err(Error::Unknown(format!(
+                "`{program}` does not exist yet; a task earlier in the run may install it"
+            )));
+        }
         let ran = access::run(&argv, stdin.as_deref()).map_err(error)?;
         Ok(Output {
             code: ran.code,

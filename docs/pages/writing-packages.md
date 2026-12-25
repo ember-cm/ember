@@ -293,6 +293,10 @@ commands run only when `run_while_checking` covers them; `api` sends only
 `GET` and `HEAD`. Connections are not limited in check mode, so a module
 that uses `connect` must not send changes when `check` is true.
 
+A command whose program does not exist yet fails with an unknown error in
+check mode, which the run shows as unknown: a task earlier in the run, such
+as `apt` or `pip.virtualenv`, may install it.
+
 ## Building
 
 ```sh
