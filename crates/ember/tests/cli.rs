@@ -340,7 +340,7 @@ fn check_reports_every_problem_before_anything_runs() {
         "check_bad.yml:6:15: no handler answers to `restart`",
         "unknown module `comand`",
         "did you mean `command`?",
-        "check_bad.yml:9:9: module `deb822_repository` is not available yet",
+        "check_bad.yml:9:9: module `wait_for` is not available yet",
         "module `mysql.user` is external",
         "check_bad.yml:12:16: a value is undefined",
         "not defined: `missing`",

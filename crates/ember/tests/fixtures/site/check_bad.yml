@@ -5,7 +5,7 @@
     - command: echo hi
       notify: restart
     - comand: echo typo
-    - deb822_repository:
+    - wait_for:
         path: /x
     - mysql.user:
         name: app

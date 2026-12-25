@@ -7,6 +7,7 @@ pub mod args;
 pub mod block;
 pub mod command;
 pub mod copy;
+pub mod deb822;
 pub mod facts;
 pub mod fetch;
 pub mod file;
@@ -57,12 +58,13 @@ pub const AVAILABLE: &[&str] = &[
     lineinfile::NAME,
     substitute::NAME,
     ini::NAME,
+    deb822::NAME,
     sources::NAME,
     web::NAME,
     mount::NAME,
 ];
 
-pub const PLANNED: &[&str] = &["deb822_repository"];
+pub const PLANNED: &[&str] = &["wait_for", "pause"];
 
 fn common() -> Vec<(&'static str, Shape)> {
     vec![
@@ -130,6 +132,12 @@ pub fn shape(name: &str) -> Shape {
             ("path", Shape::Unknown),
             ("state", Shape::Unknown),
             ("cache_updated", Shape::Unknown),
+        ]),
+        deb822::NAME => fields.extend([
+            ("dest", Shape::Unknown),
+            ("repo", Shape::Unknown),
+            ("key_filename", Shape::Unknown),
+            ("state", Shape::Unknown),
         ]),
         inspect::STAT => fields.push((
             "stat",
@@ -249,6 +257,7 @@ pub fn prepare(name: &str, args: &Node) -> Result<Vec<u8>, Error> {
         lineinfile::NAME => to_body(&lineinfile::from_node(args)?),
         substitute::NAME => to_body(&substitute::from_node(args)?),
         ini::NAME => to_body(&ini::from_node(args)?),
+        deb822::NAME => to_body(&deb822::from_node(args)?),
         sources::NAME => to_body(&sources::from_node(args)?),
         web::NAME => to_body(&web::from_node(args)?),
         mount::NAME => to_body(&mount::from_node(args)?),
@@ -404,6 +413,7 @@ fn run(name: &str, args: &[u8], overlay: Option<&mut file::Overlay>) -> Result<O
         ini::NAME => settle(ini::run(&decode(args)?, overlay)),
         mount::NAME => settle(mount::run(&decode(args)?, overlay)),
         sources::NAME => sources::run(&decode(args)?, overlay.is_some()),
+        deb822::NAME => deb822::run(&decode(args)?, overlay.is_some()),
         web::NAME => web::run(&decode(args)?, overlay.is_some()),
         other => Err(format!("unknown module `{other}`")),
     }
