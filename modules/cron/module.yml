@@ -1,0 +1,39 @@
+package: cron
+version: 0.1.0
+interface: 1
+modules:
+  job:
+    args:
+      name: str
+      job: {type: str, optional: true}
+      minute: {type: str, optional: true}
+      hour: {type: str, optional: true}
+      day: {type: str, optional: true}
+      month: {type: str, optional: true}
+      weekday: {type: str, optional: true}
+      special_time: {type: enum, values: [reboot, yearly, annually, monthly, weekly, daily, hourly], optional: true}
+      user: {type: str, optional: true}
+      cron_file: {type: str, optional: true}
+      disabled: {type: bool, default: false}
+      state: {type: enum, values: [present, absent], default: present}
+    result:
+      line: str
+    capabilities:
+      read: [/etc/cron.d/*]
+      write: [/etc/cron.d/*]
+      run: [crontab]
+      run_while_checking: [crontab -l]
+  env:
+    args:
+      name: str
+      value: {type: str, optional: true}
+      user: {type: str, optional: true}
+      cron_file: {type: str, optional: true}
+      state: {type: enum, values: [present, absent], default: present}
+    result:
+      line: str
+    capabilities:
+      read: [/etc/cron.d/*]
+      write: [/etc/cron.d/*]
+      run: [crontab]
+      run_while_checking: [crontab -l]

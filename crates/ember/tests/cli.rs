@@ -3040,6 +3040,75 @@ fn mysql_users_and_databases_reach_the_lab_server() {
 
 #[test]
 #[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn cron_jobs_and_variables_reach_the_lab_crontabs() {
+    let _systemd = SYSTEMD_LAB
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let play = |state: &str| {
+        format!(
+            "- hosts: lab
+  tasks:
+    - cron.env:
+        name: MAILTO
+        value: ops
+        state: {state}
+    - cron.job:
+        name: backup
+        minute: '30'
+        hour: '2'
+        job: /usr/local/bin/backup
+        state: {state}
+    - cron.job:
+        name: rotate
+        special_time: daily
+        user: root
+        cron_file: ember-lab
+        job: /usr/local/bin/rotate
+        state: {state}
+      become: true
+"
+        )
+    };
+    let lab = LabSite::on("ember-systemd", &play("present"));
+    with_lab_package(&lab, "cron");
+    let tables = || {
+        lab_ssh(
+            "ember-systemd",
+            "crontab -l; sudo -n cat /etc/cron.d/ember-lab",
+        )
+    };
+    let before = tables();
+    let (ok, out, err) = lab.run(&["--check"]);
+    assert!(ok && out.contains("changed 3"), "{out}{err}");
+    assert_eq!(tables(), before);
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 3"), "{out}{err}");
+    let after = tables();
+    assert!(
+        after.contains("MAILTO=ops\n#Ember: backup\n30 2 * * * /usr/local/bin/backup\n"),
+        "{after}"
+    );
+    assert!(
+        after.contains("#Ember: rotate\n@daily root /usr/local/bin/rotate\n"),
+        "{after}"
+    );
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 0"), "{out}{err}");
+    write(lab.site.path(), "site.yml", &play("absent"));
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 3"), "{out}{err}");
+    let gone = tables();
+    assert!(
+        !gone.contains("Ember") && !gone.contains("MAILTO"),
+        "{gone}"
+    );
+    assert!(gone.contains("No such file"), "{gone}");
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 0"), "{out}{err}");
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
 fn external_modules_run_on_the_host_within_their_capabilities() {
     let path = format!("/tmp/ember-probe-{}.conf", std::process::id());
     let lab = LabSite::new(&format!(

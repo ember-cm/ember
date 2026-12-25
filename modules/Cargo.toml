@@ -1,5 +1,5 @@
 [workspace]
-members = ["sdk", "mysql", "docker"]
+members = ["sdk", "mysql", "docker", "cron"]
 resolver = "3"
 
 [workspace.package]
