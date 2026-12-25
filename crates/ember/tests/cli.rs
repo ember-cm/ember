@@ -3265,6 +3265,66 @@ fn debconf_answers_are_preseeded() {
 
 #[test]
 #[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn known_hosts_are_found_by_openssh() {
+    let _systemd = SYSTEMD_LAB
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let key = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl";
+    let play = |state: &str| {
+        format!(
+            "- hosts: lab
+  tasks:
+    - ssh.known_host:
+        name: git.example.org
+        key: {key}
+        path: /tmp/ember-known-hosts
+        hash_host: true
+        state: {state}
+    - ssh.known_host:
+        name: '[git.example.org]:2222'
+        key: {key}
+        state: {state}
+      become: true
+"
+        )
+    };
+    let _ = lab_ssh(
+        "ember-systemd",
+        "rm -f /tmp/ember-known-hosts; sudo -n rm -f /etc/ssh/ssh_known_hosts",
+    );
+    let lab = LabSite::on("ember-systemd", &play("present"));
+    with_lab_package(&lab, "ssh");
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 2"), "{out}{err}");
+    let found = lab_ssh(
+        "ember-systemd",
+        "ssh-keygen -F git.example.org -f /tmp/ember-known-hosts; ssh-keygen -F '[git.example.org]:2222' -f /etc/ssh/ssh_known_hosts",
+    );
+    assert_eq!(
+        found.matches("Host git.example.org found").count(),
+        1,
+        "{found}"
+    );
+    assert!(
+        found.contains("Host [git.example.org]:2222 found"),
+        "{found}"
+    );
+    assert!(!lab_ssh("ember-systemd", "cat /tmp/ember-known-hosts").contains("git.example.org"));
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 0"), "{out}{err}");
+    write(lab.site.path(), "site.yml", &play("absent"));
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 2"), "{out}{err}");
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 0"), "{out}{err}");
+    let _ = lab_ssh(
+        "ember-systemd",
+        "rm -f /tmp/ember-known-hosts; sudo -n rm -f /etc/ssh/ssh_known_hosts",
+    );
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
 fn external_modules_run_on_the_host_within_their_capabilities() {
     let path = format!("/tmp/ember-probe-{}.conf", std::process::id());
     let lab = LabSite::new(&format!(

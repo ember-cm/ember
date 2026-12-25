@@ -1,0 +1,14 @@
+package: ssh
+version: 0.1.0
+interface: 1
+modules:
+  known_host:
+    args:
+      name: str
+      key: {type: str, optional: true}
+      path: {type: path, default: /etc/ssh/ssh_known_hosts}
+      hash_host: {type: bool, default: false}
+      state: {type: enum, values: [present, absent], default: present}
+    capabilities:
+      read: ["{path}"]
+      write: ["{path}"]

@@ -12,6 +12,7 @@ Ember is at an early stage and not usable yet.
 - [kernel](modules/kernel/README.md): kernel modules
 - [locale](modules/locale/README.md): generated locales
 - [debconf](modules/debconf/README.md): answers to package questions
+- [ssh](modules/ssh/README.md): known host keys
 
 ## Development
 
