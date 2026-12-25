@@ -1,8 +1,22 @@
 use ember_model::{Map, Node, Origin, Tag, Value};
 
+#[derive(Debug)]
 pub struct Line<'a> {
     pub text: String,
     pub origin: Option<&'a Origin>,
+}
+
+pub fn document(node: &Node) -> String {
+    let lines = match inline(node) {
+        Some(value) => return format!("{value}\n"),
+        None => block(node),
+    };
+    let mut out = String::new();
+    for line in lines {
+        out.push_str(&line.text);
+        out.push('\n');
+    }
+    out
 }
 
 pub fn map(entries: &Map) -> Vec<Line<'_>> {
@@ -117,7 +131,7 @@ fn is_plain(value: &str) -> bool {
         return false;
     }
     matches!(
-        ember_yaml::load(&format!("v: {value}"), "-").map(|node| node.value),
+        crate::load(&format!("v: {value}"), "-").map(|node| node.value),
         Ok(Value::Map(entries)) if entries.get("v").is_some_and(|v| v.value == Value::Str(value.to_owned()))
     )
 }

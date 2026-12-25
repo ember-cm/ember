@@ -142,6 +142,8 @@ minijinja's built-in filters are available, such as `default`, `join`,
 | `bool` | `true` for `true`, `1` and the text `yes`, `on`, `1` or `true` in any case; `false` otherwise |
 | `int(default)` | a number from text or a float; text may use `_`, and `base=16`, `8` or `2` with `0x`, `0o` or `0b`; an error without a default when it cannot convert |
 | `b64encode`, `b64decode` | base64 of UTF-8 text |
+| `to_yaml` | block-style YAML, keys in their order, ending in a newline |
+| `from_yaml` | parse YAML text holding one document, without tags |
 | `to_json` | compact JSON, keys in their order |
 | `to_nice_json(indent=4)` | indented JSON with sorted keys |
 | `from_json` | parse JSON text |
@@ -152,7 +154,11 @@ minijinja's built-in filters are available, such as `default`, `join`,
 | `subelements(path)` | pairs of each item and each entry of its list at `path`; `skip_missing=true` skips items without it |
 | `regex_replace(pattern, replacement)` | replace matches; `\1` and `\g<name>` in the replacement; `ignorecase`, `multiline`, `count` |
 | `regex_search(pattern, *groups)` | the first match, or the given groups such as `'\1'` as a list; none when nothing matches |
+| `regex_findall(pattern)` | every match as a list; with one group, that group of each match; with several, a list of them per match |
 | `basename`, `dirname` | the last part of a path, or everything before it |
+| `hash(algorithm)` | the hex digest of text: `sha1` (default), `sha256`, `sha512` or `md5` |
+| `checksum` | the same as `hash('sha1')` |
+| `union(list)`, `intersect(list)`, `difference(list)`, `symmetric_difference(list)` | set operations on two lists, in the order of the first, without duplicates |
 | `quote` | quote text for a shell |
 | `urlencode` | percent-encode text; a map or a list of pairs becomes a query string `a=1&b=x+y` |
 | `ternary(yes, no, none)` | `yes` when the value is true, `no` otherwise, `none` (when given) for a null value |

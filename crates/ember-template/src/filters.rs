@@ -49,6 +49,21 @@ pub(crate) fn register(env: &mut Environment<'static>) {
     env.add_filter("quote", quote);
     env.add_filter("urlencode", urlencode);
     env.add_filter("int", to_int);
+    env.add_filter("to_yaml", to_yaml);
+    env.add_filter("from_yaml", from_yaml);
+    env.add_filter("regex_findall", regex_findall);
+    env.add_filter("hash", hash);
+    env.add_filter("checksum", |value: Value| digest(&value, "sha1"));
+    env.add_filter("union", |a: Value, b: Value| combined(&a, &b, Sets::Union));
+    env.add_filter("intersect", |a: Value, b: Value| {
+        combined(&a, &b, Sets::Intersect)
+    });
+    env.add_filter("difference", |a: Value, b: Value| {
+        combined(&a, &b, Sets::Difference)
+    });
+    env.add_filter("symmetric_difference", |a: Value, b: Value| {
+        combined(&a, &b, Sets::Symmetric)
+    });
     env.add_test("changed", |value: Value| field(&value, "changed"));
     env.add_test("failed", |value: Value| field(&value, "failed"));
     env.add_test("skipped", |value: Value| field(&value, "skipped"));
@@ -526,6 +541,24 @@ fn regex_search(
     ))
 }
 
+fn regex_findall(value: Value, pattern: String, kwargs: Kwargs) -> Result<Value, Error> {
+    let ignorecase: bool = kwargs.get::<Option<bool>>("ignorecase")?.unwrap_or(false);
+    let multiline: bool = kwargs.get::<Option<bool>>("multiline")?.unwrap_or(false);
+    kwargs.assert_all_used()?;
+    let regex = build_regex(&pattern, ignorecase, multiline)?;
+    let haystack = text(&value);
+    let groups = regex.captures_len() - 1;
+    let found = regex.captures_iter(&haystack).map(|caps| {
+        let group = |index: usize| Value::from(caps.get(index).map_or("", |m| m.as_str()));
+        match groups {
+            0 => group(0),
+            1 => group(1),
+            _ => Value::from((1..=groups).map(group).collect::<Vec<_>>()),
+        }
+    });
+    Ok(Value::from(found.collect::<Vec<_>>()))
+}
+
 fn test_regex(value: &Value, pattern: &str, kwargs: &Kwargs, anchor: bool) -> Result<bool, Error> {
     let ignorecase: bool = kwargs.get::<Option<bool>>("ignorecase")?.unwrap_or(false);
     let multiline: bool = kwargs.get::<Option<bool>>("multiline")?.unwrap_or(false);
@@ -935,4 +968,95 @@ fn truncate(number: f64) -> Option<i64> {
     } else {
         None
     }
+}
+
+fn yaml_origin(filter: &str) -> ember_model::Origin {
+    ember_model::Origin {
+        file: Arc::from(filter),
+        line: 1,
+        column: 1,
+    }
+}
+
+fn to_yaml(value: Value) -> Result<String, Error> {
+    let origin = yaml_origin("to_yaml");
+    let plain = crate::from_jinja(&value, &origin).map_err(|error| invalid(error.message))?;
+    Ok(ember_yaml::write::document(&ember_model::Node {
+        value: plain,
+        tag: None,
+        origin,
+    }))
+}
+
+fn from_yaml(value: Value) -> Result<Value, Error> {
+    let Some(source) = value.as_str() else {
+        return Err(invalid("`from_yaml` needs text"));
+    };
+    let node = ember_yaml::load(source, "from_yaml").map_err(|error| invalid(error.to_string()))?;
+    if tagged(&node) {
+        return Err(invalid(
+            "`from_yaml` does not read tags such as `!encrypted`",
+        ));
+    }
+    Ok(crate::to_jinja(&node.value))
+}
+
+fn tagged(node: &ember_model::Node) -> bool {
+    node.tag.is_some()
+        || match &node.value {
+            ember_model::Value::List(items) => items.iter().any(tagged),
+            ember_model::Value::Map(entries) => entries.values().any(tagged),
+            _ => false,
+        }
+}
+
+fn hash(value: Value, algorithm: Option<String>) -> Result<String, Error> {
+    digest(&value, algorithm.as_deref().unwrap_or("sha1"))
+}
+
+fn digest(value: &Value, algorithm: &str) -> Result<String, Error> {
+    use sha2::Digest;
+    let data = text(value);
+    let bytes: Vec<u8> = match algorithm {
+        "md5" => md5::Md5::digest(&data).to_vec(),
+        "sha1" => sha1::Sha1::digest(&data).to_vec(),
+        "sha256" => sha2::Sha256::digest(&data).to_vec(),
+        "sha512" => sha2::Sha512::digest(&data).to_vec(),
+        other => {
+            return Err(invalid(format!(
+                "unknown hash `{other}`; use md5, sha1, sha256 or sha512"
+            )));
+        }
+    };
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+#[derive(Clone, Copy)]
+enum Sets {
+    Union,
+    Intersect,
+    Difference,
+    Symmetric,
+}
+
+fn combined(a: &Value, b: &Value, kind: Sets) -> Result<Value, Error> {
+    let a: Vec<Value> = a.try_iter()?.collect();
+    let b: Vec<Value> = b.try_iter()?.collect();
+    let candidates: Vec<&Value> = match kind {
+        Sets::Union => a.iter().chain(&b).collect(),
+        Sets::Intersect => a.iter().filter(|item| b.contains(item)).collect(),
+        Sets::Difference => a.iter().filter(|item| !b.contains(item)).collect(),
+        Sets::Symmetric => a
+            .iter()
+            .filter(|item| !b.contains(item))
+            .chain(b.iter().filter(|item| !a.contains(item)))
+            .collect(),
+    };
+    let mut out: Vec<Value> = Vec::new();
+    for item in candidates {
+        if !out.contains(item) {
+            out.push(item.clone());
+        }
+    }
+    Ok(Value::from(out))
 }

@@ -9,7 +9,6 @@ mod external;
 mod packages;
 mod plan;
 mod project;
-mod render;
 mod report;
 mod run;
 mod scope;
@@ -275,7 +274,7 @@ fn main() -> ExitCode {
 }
 
 fn lines(vars: &Map) -> Vec<String> {
-    render::map(vars)
+    ember_yaml::write::map(vars)
         .into_iter()
         .map(|line| line.text)
         .collect()
@@ -362,7 +361,7 @@ fn explain(vars: &Map, name: &str, host: &str) -> Result<Vec<String>, String> {
     let node =
         lookup(vars, name).ok_or_else(|| format!("`{name}` is not defined for host `{host}`"))?;
     let mut lines = Vec::new();
-    render::entry(&mut lines, name, node);
+    ember_yaml::write::entry(&mut lines, name, node);
     let width = lines
         .iter()
         .map(|line| line.text.chars().count())

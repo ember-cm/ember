@@ -645,3 +645,77 @@ fn templates_cannot_include_other_files() {
         "{message}"
     );
 }
+
+#[test]
+fn yaml_filters_write_and_read_values() {
+    assert_eq!(
+        text(
+            "app: {port: 80, hosts: [a, 'b: c'], tls: {}}\n",
+            "'{{ app | to_yaml }}'"
+        ),
+        "port: 80\nhosts:\n  - a\n  - 'b: c'\ntls: {}\n"
+    );
+    assert_eq!(text("{}", "'{{ \"x\" | to_yaml }}'"), "x\n");
+    let out = render("doc: \"a: 1\\nb: [x, y]\\n\"\n", "'{{ doc | from_yaml }}'");
+    let Value::Map(entries) = out.value else {
+        panic!("not a map: {out:?}");
+    };
+    assert_eq!(entries["a"].value, Value::Int(1));
+    assert!(
+        error("doc: \"a: !encrypted x\"\n", "'{{ doc | from_yaml }}'")
+            .contains("does not read tags")
+    );
+}
+
+#[test]
+fn regex_findall_returns_matches_or_groups() {
+    let vars = "line: 'a=1, b=22, c=333'\n";
+    assert_eq!(
+        text(
+            vars,
+            r#"'{{ line | regex_findall("[0-9]+") | join(",") }}'"#
+        ),
+        "1,22,333"
+    );
+    assert_eq!(
+        text(
+            vars,
+            r#"'{{ line | regex_findall("([a-z])=") | join(",") }}'"#
+        ),
+        "a,b,c"
+    );
+    assert_eq!(
+        text(
+            vars,
+            r#"'{{ line | regex_findall("([a-z])=([0-9]+)") | map("join", ":") | join(",") }}'"#
+        ),
+        "a:1,b:22,c:333"
+    );
+}
+
+#[test]
+fn hash_and_checksum_give_hex_digests() {
+    assert_eq!(
+        text("{}", "'{{ \"abc\" | hash(\"md5\") }}'"),
+        "900150983cd24fb0d6963f7d28e17f72"
+    );
+    assert_eq!(
+        text("{}", "'{{ \"abc\" | checksum }}'"),
+        "a9993e364706816aba3e25717850c26c9cd0d89d"
+    );
+    assert_eq!(
+        text("{}", "'{{ \"abc\" | hash(\"sha256\") }}'"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    assert!(error("{}", "'{{ \"abc\" | hash(\"crc\") }}'").contains("unknown hash `crc`"));
+}
+
+#[test]
+fn set_filters_keep_order_and_drop_duplicates() {
+    let vars = "a: [1, 2, 2, 3]\nb: [3, 4, 4]\n";
+    let joined = |filter: &str| text(vars, &format!("'{{{{ a | {filter}(b) | join(\",\") }}}}'"));
+    assert_eq!(joined("union"), "1,2,3,4");
+    assert_eq!(joined("intersect"), "3");
+    assert_eq!(joined("difference"), "1,2");
+    assert_eq!(joined("symmetric_difference"), "1,2,4");
+}

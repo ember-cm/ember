@@ -1,6 +1,6 @@
 [package]
 name = "ember-yaml"
-description = "Strict YAML loading into Ember values with tags and positions"
+description = "Strict YAML loading into Ember values with tags and positions, and writing them back"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

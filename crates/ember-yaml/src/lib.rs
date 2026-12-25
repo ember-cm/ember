@@ -1,7 +1,8 @@
-//! Strict YAML loading into Ember values with tags and positions.
+//! Strict YAML loading into Ember values with tags and positions, and writing them back.
 
 mod scalar;
 mod tag;
+pub mod write;
 
 use std::collections::HashMap;
 use std::sync::Arc;
