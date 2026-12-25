@@ -10,17 +10,18 @@ From lowest to highest; a later layer wins:
 
 | | Layer | |
 |---|---|---|
-| 1 | role defaults | `roles/<role>/defaults/main.yml` of every role in the play, in order |
+| 1 | role defaults | `roles/<role>/defaults/main.yml` |
 | 2 | inventory | groups, then the host; see [Inventory](inventory.md#precedence) |
 | 3 | play variables | the play's `vars`, then its `vars_files` in order |
-| 4 | role variables | `roles/<role>/vars/main.yml` of every role in the play |
+| 4 | role variables | `roles/<role>/vars/main.yml` |
 | 5 | role parameters | `vars` of a role entry |
 | 6 | block and task variables | `vars` of a block, an import or a task, from the outside in |
 | 7 | values set during the run | `set_fact`, `include_vars`, `register`, the loop variable, `facts` |
 
-Layers 1 to 5 hold for the whole play: a role's defaults and vars are seen
-by every task of the play, not only by the role's own. Block and task
-`vars` hold for the tasks inside them.
+Layers 2 and 3 hold for the whole play. Layers 1, 4 and 5 hold only for the
+role's own tasks and handlers, also when it comes from `import_role`: other
+roles and the play's tasks do not see them. Block and task `vars` hold for
+the tasks inside them.
 
 Values set during the run hold for the host until the run ends, also in
 later plays, and win over every file. The same name set again replaces
@@ -198,8 +199,9 @@ motd: Welcome to {{ inventory_hostname }}
 ```
 
 Without `--playbook` it shows the inventory layers. With `--playbook` it
-adds role defaults, play variables and role variables of the play that runs
-on the host; `--play <name>` picks one when several do. `--render` renders
+adds the variables of the play that runs on the host; `--play <name>` picks
+one when several do, and `--role <name>` adds that role's defaults, variables
+and parameters. `--render` renders
 templates in the values. Secrets are always shown as `<secret>`. The output
 is YAML that reads back to the same values.
 

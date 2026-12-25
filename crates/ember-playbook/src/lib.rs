@@ -44,6 +44,21 @@ pub struct Role {
     pub origin: Origin,
 }
 
+#[derive(Clone, Debug, Default)]
+pub struct Scope {
+    pub defaults: Option<Node>,
+    pub vars: Vec<Node>,
+}
+
+impl Role {
+    pub fn scope(&self) -> Scope {
+        Scope {
+            defaults: self.defaults.clone(),
+            vars: self.vars.iter().chain(&self.params).cloned().collect(),
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 pub enum Task {
     Module(ModuleTask),
@@ -66,6 +81,7 @@ pub struct Block {
     pub rescue: Vec<Task>,
     pub always: Vec<Task>,
     pub keywords: Map,
+    pub scope: Option<Scope>,
     pub origin: Origin,
 }
 
@@ -358,6 +374,7 @@ impl Loader {
                 rescue,
                 always,
                 keywords: map,
+                scope: None,
                 origin,
             }));
         }
@@ -375,6 +392,7 @@ impl Loader {
                 rescue: Vec::new(),
                 always: Vec::new(),
                 keywords: map,
+                scope: None,
                 origin,
             }));
         }
@@ -402,6 +420,7 @@ impl Loader {
                 true,
             )?;
             let block = role.tasks.clone();
+            let scope = Some(role.scope());
             self.imported.push(role);
             return Ok(Task::Block(Block {
                 name,
@@ -409,6 +428,7 @@ impl Loader {
                 rescue: Vec::new(),
                 always: Vec::new(),
                 keywords: map,
+                scope,
                 origin,
             }));
         }

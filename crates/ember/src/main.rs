@@ -194,6 +194,9 @@ struct Target {
     /// Name of the play, when several plays of the playbook run on the host
     #[arg(long, requires = "playbook")]
     play: Option<String>,
+    /// Include the defaults and variables of this role of the play
+    #[arg(long, requires = "playbook")]
+    role: Option<String>,
 }
 
 fn main() -> ExitCode {
@@ -319,7 +322,7 @@ fn host_vars(inventory: &Path, target: &Target) -> Result<(Map, Map), String> {
     };
     let playbook = ember_playbook::load(path).map_err(|error| error.to_string())?;
     let play = select_play(&playbook, &inventory, host, target.play.as_deref(), path)?;
-    scope::play_vars(&inventory, host, play).map(|vars| (vars, builtins))
+    scope::play_vars(&inventory, host, play, target.role.as_deref()).map(|vars| (vars, builtins))
 }
 
 fn select_play<'a>(

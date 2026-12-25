@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use ember_inventory::Inventory;
 use ember_model::{Error, Map, Node, Origin, Shape, Tag, Value};
-use ember_playbook::{Block, ModuleTask, Play, Task};
+use ember_playbook::{Block, ModuleTask, Play, Scope, Task};
 use ember_protocol::Notice;
 use ember_template::Templar;
 
@@ -48,6 +48,7 @@ pub struct Inherited {
     check_mode: Option<bool>,
     environment: Map,
     tags: Vec<String>,
+    defaults: Vec<Node>,
     vars: Vec<Node>,
     delegate: Option<Node>,
     run_once: bool,
@@ -145,19 +146,7 @@ impl Inherited {
                 value.origin.clone(),
                 "`run_once` must be true or false",
             )),
-            ("vars", Value::Map(entries)) => match entries
-                .iter()
-                .find(|(name, _)| builtins::NAMES.contains(&name.as_str()))
-            {
-                Some((name, entry)) => Err(Error::new(
-                    entry.origin.clone(),
-                    format!("`{name}` is set by Ember and cannot be defined"),
-                )),
-                None => {
-                    self.vars.push(value.clone());
-                    Ok(())
-                }
-            },
+            ("vars", Value::Map(_)) => settable(value).map(|()| self.vars.push(value.clone())),
             ("vars", _) => Err(Error::new(
                 value.origin.clone(),
                 "`vars` must be a map of variable names and values",
@@ -182,11 +171,39 @@ impl Inherited {
         }))
     }
 
+    fn enter(&mut self, scope: &Scope) -> Result<(), Error> {
+        if let Some(layer) = &scope.defaults {
+            settable(layer)?;
+            self.defaults.push(layer.clone());
+        }
+        for layer in &scope.vars {
+            settable(layer)?;
+            self.vars.push(layer.clone());
+        }
+        Ok(())
+    }
+
     fn without_when(&self) -> Self {
         Self {
             when: Vec::new(),
             ..self.clone()
         }
+    }
+}
+
+fn settable(layer: &Node) -> Result<(), Error> {
+    let Value::Map(entries) = &layer.value else {
+        return Ok(());
+    };
+    match entries
+        .iter()
+        .find(|(name, _)| builtins::NAMES.contains(&name.as_str()))
+    {
+        Some((name, entry)) => Err(Error::new(
+            entry.origin.clone(),
+            format!("`{name}` is set by Ember and cannot be defined"),
+        )),
+        None => Ok(()),
     }
 }
 
@@ -297,6 +314,7 @@ pub struct Step {
     pub id: usize,
     pub external: Option<External>,
     pub tags: Vec<String>,
+    pub defaults: Vec<Node>,
     pub vars: Vec<Node>,
 }
 
@@ -389,11 +407,11 @@ impl Plan {
 fn roots(play: &PlayPlan) -> impl Iterator<Item = &Node> {
     let shared = play.hostvars.values().flat_map(|vars| vars.values());
     let own = play.hosts.iter().flat_map(|host| host.vars.values());
-    let args = play
-        .steps
-        .iter()
-        .chain(&play.handlers)
-        .flat_map(|step| std::iter::once(&step.args).chain(&step.vars));
+    let args = play.steps.iter().chain(&play.handlers).flat_map(|step| {
+        std::iter::once(&step.args)
+            .chain(&step.defaults)
+            .chain(&step.vars)
+    });
     shared.chain(own).chain(args)
 }
 
@@ -737,6 +755,9 @@ fn play_plan(
     let mut role_privileges: Vec<(String, Inherited)> = Vec::new();
     for role in play.roles.iter().filter(|role| !role.imported) {
         let mut entry = inherited.clone();
+        if let Err(error) = entry.enter(&role.scope()) {
+            problems.error(&error, None);
+        }
         for (key, value) in &role.keywords {
             match entry.keyword(key, value) {
                 Some(Ok(())) => continue,
@@ -827,7 +848,7 @@ fn play_plan(
     }
     if let Some(unlocked) = unlocked {
         for step in steps.iter_mut().chain(handlers.iter_mut()) {
-            for layer in &mut step.vars {
+            for layer in step.defaults.iter_mut().chain(&mut step.vars) {
                 if let Err(message) = open(layer, unlocked) {
                     problems.add(message, None);
                 }
@@ -915,6 +936,11 @@ fn collect(
             }
             Task::Block(block) => {
                 let mut inner = inherited.clone();
+                if let Some(scope) = &block.scope
+                    && let Err(error) = inner.enter(scope)
+                {
+                    problems.error(&error, None);
+                }
                 block_checks(block, &mut inner, problems);
                 if block.rescue.is_empty() && block.always.is_empty() {
                     collect(root, &block.block, &inner, steps, problems);
@@ -1004,6 +1030,7 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
         id: 0,
         external: None,
         tags: Vec::new(),
+        defaults: Vec::new(),
         vars: Vec::new(),
     };
     let mut retrying = None;
@@ -1132,6 +1159,7 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
     step.run_as = privilege.user(&task.origin);
     step.check_mode = privilege.check_mode;
     step.tags = privilege.tags.clone();
+    step.defaults = privilege.defaults.clone();
     step.vars = privilege.vars.clone();
     step.delegate = privilege.delegate.clone();
     step.run_once = privilege.run_once;
@@ -1325,7 +1353,7 @@ fn host_plan(
         unlocked,
         ..
     } = *shared;
-    let mut vars = match scope::play_vars(inventory, host, play) {
+    let mut vars = match scope::play_vars(inventory, host, play, None) {
         Ok(vars) => vars,
         Err(message) => {
             problems.add(message, Some(host));
@@ -1526,7 +1554,7 @@ pub fn pattern_problem(what: &str, near: Option<&str>) -> String {
 }
 
 pub fn step_vars(vars: &Map, step: &Step) -> Result<Option<Map>, Error> {
-    if step.vars.is_empty() {
+    if step.defaults.is_empty() && step.vars.is_empty() {
         return Ok(None);
     }
     let base = Node {
@@ -1534,7 +1562,9 @@ pub fn step_vars(vars: &Map, step: &Step) -> Result<Option<Map>, Error> {
         tag: None,
         origin: step.origin.clone(),
     };
-    ember_vars::merge(std::iter::once(base).chain(step.vars.iter().cloned())).map(Some)
+    let layers = step.defaults.iter().cloned();
+    let layers = layers.chain(std::iter::once(base));
+    ember_vars::merge(layers.chain(step.vars.iter().cloned())).map(Some)
 }
 
 fn check_step(
@@ -1777,16 +1807,27 @@ fn handlers(
     problems: &mut Problems,
 ) -> Vec<Step> {
     let mut seen_roles: Vec<&str> = Vec::new();
-    let mut lists: Vec<(&[Task], Option<&str>)> = Vec::new();
+    let mut lists: Vec<(&[Task], Option<&str>, Inherited)> = Vec::new();
     for role in &play.roles {
         if !seen_roles.contains(&role.name.as_str()) {
             seen_roles.push(&role.name);
-            lists.push((&role.handlers, Some(&role.name)));
+            let privilege = match roles.iter().find(|(name, _)| *name == role.name) {
+                Some((_, privilege)) => privilege.clone(),
+                None => {
+                    let mut own = inherited.clone();
+                    if let Err(error) = own.enter(&role.scope()) {
+                        problems.error(&error, None);
+                    }
+                    own
+                }
+            };
+            lists.push((&role.handlers, Some(&role.name), privilege));
         }
     }
-    lists.push((&play.handlers, None));
+    lists.push((&play.handlers, None, inherited.clone()));
     let mut out: Vec<Step> = Vec::new();
-    for (tasks, role) in lists {
+    for (tasks, role, privilege) in &lists {
+        let (tasks, role) = (*tasks, *role);
         for task in tasks {
             let Task::Module(task) = task else {
                 if let Task::Block(block) = task {
@@ -1797,9 +1838,6 @@ fn handlers(
                 }
                 continue;
             };
-            let privilege = role
-                .and_then(|role| roles.iter().find(|(name, _)| name == role))
-                .map_or(inherited, |(_, privilege)| privilege);
             let mut step = match step(root, task, privilege) {
                 Ok(step) => step,
                 Err(errors) => {

@@ -1,6 +1,6 @@
 use ember_inventory::Inventory;
 use ember_model::{Map, Node};
-use ember_playbook::Play;
+use ember_playbook::{Play, Scope};
 
 use crate::builtins;
 
@@ -10,16 +10,23 @@ pub fn inventory_vars(inventory: &Inventory, host: &str) -> Result<Map, String> 
     no_builtins(vars)
 }
 
-pub fn play_vars(inventory: &Inventory, host: &str, play: &Play) -> Result<Map, String> {
-    let mut layers: Vec<Node> = play
-        .roles
-        .iter()
-        .filter_map(|role| role.defaults.clone())
-        .collect();
+pub fn play_vars(
+    inventory: &Inventory,
+    host: &str,
+    play: &Play,
+    role: Option<&str>,
+) -> Result<Map, String> {
+    let scope = match role {
+        None => Scope::default(),
+        Some(name) => match play.roles.iter().find(|role| role.name == name) {
+            Some(role) => role.scope(),
+            None => return Err(format!("the play has no role `{name}`")),
+        },
+    };
+    let mut layers: Vec<Node> = scope.defaults.into_iter().collect();
     layers.extend(inventory.layers(host).map_err(|error| error.to_string())?);
     layers.extend(play.vars.iter().cloned());
-    layers.extend(play.roles.iter().filter_map(|role| role.vars.clone()));
-    layers.extend(play.roles.iter().filter_map(|role| role.params.clone()));
+    layers.extend(scope.vars);
     let vars = ember_vars::merge(layers).map_err(|error| error.to_string())?;
     no_builtins(vars)
 }

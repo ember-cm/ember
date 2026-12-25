@@ -121,14 +121,25 @@ fn unknown_variable_and_host_are_errors() {
 }
 
 #[test]
-fn playbook_adds_role_defaults_below_and_play_and_role_vars_above_the_inventory() {
+fn a_role_adds_its_defaults_below_and_its_vars_above_the_inventory() {
     let playbook = fixture("web.yml");
+    let play = stdout(&[
+        "vars",
+        "--host",
+        "web1.example.com",
+        "--playbook",
+        &playbook,
+    ]);
+    assert!(!play.contains("web_user"), "{play}");
+    assert!(!play.contains("workers"), "{play}");
     let out = stdout(&[
         "vars",
         "--host",
         "web1.example.com",
         "--playbook",
         &playbook,
+        "--role",
+        "web",
     ]);
     assert!(
         out.starts_with("app:\n  port: 8080\n  workers: 4\n  user: www\n  tls:\n    enabled: true\nweb_packages:\n  - nginx\n  - certbot\n"),
@@ -147,6 +158,8 @@ fn explain_names_role_defaults() {
         "web1.example.com",
         "--playbook",
         &playbook,
+        "--role",
+        "web",
     ]);
     assert_eq!(out, "app.workers: 4  # roles/web/defaults/main.yml:3:12\n");
 }
@@ -5237,4 +5250,51 @@ fn check_reports_missing_or_broken_module_code_once() {
         err.contains("error: packages/mysql/module.wasm: is not a valid module"),
         "{err}"
     );
+}
+
+#[test]
+fn role_variables_reach_only_the_role_itself() {
+    let site = Site::new(
+        "- hosts: one
+  roles:
+    - role: greet
+      vars:
+        greeting: hello
+  tasks:
+    - import_role:
+        name: greet
+    - debug:
+        msg: '{{ greeting | default(\"none\") }} {{ mark | default(\"none\") }}'
+",
+    );
+    let root = site.dir.path();
+    write(root, "roles/greet/defaults/main.yml", "greeting: hi\n");
+    write(root, "roles/greet/vars/main.yml", "mark: '!'\n");
+    write(
+        root,
+        "roles/greet/tasks/main.yml",
+        "- copy:
+    content: '{{ greeting }}{{ mark }}'
+    dest: '{{ out }}/{{ greeting }}'
+  notify: said
+",
+    );
+    write(
+        root,
+        "roles/greet/handlers/main.yml",
+        "- name: said
+  debug:
+    msg: 'handler {{ greeting }}{{ mark }}'
+",
+    );
+    let (ok, out, err) = site.run_raw("site.yml", &[], None);
+    assert!(ok, "{out}{err}");
+    let out_dir = site.dir.path().join("out");
+    assert_eq!(
+        std::fs::read_to_string(out_dir.join("hello")).unwrap(),
+        "hello!"
+    );
+    assert_eq!(std::fs::read_to_string(out_dir.join("hi")).unwrap(), "hi!");
+    assert!(out.contains("\n    none none\n"), "{out}");
+    assert!(out.contains("\n    handler hello!\n"), "{out}");
 }

@@ -21,6 +21,7 @@ ember vars [OPTIONS] --host <HOST>
 | `--host <HOST>` | The host |
 | `--playbook <PLAYBOOK>` | Include the variables of the play that runs on the host |
 | `--play <PLAY>` | Name of the play, when several plays of the playbook run on the host |
+| `--role <ROLE>` | Include the defaults and variables of this role of the play |
 | `--render` | Render templates in the values; secrets stay hidden |
 
 ## `ember check`
@@ -166,4 +167,5 @@ ember explain [OPTIONS] --host <HOST> <NAME>
 | `--host <HOST>` | The host |
 | `--playbook <PLAYBOOK>` | Include the variables of the play that runs on the host |
 | `--play <PLAY>` | Name of the play, when several plays of the playbook run on the host |
+| `--role <ROLE>` | Include the defaults and variables of this role of the play |
 
