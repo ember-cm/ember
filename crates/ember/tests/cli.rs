@@ -546,6 +546,47 @@ impl Site {
 }
 
 #[test]
+fn environments_share_the_project_vars_and_override_them() {
+    let site = Site::new("- hosts: web\n  tasks:\n    - debug:\n        msg: '{{ port }}'\n");
+    let root = site.dir.path();
+    let write = |path: &str, text: &str| {
+        let path = root.join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    write("group_vars/web.yml", "port: 80\nmotd: shared\n");
+    write("host_vars/one.yml", "role: shared\n");
+    write("inventories/prod/hosts.yml", "web:\n  hosts:\n    one:\n");
+    write("inventories/prod/group_vars/all.yml", "port: 443\n");
+    write("inventories/dev/hosts.yml", "web:\n  hosts:\n    one:\n");
+    let explain = |inventory: &str, name: &str| {
+        let (ok, stdout, stderr) =
+            site.ember(&["-i", inventory, "explain", name, "--host", "one"], "");
+        assert!(ok, "{stdout}{stderr}");
+        stdout
+    };
+    assert_eq!(
+        explain("inventories/prod", "port"),
+        "port: 443  # inventories/prod/group_vars/all.yml:1:7\n"
+    );
+    assert_eq!(
+        explain("inventories/dev/hosts.yml", "port"),
+        "port: 80  # group_vars/web.yml:1:7\n"
+    );
+    assert_eq!(
+        explain("inventories/prod", "role"),
+        "role: shared  # host_vars/one.yml:1:7\n"
+    );
+    let (ok, stdout, stderr) = site.ember(&["-i", "inventories/prod", "check", "site.yml"], "");
+    assert!(ok && stdout.contains("1 hosts"), "{stdout}{stderr}");
+    let (ok, _, stderr) = site.ember(&["-i", "inventories/test", "check", "site.yml"], "");
+    assert!(
+        !ok && stderr.contains("cannot read the inventory `inventories/test`"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn encrypted_values_open_with_the_project_key_only_when_running() {
     use age::secrecy::ExposeSecret;
     let site = Site::new(

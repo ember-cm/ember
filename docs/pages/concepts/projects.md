@@ -27,7 +27,7 @@ site/
 | Path | Found relative to |
 |---|---|
 | `inventory/hosts.yml` | the current directory; another file with `-i` |
-| `group_vars/`, `host_vars/` | the inventory file |
+| `group_vars/`, `host_vars/` | the inventory file; the project directory for values every inventory shares |
 | `roles/` | the playbook named on the command line |
 | `templates/`, `files/` | the role, the task file and the playbook, see [below](#files-and-templates) |
 | `vars_files`, `import_tasks`, `import_playbook` | the file that names them |

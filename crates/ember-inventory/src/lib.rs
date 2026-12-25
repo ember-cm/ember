@@ -28,6 +28,8 @@ pub struct Host {
 #[derive(Debug)]
 pub struct Inventory {
     root: PathBuf,
+    shown: PathBuf,
+    shared: Option<PathBuf>,
     file: Arc<str>,
     groups: IndexMap<String, Group>,
     hosts: IndexMap<String, Host>,
@@ -36,14 +38,24 @@ pub struct Inventory {
 
 impl Inventory {
     pub fn load(path: &Path) -> Result<Self, Error> {
+        Self::load_in(path, None)
+    }
+
+    pub fn load_in(path: &Path, project: Option<&Path>) -> Result<Self, Error> {
         let root = path.parent().map(Path::to_path_buf).unwrap_or_default();
-        let file: Arc<str> = Arc::from(display_name(&root, path).as_str());
+        let shown = project.map_or_else(|| root.clone(), Path::to_path_buf);
+        let shared = project
+            .filter(|project| *project != root)
+            .map(Path::to_path_buf);
+        let file: Arc<str> = Arc::from(display_name(&shown, path).as_str());
         let source = fs::read_to_string(path).map_err(|error| {
             Error::new(start(&file), format!("cannot read the inventory: {error}"))
         })?;
         let node = ember_yaml::load(&source, &file)?;
         let mut inventory = Self {
             root,
+            shown,
+            shared,
             file,
             groups: IndexMap::new(),
             hosts: IndexMap::new(),
@@ -200,14 +212,20 @@ impl Inventory {
             ));
         };
         let mut layers = Vec::new();
+        if let Some(shared) = &self.shared {
+            for name in self.groups_of(host) {
+                layers.extend(self.vars_files(shared, "group_vars", name)?);
+            }
+            layers.extend(self.vars_files(shared, "host_vars", host)?);
+        }
         for name in self.groups_of(host) {
             if let Some(group) = self.groups.get(name) {
                 layers.extend(group.vars.iter().cloned());
             }
-            layers.extend(self.vars_files("group_vars", name)?);
+            layers.extend(self.vars_files(&self.root, "group_vars", name)?);
         }
         layers.extend(entry.vars.iter().cloned());
-        layers.extend(self.vars_files("host_vars", host)?);
+        layers.extend(self.vars_files(&self.root, "host_vars", host)?);
         Ok(layers)
     }
 
@@ -346,8 +364,8 @@ impl Inventory {
         Ok(depth)
     }
 
-    fn vars_files(&self, kind: &str, name: &str) -> Result<Vec<Node>, Error> {
-        let base = self.root.join(kind);
+    fn vars_files(&self, dir: &Path, kind: &str, name: &str) -> Result<Vec<Node>, Error> {
+        let base = dir.join(kind);
         let mut sources: Vec<PathBuf> = ["yml", "yaml"]
             .iter()
             .map(|ext| base.join(format!("{name}.{ext}")))
@@ -359,25 +377,25 @@ impl Inventory {
         }
         if let [first, second, ..] = sources.as_slice() {
             return Err(Error::new(
-                start(&display_name(&self.root, second)),
+                start(&display_name(&self.shown, second)),
                 format!("variables for `{name}` are defined twice"),
             )
             .hint(format!(
                 "merge them with {} into one place",
-                display_name(&self.root, first)
+                display_name(&self.shown, first)
             )));
         }
         let mut files = Vec::new();
         for source in sources {
             if source.is_dir() {
-                collect_dir(&self.root, &source, &mut files)?;
+                collect_dir(&self.shown, &source, &mut files)?;
             } else {
                 files.push(source);
             }
         }
         let mut layers = Vec::with_capacity(files.len());
         for file in files {
-            let name = display_name(&self.root, &file);
+            let name = display_name(&self.shown, &file);
             let text = fs::read_to_string(&file).map_err(|error| {
                 Error::new(start(&name), format!("cannot read the file: {error}"))
             })?;

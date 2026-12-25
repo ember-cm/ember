@@ -2,7 +2,7 @@
 
 The inventory names the hosts, puts them in groups and gives them
 variables. It is one YAML file, `inventory/hosts.yml` unless `-i` names
-another.
+another file or a directory that holds `hosts.yml`.
 
 ```yaml
 # inventory/hosts.yml
@@ -69,14 +69,49 @@ subdirectories, file by file in sorted order; files whose name starts with
 `.` or ends in `~` are skipped, and any other file that does not end in
 `.yml` or `.yaml` is an error. Each file must be a map of variables.
 
+## Environments
+
+To keep production, test and development apart, give each its own
+inventory directory and pick one with `-i`:
+
+```text
+site/
+├── ember.yml
+├── group_vars/
+│   └── all.yml
+├── inventories/
+│   ├── prod/
+│   │   ├── hosts.yml
+│   │   └── group_vars/
+│   │       └── all.yml
+│   └── dev/
+│       └── hosts.yml
+└── site.yml
+```
+
+```sh
+ember -i inventories/prod run site.yml
+ember -i inventories/dev check site.yml
+```
+
+`group_vars/` and `host_vars/` in the project directory, next to
+`ember.yml`, hold values that every environment shares. They come below
+the inventory's own files, so an environment changes a shared value by
+setting it again. When the inventory file is in the project directory
+itself, both are the same directories and are read once.
+
 ## Precedence
 
 For each host, the layers are merged in this order; later ones win:
 
-1. groups, from `all` to the most nested; groups at the same depth by name
+1. the project's `group_vars` files for each group, then its `host_vars`
+   files; see [Environments](#environments)
 2. for each group, its `vars` in the inventory, then its `group_vars` files
 3. the host's variables in the inventory
 4. its `host_vars` files
+
+Groups come from `all` to the most nested; groups at the same depth by
+name.
 
 A group's depth is the length of the longest path from `all` to it. Maps are
 merged key by key; see [Variables](variables.md) for how values merge and

@@ -6,7 +6,7 @@ Options for every command:
 
 | | |
 |---|---|
-| `-i`, `--inventory <INVENTORY>` | The inventory file (default `inventory/hosts.yml`) |
+| `-i`, `--inventory <INVENTORY>` | The inventory file, or a directory holding hosts.yml (default `inventory/hosts.yml`) |
 
 ## `ember vars`
 

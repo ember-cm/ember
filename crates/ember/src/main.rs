@@ -33,7 +33,7 @@ use ember_template::Templar;
     about = "A fast configuration management tool"
 )]
 struct Cli {
-    /// The inventory file
+    /// The inventory file, or a directory holding hosts.yml
     #[arg(short, long, global = true, default_value = "inventory/hosts.yml")]
     inventory: PathBuf,
     #[command(subcommand)]
@@ -318,9 +318,22 @@ fn rendered(vars: Map, builtins: Map) -> Result<Vec<String>, String> {
     Err(errors.join("\nerror: "))
 }
 
+fn load_inventory(given: &Path) -> Result<Inventory, String> {
+    let path = if given.is_dir() {
+        given.join("hosts.yml")
+    } else {
+        given.to_path_buf()
+    };
+    let path = path
+        .canonicalize()
+        .map_err(|error| format!("cannot read the inventory `{}`: {error}", path.display()))?;
+    let project = path.parent().and_then(|dir| project::locate(dir).ok());
+    Inventory::load_in(&path, project.as_deref()).map_err(|error| error.to_string())
+}
+
 fn host_vars(inventory: &Path, target: &Target) -> Result<(Map, Map), String> {
     let host = target.host.as_str();
-    let inventory = Inventory::load(inventory).map_err(|error| error.to_string())?;
+    let inventory = load_inventory(inventory)?;
     if inventory.host(host).is_none() {
         return Err(format!("host `{host}` is not in the inventory"));
     }
@@ -413,7 +426,7 @@ fn agents() -> Result<connection::Agents, String> {
 }
 
 fn ping(inventory: &Path, patterns: &[String]) -> Result<Vec<String>, String> {
-    let inventory = Inventory::load(inventory).map_err(|error| error.to_string())?;
+    let inventory = load_inventory(inventory)?;
     let unknown = inventory.unknown(patterns);
     if !unknown.is_empty() {
         return Err(unknown
@@ -602,7 +615,7 @@ fn planned(
     unlocked: Option<&secrets::Unlocked>,
 ) -> Result<plan::Plan, String> {
     let project = project::find(playbook)?;
-    let inventory = Inventory::load(inventory).map_err(|error| error.to_string())?;
+    let inventory = load_inventory(inventory)?;
     plan::build(&inventory, playbook, project, selection, unlocked).map_err(|problems| {
         let messages = problems.messages();
         let count = messages.len();
