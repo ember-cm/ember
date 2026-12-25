@@ -1694,6 +1694,11 @@ fn check_item(
             if templar.used_shapes() {
                 if crate::transfer::handles(&step.module) {
                     deferred.set(true);
+                } else if ember_modules::command::RUNNERS.contains(&step.module.as_str())
+                    && let Some(args) = &rendered
+                    && let Err(error) = ember_modules::command::exposed(&step.module, args)
+                {
+                    report(error);
                 }
             } else {
                 let args = rendered.unwrap_or_else(|| empty(&step.args.origin));

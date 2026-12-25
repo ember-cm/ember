@@ -378,11 +378,12 @@ fn check_reports_every_problem_before_anything_runs() {
         "check_bad.yml:12:16: a value is undefined",
         "not defined: `missing`",
         "on: web1.example.com",
+        "check_bad.yml:13:16: `cmd` contains a secret",
         "`command` has no argument `chdri`",
         "`|` is shell syntax",
         "check_bad.yml:20:15: `mode` must be quoted",
         "check_bad.yml:21:3: `nosuchgroup` in `hosts` matches no host or group",
-        "9 problems found; nothing was run",
+        "10 problems found; nothing was run",
     ];
     let mut at = 0;
     for text in expected {
@@ -644,13 +645,13 @@ fn encrypted_values_open_with_the_project_key_only_when_running() {
         "leak.yml",
         "- hosts: one\n  tasks:\n    - command: \"echo {{ password }}\"\n",
     );
-    let (ok, stdout, stderr) = check("leak.yml", false);
-    assert!(ok, "{stdout}{stderr}");
-    let (ok, stdout, stderr) = check("leak.yml", true);
-    assert!(
-        !ok && stderr.contains("contains a secret, and command lines are visible"),
-        "{stdout}{stderr}"
-    );
+    for unlock in [false, true] {
+        let (ok, stdout, stderr) = check("leak.yml", unlock);
+        assert!(
+            !ok && stderr.contains("contains a secret, and command lines are visible"),
+            "{stdout}{stderr}"
+        );
+    }
     text.push_str("broken: !encrypted c2VjcmV0\n");
     std::fs::write(&vars, &text).unwrap();
     let (ok, stdout, stderr) = site.ember(&["-i", "hosts.yml", "check", "site.yml"], "");
@@ -5297,4 +5298,45 @@ fn role_variables_reach_only_the_role_itself() {
     assert_eq!(std::fs::read_to_string(out_dir.join("hi")).unwrap(), "hi!");
     assert!(out.contains("\n    none none\n"), "{out}");
     assert!(out.contains("\n    handler hello!\n"), "{out}");
+}
+
+#[test]
+fn check_refuses_a_locked_secret_on_a_command_line() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - command: 'login {{ token }}'
+    - shell:
+        cmd: 'login {{ token }}'
+    - command:
+        argv: [login, '{{ token }}']
+",
+    );
+    write(
+        site.dir.path(),
+        "host_vars/one.yml",
+        &format!("token: {}\n", site.encrypted("s3cret")),
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_ember"))
+        .arg("-i")
+        .arg(site.dir.path().join("hosts.yml"))
+        .arg("check")
+        .arg(site.dir.path().join("site.yml"))
+        .output()
+        .unwrap();
+    let err = String::from_utf8(output.stderr).unwrap();
+    assert!(!output.status.success(), "{err}");
+    assert!(
+        err.contains("site.yml:3:16: `cmd` contains a secret"),
+        "{err}"
+    );
+    assert!(
+        err.contains("site.yml:5:14: the script contains a secret"),
+        "{err}"
+    );
+    assert!(
+        err.contains("site.yml:7:15: `argv` contains a secret"),
+        "{err}"
+    );
+    assert!(err.contains("3 problems found"), "{err}");
 }

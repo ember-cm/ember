@@ -127,8 +127,9 @@ reports an encrypted value in a project without `secrets`, and a value
 that is not something `ember encrypt` wrote.
 
 `ember check --unlock` opens the project key and checks with the
-decrypted values too. Some problems are only found this way, such as a
-secret passed on a command line.
+decrypted values too. Problems that depend on what a secret contains, such
+as a value its module refuses, are only found this way. A secret on a
+command line is found either way.
 
 `ember run` opens the project key only when the playbook uses an
 encrypted value, then checks everything again with the decrypted values

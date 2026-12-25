@@ -105,13 +105,7 @@ pub fn shell_from_node(node: &Node) -> Result<Args, Error> {
             .transpose()?;
         (script, executable)
     };
-    if secret(script) {
-        return Err(Error::new(
-            script.origin.clone(),
-            "the script contains a secret, and it is passed on a command line visible to other users",
-        )
-        .hint("pass the secret in `environment` and use it as `$NAME` in the script"));
-    }
+    refuse_script_secret(script)?;
     let text = text(script, "cmd")?;
     if text.trim().is_empty() {
         return Err(Error::new(script.origin.clone(), "the script is empty"));
@@ -130,6 +124,33 @@ fn options(entries: &Map, args: &mut Args) -> Result<(), Error> {
     args.creates = optional("creates")?;
     args.removes = optional("removes")?;
     args.stdin = optional("stdin")?;
+    Ok(())
+}
+
+pub fn exposed(module: &str, node: &Node) -> Result<(), Error> {
+    let (line, path) = match &node.value {
+        Value::Map(entries) => match (entries.get("cmd"), entries.get("argv")) {
+            (Some(cmd), _) => (cmd, "cmd"),
+            (None, Some(argv)) => (argv, "argv"),
+            (None, None) => return Ok(()),
+        },
+        _ => (node, "cmd"),
+    };
+    if module == SHELL {
+        refuse_script_secret(line)
+    } else {
+        refuse_secret(line, path)
+    }
+}
+
+fn refuse_script_secret(script: &Node) -> Result<(), Error> {
+    if secret(script) {
+        return Err(Error::new(
+            script.origin.clone(),
+            "the script contains a secret, and it is passed on a command line visible to other users",
+        )
+        .hint("pass the secret in `environment` and use it as `$NAME` in the script"));
+    }
     Ok(())
 }
 
