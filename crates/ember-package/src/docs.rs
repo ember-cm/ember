@@ -231,8 +231,8 @@ pub fn fill(page: &str, modules: &Modules) -> Result<(String, Vec<String>), Stri
 
 pub fn update(readme: &str, manifest: &Manifest) -> Result<String, String> {
     let (out, described) = fill(readme, &manifest.modules)?;
-    for name in manifest.modules.keys() {
-        if !described.contains(name) {
+    for (name, module) in &manifest.modules {
+        if !module.args.is_empty() && !described.contains(name) {
             return Err(format!(
                 "the README has no arguments of `{name}`: add `{OPEN}args {name} -->` and `{CLOSE}` where they go"
             ));
