@@ -2991,6 +2991,64 @@ fn reboot_waits_for_the_systemd_lab_to_come_back() {
     assert_ne!(started(), before);
 }
 
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn a_jump_host_is_logged_into_once_and_shared() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let state = root.join("lab/.state").canonicalize().unwrap();
+    let _systemd = SYSTEMD_LAB
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let lab = LabSite::new(
+        "- hosts: all\n  tasks:\n    - command: cat /proc/1/comm\n      changed_when: false\n",
+    );
+    let site = lab.site.path();
+    let sockets = tempfile::tempdir().unwrap();
+    let config = site.join("ssh_config");
+    write(
+        site,
+        "ssh_config",
+        &format!(
+            "Host ember-jumped
+  HostName systemd
+  ProxyJump ember-target
+  HostKeyAlias [127.0.0.1]:2202
+Host *
+  User ops
+  IdentityFile {state}/lab_key
+  IdentitiesOnly yes
+  UserKnownHostsFile {state}/known_hosts
+  StrictHostKeyChecking yes
+  ControlMaster auto
+  ControlPath {sockets}/%C
+  ControlPersist 5
+Host ember-target
+  HostName 127.0.0.1
+  Port 2201
+  ProxyCommand sh -c 'echo >> {sockets}/logins; exec nc %h %p'
+",
+            state = state.display(),
+            sockets = sockets.path().display()
+        ),
+    );
+    write(site, "hosts.yml", "all:\n  hosts:\n    lab:\n    jumped:\n");
+    for (host, name) in [("lab", "ember-target"), ("jumped", "ember-jumped")] {
+        write(
+            site,
+            &format!("host_vars/{host}.yml"),
+            &format!(
+                "connection:\n  host: {name}\n  ssh_options: [-F, '{}']\n",
+                config.display()
+            ),
+        );
+    }
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("| systemd"), "{out}");
+    let logins = std::fs::read_to_string(sockets.path().join("logins")).unwrap();
+    assert_eq!(logins.lines().count(), 1, "{out}{err}");
+}
+
 fn untimed(out: &str) -> String {
     out.lines()
         .map(|line| match line.rsplit_once("  ") {

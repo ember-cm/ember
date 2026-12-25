@@ -221,11 +221,16 @@ pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
     }
     let started = Instant::now();
     type Opened = (Connection, Vec<Pending>, Vec<(String, Connection)>);
+    let transports: Vec<Transport> = destinations
+        .iter()
+        .map(|destination| Transport::to((*destination).clone()))
+        .collect();
+    crate::connection::open_jumps(&transports);
     let opened: Vec<Result<Opened, String>> = std::thread::scope(|scope| {
         let handles: Vec<_> = destinations
             .iter()
-            .map(|destination| {
-                let transport = Transport::to((*destination).clone());
+            .zip(&transports)
+            .map(|(destination, transport)| {
                 let name = destination.name.clone();
                 let build = build_for(plan, &name);
                 let project = plan.project.id.as_str();
@@ -240,7 +245,7 @@ pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
                     }
                 }
                 scope.spawn(move || {
-                    let mut connection = Connection::open_as(&transport, agents, None, build)?;
+                    let mut connection = Connection::open_as(transport, agents, None, build)?;
                     let pending = pending(&mut connection, project, &[], &[]).map_err(|error| {
                         format!("{name}: cannot read pending handlers: {error}")
                     })?;
@@ -248,7 +253,6 @@ pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
                         let handles: Vec<_> = users
                             .iter()
                             .map(|user| {
-                                let transport = &transport;
                                 inner.spawn(move || {
                                     Connection::open_as(transport, agents, Some(user), build)
                                 })
@@ -281,7 +285,7 @@ pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
             .collect()
     });
     let mut hosts = Vec::new();
-    for (destination, result) in destinations.into_iter().zip(opened) {
+    for ((destination, transport), result) in destinations.into_iter().zip(transports).zip(opened) {
         let (connection, pending, elevated, unreachable) = match result {
             Ok((connection, pending, elevated)) => (Some(connection), pending, elevated, None),
             Err(error) => {
@@ -295,7 +299,7 @@ pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
             unreachable,
             registered: Vec::new(),
             gathered: false,
-            transport: Transport::to(destination.clone()),
+            transport,
             build: build_for(plan, &destination.name),
             elevated,
             project: plan.project.id.clone(),

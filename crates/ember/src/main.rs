@@ -385,7 +385,7 @@ fn ping(inventory: &Path, patterns: &[String]) -> Result<Vec<String>, String> {
     let mut problems = Vec::new();
     for host in &hosts {
         match destination::for_host(&inventory, host) {
-            Ok(destination) => destinations.push((*host, destination)),
+            Ok(destination) => destinations.push((*host, connection::Transport::to(destination))),
             Err(message) => problems.push(message),
         }
     }
@@ -393,12 +393,13 @@ fn ping(inventory: &Path, patterns: &[String]) -> Result<Vec<String>, String> {
         return Err(problems.join("\nerror: "));
     }
     let agents = agents()?;
+    connection::open_jumps(destinations.iter().map(|(_, transport)| transport));
     let results: Vec<Result<String, String>> = std::thread::scope(|scope| {
         let handles: Vec<_> = destinations
             .into_iter()
-            .map(|(host, destination)| {
+            .map(|(host, transport)| {
                 let agents = &agents;
-                scope.spawn(move || ping_host(host, destination, agents))
+                scope.spawn(move || ping_host(host, &transport, agents))
             })
             .collect();
         handles
@@ -430,12 +431,11 @@ fn ping(inventory: &Path, patterns: &[String]) -> Result<Vec<String>, String> {
 
 fn ping_host(
     host: &str,
-    destination: connection::Destination,
+    transport: &connection::Transport,
     agents: &connection::Agents,
 ) -> Result<String, String> {
     let started = std::time::Instant::now();
-    let transport = connection::Transport::to(destination);
-    let mut agent = connection::Connection::open(&transport, agents)?;
+    let mut agent = connection::Connection::open(transport, agents)?;
     let connected = started.elapsed();
     let args = ember_modules::command::Args {
         argv: vec!["true".to_owned()],

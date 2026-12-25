@@ -112,17 +112,142 @@ pub struct Destination {
 
 #[derive(Clone, Debug)]
 pub enum Transport {
-    Ssh(Destination),
+    Ssh(Destination, Sharing),
     Local {
         name: String,
         env: Vec<(String, String)>,
     },
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sharing {
+    theirs: bool,
+    persists: bool,
+    jump: Option<String>,
+    config: Option<String>,
+}
+
+impl Sharing {
+    fn of(destination: &Destination) -> Self {
+        let mut command = Command::new("ssh");
+        command.arg("-G");
+        if let Some(user) = &destination.user {
+            command.arg("-l").arg(user);
+        }
+        if let Some(port) = destination.port {
+            command.arg("-p").arg(port.to_string());
+        }
+        let config = destination
+            .options
+            .iter()
+            .position(|option| option == "-F")
+            .and_then(|index| destination.options.get(index + 1))
+            .cloned();
+        command.args(&destination.options);
+        Self::read(command.arg("--").arg(&destination.host), config)
+    }
+
+    fn of_jump(hop: &str, config: Option<&str>) -> Self {
+        let mut command = Command::new("ssh");
+        command.arg("-G");
+        if let Some(config) = config {
+            command.arg("-F").arg(config);
+        }
+        Self::read(command.arg("--").arg(hop), config.map(str::to_owned))
+    }
+
+    fn read(command: &mut Command, config: Option<String>) -> Self {
+        let output = command
+            .stdin(Stdio::null())
+            .stderr(Stdio::null())
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).into_owned())
+            .unwrap_or_default();
+        let setting = |key: &str| {
+            output.lines().find_map(|line| {
+                line.strip_prefix(key)
+                    .and_then(|rest| rest.strip_prefix(' '))
+            })
+        };
+        Self {
+            theirs: setting("controlmaster").is_some_and(|value| value != "false")
+                && setting("controlpath").is_some(),
+            persists: setting("controlpersist").is_some_and(|value| value != "no"),
+            jump: setting("proxyjump").map(str::to_owned),
+            config,
+        }
+    }
+}
+
+pub fn open_jumps<'a>(transports: impl IntoIterator<Item = &'a Transport>) {
+    let mut opened: Vec<(&str, Option<&str>)> = Vec::new();
+    for transport in transports {
+        let Transport::Ssh(_, sharing) = transport else {
+            continue;
+        };
+        let Some(jump) = sharing.jump.as_deref() else {
+            continue;
+        };
+        let key = (jump, sharing.config.as_deref());
+        if opened.contains(&key) {
+            continue;
+        }
+        opened.push(key);
+        open_jump(jump, sharing.config.as_deref());
+    }
+}
+
+fn open_jump(jump: &str, config: Option<&str>) {
+    let hops: Vec<&str> = jump.split(',').collect();
+    let Some((last, before)) = hops.split_last() else {
+        return;
+    };
+    let hop = if last.contains(':') {
+        format!("ssh://{last}")
+    } else {
+        (*last).to_owned()
+    };
+    let sharing = Sharing::of_jump(&hop, config);
+    if !sharing.theirs {
+        return;
+    }
+    let base = || {
+        let mut command = Command::new("ssh");
+        if let Some(config) = config {
+            command.arg("-F").arg(config);
+        }
+        if !before.is_empty() {
+            command.arg("-J").arg(before.join(","));
+        }
+        command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        command
+    };
+    let running = base()
+        .args(["-O", "check", "--", &hop])
+        .status()
+        .is_ok_and(|status| status.success());
+    if running {
+        return;
+    }
+    let mut command = base();
+    if !sharing.persists {
+        command.args(["-o", "ControlPersist=60"]);
+    }
+    let _ = command.args(["-T", "--", &hop, "true"]).status();
+}
+
 impl Transport {
     pub fn to(destination: Destination) -> Self {
         match destination.via {
-            Via::Ssh => Self::Ssh(destination),
+            Via::Ssh => {
+                let sharing = Sharing::of(&destination);
+                Self::Ssh(destination, sharing)
+            }
             Via::Local => Self::Local {
                 name: destination.name,
                 env: Vec::new(),
@@ -132,8 +257,8 @@ impl Transport {
 
     fn command(&self, remote: &str) -> Command {
         match self {
-            Self::Ssh(destination) => {
-                let mut command = ssh(destination);
+            Self::Ssh(destination, sharing) => {
+                let mut command = ssh(destination, sharing);
                 command.arg("--").arg(&destination.host).arg(remote);
                 command
             }
@@ -148,20 +273,20 @@ impl Transport {
 
     pub fn patient(&self, seconds: u64) -> Self {
         match self {
-            Self::Ssh(destination) => {
+            Self::Ssh(destination, sharing) => {
                 let mut destination = destination.clone();
                 destination
                     .options
                     .extend(["-o".to_owned(), format!("ConnectTimeout={seconds}")]);
-                Self::Ssh(destination)
+                Self::Ssh(destination, sharing.clone())
             }
             Self::Local { .. } => self.clone(),
         }
     }
 
     pub fn end_shared(&self) {
-        if let Self::Ssh(destination) = self {
-            let _ = ssh(destination)
+        if let Self::Ssh(destination, sharing) = self {
+            let _ = ssh(destination, sharing)
                 .args(["-O", "exit", "--", &destination.host])
                 .stdin(Stdio::null())
                 .stdout(Stdio::null())
@@ -172,26 +297,16 @@ impl Transport {
 
     fn name(&self) -> &str {
         match self {
-            Self::Ssh(destination) if destination.name.is_empty() => &destination.host,
-            Self::Ssh(destination) => &destination.name,
+            Self::Ssh(destination, _) if destination.name.is_empty() => &destination.host,
+            Self::Ssh(destination, _) => &destination.name,
             Self::Local { name, .. } => name,
         }
     }
 }
 
-fn ssh(destination: &Destination) -> Command {
-    let dir = control_dir();
-    let _ = std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(&dir);
+fn ssh(destination: &Destination, sharing: &Sharing) -> Command {
     let mut command = Command::new("ssh");
-    command
-        .arg("-T")
-        .args(["-o", "ControlMaster=auto"])
-        .arg("-o")
-        .arg(format!("ControlPath={}/%C", dir.display()))
-        .args(["-o", "ControlPersist=60"]);
+    command.arg("-T");
     if let Some(user) = &destination.user {
         command.arg("-l").arg(user);
     }
@@ -199,6 +314,20 @@ fn ssh(destination: &Destination) -> Command {
         command.arg("-p").arg(port.to_string());
     }
     command.args(&destination.options);
+    if !sharing.theirs {
+        let dir = control_dir();
+        let _ = std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir);
+        command
+            .args(["-o", "ControlMaster=auto"])
+            .arg("-o")
+            .arg(format!("ControlPath={}/%C", dir.display()));
+    }
+    if !sharing.theirs || !sharing.persists {
+        command.args(["-o", "ControlPersist=60"]);
+    }
     command
 }
 
@@ -811,7 +940,7 @@ mod tests {
     #[ignore = "needs the lab: lab/lab.sh up"]
     fn ssh_to_the_lab_uploads_once_and_then_uses_the_cache() {
         let config = concat!(env!("CARGO_MANIFEST_DIR"), "/../../lab/.state/ssh_config");
-        let transport = Transport::Ssh(super::Destination {
+        let transport = Transport::to(super::Destination {
             host: "ember-target".to_owned(),
             options: vec!["-F".to_owned(), config.to_owned()],
             ..super::Destination::default()
@@ -826,7 +955,7 @@ mod tests {
         );
         let lab = Lab::with_agent(std::path::Path::new(musl));
         let agents = lab.agents();
-        let cleanup = Transport::Ssh(super::Destination {
+        let cleanup = Transport::to(super::Destination {
             host: "ember-target".to_owned(),
             options: vec!["-F".to_owned(), config.to_owned()],
             ..super::Destination::default()
