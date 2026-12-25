@@ -1,5 +1,6 @@
 site_name: Ember
 site_description: A fast configuration management tool
+site_url: https://ember-cm.github.io/ember/
 repo_url: https://github.com/ember-cm/ember
 edit_uri: edit/main/docs/pages/
 docs_dir: pages
