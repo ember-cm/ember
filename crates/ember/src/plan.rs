@@ -308,28 +308,6 @@ impl Plan {
     pub fn tasks(&self) -> usize {
         self.plays.iter().map(|play| play.steps.len()).sum()
     }
-
-    pub fn decrypt(&mut self, unlocked: &crate::secrets::Unlocked) -> Result<(), String> {
-        for play in &mut self.plays {
-            let hostvars = std::sync::Arc::make_mut(&mut play.hostvars);
-            let shared = hostvars
-                .values_mut()
-                .flat_map(|vars| std::sync::Arc::make_mut(vars).values_mut());
-            let own = play
-                .hosts
-                .iter_mut()
-                .flat_map(|host| host.vars.values_mut());
-            let args = play
-                .steps
-                .iter_mut()
-                .chain(play.handlers.iter_mut())
-                .map(|step| &mut step.args);
-            for root in shared.chain(own).chain(args) {
-                open(root, unlocked)?;
-            }
-        }
-        Ok(())
-    }
 }
 
 fn roots(play: &PlayPlan) -> impl Iterator<Item = &Node> {
@@ -358,6 +336,7 @@ fn open(node: &mut Node, unlocked: &crate::secrets::Unlocked) -> Result<(), Stri
             *text = unlocked
                 .decrypt(text)
                 .map_err(|error| format!("{}: {error}", node.origin))?;
+            node.tag = Some(Tag::Decrypted);
         }
         Value::List(items) => {
             for item in items {
@@ -450,6 +429,7 @@ pub fn build(
     path: &Path,
     project: Project,
     selection: &Selection,
+    unlocked: Option<&crate::secrets::Unlocked>,
 ) -> Result<Plan, Problems> {
     let mut problems = Problems::default();
     let limited: Option<Vec<&str>> =
@@ -470,7 +450,17 @@ pub fn build(
     };
     let mut plays = Vec::new();
     let mut registered = HashMap::new();
-    let hostvars = std::sync::Arc::new(host_table(inventory, path));
+    let mut table = host_table(inventory, path);
+    if let Some(unlocked) = unlocked {
+        for vars in table.values_mut() {
+            for node in std::sync::Arc::make_mut(vars).values_mut() {
+                if let Err(message) = open(node, unlocked) {
+                    problems.add(message, None);
+                }
+            }
+        }
+    }
+    let hostvars = std::sync::Arc::new(table);
     let mut codes = Codes::default();
     let mut tagged = std::collections::BTreeSet::new();
     let shared = Shared {
@@ -480,6 +470,7 @@ pub fn build(
         project: &project,
         selection,
         limited: limited.as_deref(),
+        unlocked,
     };
     for play in &playbook.plays {
         if let Some(plan) = play_plan(
@@ -567,6 +558,7 @@ struct Shared<'a> {
     project: &'a Project,
     selection: &'a Selection,
     limited: Option<&'a [&'a str]>,
+    unlocked: Option<&'a crate::secrets::Unlocked>,
 }
 
 fn play_plan(
@@ -584,6 +576,7 @@ fn play_plan(
         project,
         selection,
         limited,
+        unlocked,
     } = *shared;
     let name = play.name.clone().unwrap_or_else(|| play.hosts.join(", "));
     let mut inherited = Inherited::default();
@@ -697,13 +690,18 @@ fn play_plan(
             }
         }
     }
+    if let Some(unlocked) = unlocked {
+        for step in steps.iter_mut().chain(handlers.iter_mut()) {
+            if let Err(message) = open(&mut step.args, unlocked) {
+                problems.add(message, None);
+            }
+        }
+    }
     let mut host_plans = Vec::new();
     for host in hosts {
         let shapes = registered.entry(host.to_owned()).or_default();
         let all: Vec<&Step> = steps.iter().chain(&handlers).collect();
-        if let Some(plan) = host_plan(
-            inventory, path, hostvars, play, host, &all, shapes, problems,
-        ) {
+        if let Some(plan) = host_plan(shared, play, host, &all, shapes, problems) {
             host_plans.push(plan);
         }
     }
@@ -1158,15 +1156,20 @@ fn unavailable(task: &ModuleTask) -> Error {
 
 #[allow(clippy::too_many_arguments)]
 fn host_plan(
-    inventory: &Inventory,
-    path: &Path,
-    hostvars: &std::sync::Arc<ember_template::Hosts>,
+    shared: &Shared<'_>,
     play: &Play,
     host: &str,
     steps: &[&Step],
     registered: &mut Vec<(String, Shape)>,
     problems: &mut Problems,
 ) -> Option<HostPlan> {
+    let Shared {
+        inventory,
+        path,
+        hostvars,
+        unlocked,
+        ..
+    } = *shared;
     let mut vars = match scope::play_vars(inventory, host, play) {
         Ok(vars) => vars,
         Err(message) => {
@@ -1174,6 +1177,13 @@ fn host_plan(
             return None;
         }
     };
+    if let Some(unlocked) = unlocked {
+        for node in vars.values_mut() {
+            if let Err(message) = open(node, unlocked) {
+                problems.add(message, Some(host));
+            }
+        }
+    }
     vars.extend(builtins::for_host(inventory, host, Some(path)));
     let destination = match destination::resolve(host, &vars) {
         Ok(destination) => Some(destination),

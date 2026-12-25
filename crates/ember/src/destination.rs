@@ -106,7 +106,10 @@ pub fn parse(host: &str, node: &Node) -> Result<Destination, Error> {
 }
 
 fn secret_check(node: &Node, path: &str) -> Result<(), Error> {
-    if matches!(node.tag, Some(Tag::Secret | Tag::Encrypted)) {
+    if matches!(
+        node.tag,
+        Some(Tag::Secret | Tag::Encrypted | Tag::Decrypted)
+    ) {
         return Err(Error::new(
             node.origin.clone(),
             format!("`{path}` cannot be a secret"),

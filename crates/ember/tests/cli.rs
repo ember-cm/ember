@@ -345,12 +345,11 @@ fn check_reports_every_problem_before_anything_runs() {
         "check_bad.yml:12:16: a value is undefined",
         "not defined: `missing`",
         "on: web1.example.com",
-        "contains a secret, and command lines are visible to other users",
         "`command` has no argument `chdri`",
         "`|` is shell syntax",
         "check_bad.yml:20:15: `mode` must be quoted",
         "play `Nobody` matches no hosts",
-        "10 problems found; nothing was run",
+        "9 problems found; nothing was run",
     ];
     let mut at = 0;
     for text in expected {
@@ -598,6 +597,27 @@ fn encrypted_values_open_with_the_project_key_only_when_running() {
     std::fs::write(site.identity(), theirs.to_string().expose_secret()).unwrap();
     let (ok, stdout, stderr) = site.run();
     assert!(ok, "{stdout}{stderr}");
+    let check = |playbook: &str, unlock: bool| {
+        let mut args = vec!["-i", "hosts.yml", "check", playbook];
+        if unlock {
+            args.push("--unlock");
+        }
+        site.ember(&args, "")
+    };
+    let (ok, stdout, stderr) = check("site.yml", true);
+    assert!(ok, "{stdout}{stderr}");
+    write(
+        site.dir.path(),
+        "leak.yml",
+        "- hosts: one\n  tasks:\n    - command: \"echo {{ password }}\"\n",
+    );
+    let (ok, stdout, stderr) = check("leak.yml", false);
+    assert!(ok, "{stdout}{stderr}");
+    let (ok, stdout, stderr) = check("leak.yml", true);
+    assert!(
+        !ok && stderr.contains("contains a secret, and command lines are visible"),
+        "{stdout}{stderr}"
+    );
     text.push_str("broken: !encrypted c2VjcmV0\n");
     std::fs::write(&vars, &text).unwrap();
     let (ok, stdout, stderr) = site.ember(&["-i", "hosts.yml", "check", "site.yml"], "");

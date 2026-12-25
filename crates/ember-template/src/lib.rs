@@ -112,7 +112,11 @@ impl<'a> Templar<'a> {
     pub fn bind(&self, name: &str, node: &Node, secret: bool) {
         let resolved = Resolved {
             value: to_jinja(&node.value),
-            secret: secret || matches!(node.tag, Some(Tag::Secret | Tag::Encrypted)),
+            secret: secret
+                || matches!(
+                    node.tag,
+                    Some(Tag::Secret | Tag::Encrypted | Tag::Decrypted)
+                ),
         };
         lock(&self.core.bound).insert(name.to_owned(), resolved);
         lock(&self.core.cache).clear();
@@ -294,8 +298,13 @@ impl Core {
     }
 
     fn render(self: &Arc<Self>, node: &Node) -> Result<Option<Node>, Error> {
-        if node.tag == Some(Tag::Encrypted) {
-            return Ok(Some(node.clone()));
+        match node.tag {
+            Some(Tag::Encrypted) => {
+                self.probe.touched.store(true, Ordering::Relaxed);
+                return Ok(Some(node.clone()));
+            }
+            Some(Tag::Decrypted) => return Ok(Some(node.clone())),
+            _ => {}
         }
         let value = match &node.value {
             Value::Str(text) if has_template(text) => {
@@ -510,7 +519,11 @@ impl Core {
         node: &Node,
         marked: bool,
     ) -> Result<Resolved, Error> {
-        let marked = marked || matches!(node.tag, Some(Tag::Encrypted | Tag::Secret));
+        let marked = marked
+            || matches!(
+                node.tag,
+                Some(Tag::Encrypted | Tag::Decrypted | Tag::Secret)
+            );
         match &node.value {
             Value::Map(_) | Value::List(_) => Ok(Resolved {
                 value: Jinja::from_object(lazy::Lazy {
@@ -521,7 +534,11 @@ impl Core {
                 }),
                 secret: false,
             }),
-            Value::Str(text) if node.tag == Some(Tag::Encrypted) => Ok(Resolved {
+            Value::Str(_) if node.tag == Some(Tag::Encrypted) => Ok(Resolved {
+                value: self.unknown(&node.origin),
+                secret: true,
+            }),
+            Value::Str(text) if node.tag == Some(Tag::Decrypted) => Ok(Resolved {
                 value: Jinja::from(text.as_str()),
                 secret: true,
             }),

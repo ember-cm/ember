@@ -54,7 +54,10 @@ pub fn texts(node: &Node, path: &str) -> Result<Vec<String>, Error> {
 }
 
 pub fn secret(node: &Node) -> bool {
-    if matches!(node.tag, Some(Tag::Secret | Tag::Encrypted)) {
+    if matches!(
+        node.tag,
+        Some(Tag::Secret | Tag::Encrypted | Tag::Decrypted)
+    ) {
         return true;
     }
     match &node.value {

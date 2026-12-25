@@ -370,17 +370,25 @@ fn ternary_combine_mandatory() {
 }
 
 #[test]
-fn encrypted_values_are_secret_and_not_rendered() {
-    let vars = vars("k: !encrypted 'age1{{ x }}'\n");
+fn encrypted_values_are_unknown_and_decrypted_ones_are_secret_text() {
+    let mut vars = vars("k: !encrypted sealed\n");
+    let templar = Templar::new(&vars).running();
+    templar.render(&node("'{{ k }}'")).unwrap();
+    assert!(templar.used_shapes());
+    if let Some(k) = vars.get_mut("k") {
+        k.value = Value::Str("age1{{ x }}".to_owned());
+        k.tag = Some(Tag::Decrypted);
+    }
     let templar = Templar::new(&vars).running();
     let out = templar.render(&node("'{{ k }}'")).unwrap().unwrap();
+    assert!(!templar.used_shapes());
     assert_eq!(out.tag, Some(Tag::Secret));
     assert_eq!(out.value, Value::Str("age1{{ x }}".to_owned()));
 }
 
 #[test]
 fn password_hashes_wait_for_the_run() {
-    let vars = vars("k: !encrypted sealed\n");
+    let vars = vars("k: plain\n");
     let templar = Templar::new(&vars);
     let hashed = "'{{ k | password_hash(\"sha512\", \"salt\", rounds=999999999) }}'";
     templar.render(&node(hashed)).unwrap();

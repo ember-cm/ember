@@ -99,6 +99,9 @@ enum Command {
         playbook: PathBuf,
         #[command(flatten)]
         select: Select,
+        /// Open the project key and check with the decrypted values too
+        #[arg(long)]
+        unlock: bool,
     },
     /// Check a playbook, then run it on its hosts
     Run {
@@ -183,9 +186,11 @@ fn main() -> ExitCode {
                 }
             })
         }
-        Command::Check { playbook, select } => {
-            check(&cli.inventory, &playbook, &select.selection())
-        }
+        Command::Check {
+            playbook,
+            select,
+            unlock,
+        } => check(&cli.inventory, &playbook, &select.selection(), unlock),
         Command::Run {
             playbook,
             select,
@@ -196,13 +201,10 @@ fn main() -> ExitCode {
             color,
         } => {
             console::init(color, verbose);
-            planned(&cli.inventory, &playbook, &select.selection()).and_then(|mut plan| {
+            let selection = select.selection();
+            planned(&cli.inventory, &playbook, &selection, None).and_then(|plan| {
                 let agents = agents()?;
-                if plan.encrypted {
-                    let settings = plan.project.secrets.as_ref().ok_or_else(no_secrets)?;
-                    let unlocked = secrets::unlock(settings, TERMINAL)?;
-                    plan.decrypt(&unlocked)?;
-                }
+                let plan = opened(&cli.inventory, &playbook, &selection, plan)?;
                 run::run(
                     &plan,
                     &agents,
@@ -551,10 +553,11 @@ fn planned(
     inventory: &Path,
     playbook: &Path,
     selection: &plan::Selection,
+    unlocked: Option<&secrets::Unlocked>,
 ) -> Result<plan::Plan, String> {
     let project = project::find(playbook)?;
     let inventory = Inventory::load(inventory).map_err(|error| error.to_string())?;
-    plan::build(&inventory, playbook, project, selection).map_err(|problems| {
+    plan::build(&inventory, playbook, project, selection, unlocked).map_err(|problems| {
         let messages = problems.messages();
         let count = messages.len();
         format!(
@@ -565,12 +568,30 @@ fn planned(
     })
 }
 
+fn opened(
+    inventory: &Path,
+    playbook: &Path,
+    selection: &plan::Selection,
+    plan: plan::Plan,
+) -> Result<plan::Plan, String> {
+    if !plan.encrypted {
+        return Ok(plan);
+    }
+    let settings = plan.project.secrets.as_ref().ok_or_else(no_secrets)?;
+    let unlocked = secrets::unlock(settings, TERMINAL)?;
+    planned(inventory, playbook, selection, Some(&unlocked))
+}
+
 fn check(
     inventory: &Path,
     playbook: &Path,
     selection: &plan::Selection,
+    unlock: bool,
 ) -> Result<Vec<String>, String> {
-    let plan = planned(inventory, playbook, selection)?;
+    let mut plan = planned(inventory, playbook, selection, None)?;
+    if unlock {
+        plan = opened(inventory, playbook, selection, plan)?;
+    }
     let hosts: usize = plan.plays.iter().map(|play| play.hosts.len()).sum();
     Ok(vec![format!(
         "{}: ok, {} plays, {} tasks, {} hosts",
