@@ -26,6 +26,7 @@ pub mod system;
 pub mod systemd;
 mod textfile;
 pub mod unpack;
+pub mod wait;
 pub mod web;
 
 use std::fmt;
@@ -59,12 +60,13 @@ pub const AVAILABLE: &[&str] = &[
     substitute::NAME,
     ini::NAME,
     deb822::NAME,
+    wait::NAME,
     sources::NAME,
     web::NAME,
     mount::NAME,
 ];
 
-pub const PLANNED: &[&str] = &["wait_for"];
+pub const PLANNED: &[&str] = &[];
 
 fn common() -> Vec<(&'static str, Shape)> {
     vec![
@@ -132,6 +134,13 @@ pub fn shape(name: &str) -> Shape {
             ("path", Shape::Unknown),
             ("state", Shape::Unknown),
             ("cache_updated", Shape::Unknown),
+        ]),
+        wait::NAME => fields.extend([
+            ("elapsed", Shape::Unknown),
+            ("state", Shape::Unknown),
+            ("match_groups", Shape::List(Box::new(Shape::Unknown))),
+            ("port", Shape::Unknown),
+            ("path", Shape::Unknown),
         ]),
         deb822::NAME => fields.extend([
             ("dest", Shape::Unknown),
@@ -258,6 +267,7 @@ pub fn prepare(name: &str, args: &Node) -> Result<Vec<u8>, Error> {
         substitute::NAME => to_body(&substitute::from_node(args)?),
         ini::NAME => to_body(&ini::from_node(args)?),
         deb822::NAME => to_body(&deb822::from_node(args)?),
+        wait::NAME => to_body(&wait::from_node(args)?),
         sources::NAME => to_body(&sources::from_node(args)?),
         web::NAME => to_body(&web::from_node(args)?),
         mount::NAME => to_body(&mount::from_node(args)?),
@@ -414,6 +424,7 @@ fn run(name: &str, args: &[u8], overlay: Option<&mut file::Overlay>) -> Result<O
         mount::NAME => settle(mount::run(&decode(args)?, overlay)),
         sources::NAME => sources::run(&decode(args)?, overlay.is_some()),
         deb822::NAME => deb822::run(&decode(args)?, overlay.is_some()),
+        wait::NAME => wait::run(&decode(args)?, overlay.is_some()),
         web::NAME => web::run(&decode(args)?, overlay.is_some()),
         other => Err(format!("unknown module `{other}`")),
     }

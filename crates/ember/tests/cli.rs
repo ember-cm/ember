@@ -340,7 +340,7 @@ fn check_reports_every_problem_before_anything_runs() {
         "check_bad.yml:6:15: no handler answers to `restart`",
         "unknown module `comand`",
         "did you mean `command`?",
-        "check_bad.yml:9:9: module `wait_for` is not available yet",
+        "check_bad.yml:9:15: `path` must be absolute, not `x`",
         "module `mysql.user` is external",
         "check_bad.yml:12:16: a value is undefined",
         "not defined: `missing`",
@@ -625,6 +625,28 @@ fn encrypted_values_open_with_the_project_key_only_when_running() {
         !ok && stderr.contains("this is not an encrypted value"),
         "{stdout}{stderr}"
     );
+}
+
+#[test]
+fn wait_for_waits_for_a_file_on_the_host() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - shell: (sleep 1; echo ready > {{ out }}/flag) > /dev/null 2>&1 &
+    - wait_for:
+        path: '{{ out }}/flag'
+        search_regex: '^(r\\w+)'
+        timeout: 10
+      register: waited
+    - copy:
+        content: '{{ waited.match_groups[0] }}'
+        dest: '{{ out }}/seen'
+",
+    );
+    let (ok, stdout, stderr) = site.run();
+    assert!(ok, "{stdout}{stderr}");
+    let seen = std::fs::read_to_string(site.dir.path().join("out/seen")).unwrap();
+    assert_eq!(seen, "ready");
 }
 
 #[test]

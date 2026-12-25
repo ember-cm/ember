@@ -6,7 +6,7 @@
       notify: restart
     - comand: echo typo
     - wait_for:
-        path: /x
+        path: x
     - mysql.user:
         name: app
     - command: "echo {{ missing }}"
