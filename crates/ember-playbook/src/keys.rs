@@ -18,6 +18,7 @@ pub const PLAY: &[&str] = &[
     "any_errors_fatal",
     "tags",
     "check_mode",
+    "timeout",
 ];
 
 pub const COMMON: &[&str] = &[
@@ -35,6 +36,7 @@ pub const COMMON: &[&str] = &[
     "secret",
     "ignore_errors",
     "any_errors_fatal",
+    "timeout",
 ];
 
 pub const MODULE_TASK: &[&str] = &[

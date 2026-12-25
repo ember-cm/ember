@@ -417,6 +417,23 @@ inside.
 A tag given to `--tags` or `--skip-tags` that no task has is an error.
 `meta: flush_handlers` always runs.
 
+## timeout
+
+`timeout` stops a task that runs too long. After that many seconds, Ember
+kills the programs the task started on the host, with everything they
+started in turn, and the task fails with `the task timed out after 600 s`.
+`ignore_errors` and `rescue` handle that as any other failure.
+
+```yaml
+- command: /usr/local/bin/backup
+  timeout: 600
+```
+
+The limit applies to each loop item and each `until` attempt. It covers
+programs only: a module that does its work without one, such as a download
+with `get_url`, uses its own `timeout` argument. On a block or play, it is
+the limit of each task inside.
+
 ## Starting later and stepping
 
 `--start-at-task NAME` leaves out every task before the first one named

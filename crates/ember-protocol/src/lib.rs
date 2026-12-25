@@ -41,6 +41,7 @@ pub enum Request {
         name: String,
         args: Vec<u8>,
         check: bool,
+        timeout: Option<u32>,
     },
     Facts,
     Pending {
@@ -55,6 +56,7 @@ pub enum Request {
         args: Vec<u8>,
         check: bool,
         grants: Grants,
+        timeout: Option<u32>,
     },
 }
 

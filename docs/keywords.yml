@@ -19,6 +19,7 @@ play:
     any_errors_fatal: {type: bool, optional: true, description: stop every host when a task fails on one}
     tags: {type: any, optional: true, description: tags for every task of the play}
     check_mode: {type: bool, optional: true, description: "`true` runs every task in check mode, `false` runs them for real even with `--check`"}
+    timeout: {type: int, optional: true, description: "stop the programs of each task after this many seconds and fail the task"}
 task:
   description: Keywords of every task, block and import.
   args:
@@ -36,6 +37,7 @@ task:
     secret: {type: bool, optional: true, description: keep the task's values and output out of the output and logs}
     ignore_errors: {type: bool, optional: true, description: carry on with the host when the task fails}
     any_errors_fatal: {type: bool, optional: true, description: stop every host when this task fails on one}
+    timeout: {type: int, optional: true, description: "stop the task's programs after this many seconds and fail the task"}
 module:
   description: Keywords of a task that runs a module.
   args:

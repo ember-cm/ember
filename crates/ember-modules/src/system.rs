@@ -211,11 +211,7 @@ fn set_hostname(name: &str) -> Result<(), String> {
             message
         }
     };
-    match std::process::Command::new("hostname")
-        .arg(name)
-        .stdin(std::process::Stdio::null())
-        .output()
-    {
+    match crate::process::output(std::process::Command::new("hostname").arg(name)) {
         Ok(output) if output.status.success() => Ok(()),
         Ok(output) => Err(failed(String::from_utf8_lossy(&output.stderr).trim())),
         Err(error) if error.kind() == ErrorKind::NotFound => {

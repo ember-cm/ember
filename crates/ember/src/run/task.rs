@@ -388,13 +388,21 @@ impl Target<'_> {
     pub(super) fn call(&mut self, request: &Request) -> Result<Result<Reply, Refused>, String> {
         match self {
             Self::Remote(connection) => connection.call(request),
-            Self::Local(session) => match request {
-                Request::Module { name, args, check } => Ok(session
-                    .run(name, args, *check)
+            Self::Local(session) => {
+                match request {
+                    Request::Module {
+                        name,
+                        args,
+                        check,
+                        timeout,
+                    } => Ok(ember_modules::process::within(*timeout, || {
+                        session.run(name, args, *check)
+                    })
                     .map(Reply::from)
                     .map_err(|message| Refused { message })),
-                _ => Err("only modules run on localhost".to_owned()),
-            },
+                    _ => Err("only modules run on localhost".to_owned()),
+                }
+            }
         }
     }
 
@@ -719,6 +727,7 @@ fn prepare(
             name: name.to_owned(),
             args: bytes,
             check: options.check,
+            timeout: step.timeout,
         },
         args,
         transfer,
@@ -774,6 +783,7 @@ fn complete(
                     name: ember_modules::copy::NAME.to_owned(),
                     args: ember_protocol::to_body(&full).map_err(|error| error.to_string())?,
                     check: options.check,
+                    timeout: step.timeout,
                 };
                 answer = connection.call(&request)?;
             }
@@ -893,6 +903,7 @@ fn run_external(
         args: ember_protocol::to_body(&packed).map_err(|error| error.to_string())?,
         check: options.check,
         grants,
+        timeout: step.timeout,
     };
     let mut uploaded = false;
     loop {

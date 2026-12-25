@@ -3,7 +3,7 @@ use std::fs;
 use std::io::{Read, Write};
 use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt, chown};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use ember_model::{Error, Node, Value};
 use ember_protocol::Data;
@@ -481,10 +481,7 @@ fn check(command: &[String], file: &Path) -> Result<(), String> {
     let (program, rest) = argv
         .split_first()
         .ok_or_else(|| "`validate` is empty".to_owned())?;
-    let output = Command::new(program)
-        .args(rest)
-        .stdin(Stdio::null())
-        .output()
+    let output = crate::process::output(Command::new(program).args(rest))
         .map_err(|error| format!("cannot run `{program}` to validate: {error}"))?;
     if output.status.success() {
         return Ok(());

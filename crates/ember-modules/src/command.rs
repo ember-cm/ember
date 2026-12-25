@@ -238,7 +238,7 @@ pub fn run(args: Args) -> Result<Outcome, String> {
         command.current_dir(dir);
     }
     command.envs(args.environment.iter().map(|(key, value)| (key, value)));
-    let mut child = match command.spawn() {
+    let mut child = match crate::process::spawn(&mut command) {
         Ok(child) => child,
         Err(error) => {
             let rc = if error.kind() == std::io::ErrorKind::NotFound {
@@ -267,8 +267,7 @@ pub fn run(args: Args) -> Result<Outcome, String> {
         })),
         _ => None,
     };
-    let output = child
-        .wait_with_output()
+    let output = crate::process::wait(child)
         .map_err(|error| format!("cannot wait for `{program}`: {error}"))?;
     if let Some(writer) = writer {
         let _ = writer.join();

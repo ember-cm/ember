@@ -2,7 +2,7 @@ use ember_protocol::{Change, Text};
 use std::fs;
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::time::{Duration, SystemTime};
 
 use ember_model::{Error, Node, Value};
@@ -459,11 +459,7 @@ fn installed(names: &[String]) -> Result<Vec<(String, Option<String>)>, String> 
         "--",
     ];
     args.extend(names.iter().map(String::as_str));
-    let output = Command::new("dpkg-query")
-        .args(&args)
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .output()
+    let output = crate::process::output(Command::new("dpkg-query").args(&args).env("LC_ALL", "C"))
         .map_err(|error| format!("cannot run `dpkg-query`: {error}"))?;
     let text = String::from_utf8_lossy(&output.stdout);
     let mut rows: Vec<(String, String, String)> = Vec::new();
@@ -530,13 +526,13 @@ fn apt_get(command: &[&str], args: &Args) -> Result<String, String> {
 }
 
 pub(crate) fn run_apt(args: &[String]) -> Result<String, String> {
-    let output = Command::new("apt-get")
-        .args(args)
-        .env("DEBIAN_FRONTEND", "noninteractive")
-        .env("LC_ALL", "C")
-        .stdin(Stdio::null())
-        .output()
-        .map_err(|error| format!("cannot run `apt-get`: {error}"))?;
+    let output = crate::process::output(
+        Command::new("apt-get")
+            .args(args)
+            .env("DEBIAN_FRONTEND", "noninteractive")
+            .env("LC_ALL", "C"),
+    )
+    .map_err(|error| format!("cannot run `apt-get`: {error}"))?;
     if output.status.success() {
         return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
     }

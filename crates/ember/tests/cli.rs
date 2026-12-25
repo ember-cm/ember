@@ -1616,6 +1616,70 @@ fn needs_are_checked_before_the_run() {
 }
 
 #[test]
+fn timeout_stops_a_task_and_everything_it_started() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - command: sh -c 'sleep 300 & echo $! > {{ out }}/child; wait'
+      timeout: 1
+      ignore_errors: true
+      register: slept
+    - block:
+        - command: sleep 300
+          ignore_errors: true
+          register: blocked
+      timeout: 1
+    - command: sleep 300
+      delegate_to: localhost
+      timeout: 1
+      ignore_errors: true
+      register: here
+    - command: 'true'
+      timeout: 5
+    - assert:
+        that:
+          - slept is failed
+          - blocked is failed
+          - here is failed
+",
+    );
+    let started = std::time::Instant::now();
+    let (ok, out, err) = site.run();
+    assert!(ok, "{out}{err}");
+    assert!(started.elapsed().as_secs() < 30, "{out}");
+    assert_eq!(
+        out.matches("the task timed out after 1 s").count(),
+        3,
+        "{out}"
+    );
+    let child = std::fs::read_to_string(site.dir.path().join("out/child")).unwrap();
+    assert!(
+        !std::path::Path::new(&format!("/proc/{}", child.trim())).exists(),
+        "the background sleep {child} still runs"
+    );
+}
+
+#[test]
+fn timeout_takes_whole_seconds() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - command: 'true'
+      timeout: 0
+    - command: 'true'
+      timeout: '5'
+",
+    );
+    let (ok, out, err) = site.run();
+    assert!(!ok, "{out}{err}");
+    assert!(
+        err.contains("site.yml:4:16: `timeout` must be a number of seconds from 1 to 604800"),
+        "{err}"
+    );
+    assert!(err.contains("site.yml:6:16: `timeout` must be"), "{err}");
+}
+
+#[test]
 fn a_failure_names_built_in_values_as_built_in() {
     let site = Site::new(
         "- hosts: one

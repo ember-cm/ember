@@ -606,6 +606,7 @@ fn boot(connection: &mut Connection) -> Result<String, String> {
         name: ember_modules::reboot::NAME.to_owned(),
         args: ember_protocol::to_body(&args).map_err(|error| error.to_string())?,
         check: true,
+        timeout: None,
     };
     let reply = connection
         .call(&request)?

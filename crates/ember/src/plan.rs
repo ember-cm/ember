@@ -37,6 +37,8 @@ pub fn catcher(frames: &[Frame]) -> Option<(usize, bool)> {
     })
 }
 
+const MAX_TIMEOUT: i64 = 7 * 24 * 3600;
+
 static FRAMES: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 #[derive(Clone, Debug, Default)]
@@ -45,6 +47,7 @@ pub struct Inherited {
     elevate: Option<bool>,
     user: Option<Node>,
     method: Option<crate::connection::Become>,
+    timeout: Option<u32>,
     frames: Vec<Frame>,
     check_mode: Option<bool>,
     environment: Map,
@@ -151,6 +154,14 @@ impl Inherited {
             ("vars", _) => Err(Error::new(
                 value.origin.clone(),
                 "`vars` must be a map of variable names and values",
+            )),
+            ("timeout", Value::Int(seconds)) if (1..=MAX_TIMEOUT).contains(seconds) => {
+                self.timeout = u32::try_from(*seconds).ok();
+                Ok(())
+            }
+            ("timeout", _) => Err(Error::new(
+                value.origin.clone(),
+                format!("`timeout` must be a number of seconds from 1 to {MAX_TIMEOUT}"),
             )),
             ("become_method", _) => crate::connection::Become::named(&value.value)
                 .map(|method| self.method = Some(method))
@@ -290,6 +301,7 @@ pub struct Step {
     pub flush: bool,
     pub run_as: Option<Node>,
     pub method: Option<crate::connection::Become>,
+    pub timeout: Option<u32>,
     pub notify: Vec<(String, Origin)>,
     pub notifies: Vec<usize>,
     pub notices: Vec<Notice>,
@@ -1178,6 +1190,7 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
         flush: false,
         run_as: None,
         method: None,
+        timeout: None,
         notify: Vec::new(),
         notifies: Vec::new(),
         notices: Vec::new(),
@@ -1341,6 +1354,7 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
     }
     step.run_as = privilege.user(&task.origin);
     step.method = privilege.method;
+    step.timeout = privilege.timeout;
     step.check_mode = privilege.check_mode;
     step.tags = privilege.tags.clone();
     step.defaults = privilege.defaults.clone();

@@ -490,6 +490,7 @@ fn ping_host(
         name: ember_modules::command::NAME.to_owned(),
         args: ember_protocol::to_body(&args).map_err(|error| error.to_string())?,
         check: false,
+        timeout: None,
     };
     let reply = agent
         .call(&request)

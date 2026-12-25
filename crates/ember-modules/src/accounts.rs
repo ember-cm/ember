@@ -371,25 +371,25 @@ impl Host {
         argv.push(program.to_owned());
         argv.extend(args.iter().cloned());
         let (first, rest) = argv.split_first().ok_or("nothing to run")?;
-        let mut child = Command::new(first)
-            .args(rest)
-            .env("LC_ALL", "C")
-            .stdin(if input.is_some() {
-                Stdio::piped()
-            } else {
-                Stdio::null()
-            })
-            .stdout(Stdio::null())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|error| format!("cannot run `{program}`: {error}"))?;
+        let mut child = crate::process::spawn(
+            Command::new(first)
+                .args(rest)
+                .env("LC_ALL", "C")
+                .stdin(if input.is_some() {
+                    Stdio::piped()
+                } else {
+                    Stdio::null()
+                })
+                .stdout(Stdio::null())
+                .stderr(Stdio::piped()),
+        )
+        .map_err(|error| format!("cannot run `{program}`: {error}"))?;
         if let (Some(input), Some(mut stdin)) = (input, child.stdin.take()) {
             stdin
                 .write_all(input.as_bytes())
                 .map_err(|error| format!("cannot write to `{program}`: {error}"))?;
         }
-        let output = child
-            .wait_with_output()
+        let output = crate::process::wait(child)
             .map_err(|error| format!("cannot run `{program}`: {error}"))?;
         if output.status.success() {
             Ok(())

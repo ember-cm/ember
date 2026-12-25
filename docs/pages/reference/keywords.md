@@ -38,6 +38,7 @@ A playbook is a list of plays. Unknown keywords are errors, found by
 | `any_errors_fatal` | bool |  | stop every host when a task fails on one |
 | `tags` | any |  | tags for every task of the play |
 | `check_mode` | bool |  | `true` runs every task in check mode, `false` runs them for real even with `--check` |
+| `timeout` | int |  | stop the programs of each task after this many seconds and fail the task |
 <!-- /ember -->
 
 ## Tasks
@@ -62,6 +63,7 @@ role entry, a block or an import apply to every task inside it.
 | `secret` | bool |  | keep the task's values and output out of the output and logs |
 | `ignore_errors` | bool |  | carry on with the host when the task fails |
 | `any_errors_fatal` | bool |  | stop every host when this task fails on one |
+| `timeout` | int |  | stop the task's programs after this many seconds and fail the task |
 <!-- /ember -->
 
 A task that runs a module also takes:

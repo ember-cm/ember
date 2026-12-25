@@ -966,6 +966,7 @@ dependencies = [
  "flate2",
  "rcgen",
  "regex-lite",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

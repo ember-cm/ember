@@ -1,6 +1,6 @@
 use ember_protocol::{Change, Text};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 use ember_model::{Error, Node, Value};
 use ember_protocol::Data;
@@ -314,9 +314,7 @@ impl Systemctl {
         if let Some(unit) = unit {
             command.arg("--").arg(unit);
         }
-        let output = command
-            .stdin(Stdio::null())
-            .output()
+        let output = crate::process::output(&mut command)
             .map_err(|error| format!("cannot run `{program}`: {error}"))?;
         if output.status.success() {
             return Ok(String::from_utf8_lossy(&output.stdout).into_owned());

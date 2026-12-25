@@ -263,6 +263,13 @@
       ],
       "description": "`true` runs every task in check mode, `false` runs them for real even with `--check`"
     },
+    "keyword_timeout": {
+      "type": [
+        "integer",
+        "string"
+      ],
+      "description": "stop the programs of each task after this many seconds and fail the task"
+    },
     "keyword_role": {
       "type": "string",
       "description": "the role's name"
@@ -338,6 +345,9 @@
             },
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
             },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
@@ -505,6 +515,9 @@
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
             },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
+            },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
             },
@@ -629,6 +642,9 @@
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
             },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
+            },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
             },
@@ -734,6 +750,9 @@
             },
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
             },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
@@ -866,6 +885,9 @@
             },
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
             },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
@@ -1035,6 +1057,9 @@
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
             },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
+            },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
             },
@@ -1167,6 +1192,9 @@
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
             },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
+            },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
             },
@@ -1290,6 +1318,9 @@
             },
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
             },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
@@ -1507,6 +1538,9 @@
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
             },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
+            },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
             },
@@ -1609,6 +1643,9 @@
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
             },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
+            },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
             },
@@ -1707,6 +1744,9 @@
             },
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
             },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
@@ -1840,6 +1880,9 @@
             },
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
             },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
@@ -2004,6 +2047,9 @@
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
             },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
+            },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
             },
@@ -2136,6 +2182,9 @@
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
             },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
+            },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
             },
@@ -2259,6 +2308,9 @@
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
             },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
+            },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
             },
@@ -2353,6 +2405,9 @@
             },
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
             },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
@@ -2459,6 +2514,9 @@
             },
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
             },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
@@ -2617,6 +2675,9 @@
             },
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
             },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
@@ -2778,6 +2839,9 @@
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
             },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
+            },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
             },
@@ -2861,6 +2925,9 @@
             },
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
             },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
@@ -3004,6 +3071,9 @@
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
             },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
+            },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
             },
@@ -3112,6 +3182,9 @@
             },
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
             },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
@@ -3228,6 +3301,9 @@
             },
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
             },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
@@ -3351,6 +3427,9 @@
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
             },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
+            },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
             },
@@ -3434,6 +3513,9 @@
             },
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
             },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
@@ -3557,6 +3639,9 @@
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
             },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
+            },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
             },
@@ -3659,6 +3744,9 @@
             },
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
             },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
@@ -3781,6 +3869,9 @@
             },
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
             },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
@@ -3912,6 +4003,9 @@
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
             },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
+            },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
             },
@@ -4041,6 +4135,9 @@
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
             },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
+            },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
             },
@@ -4162,6 +4259,9 @@
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
             },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
+            },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
             },
@@ -4256,6 +4356,9 @@
             },
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
             },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
@@ -4397,6 +4500,9 @@
             },
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
             },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
@@ -4569,6 +4675,9 @@
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
             },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
+            },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
             },
@@ -4736,6 +4845,9 @@
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
             },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
+            },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
             },
@@ -4898,6 +5010,9 @@
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
             },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
+            },
             "notify": {
               "$ref": "#/definitions/keyword_notify"
             },
@@ -4982,6 +5097,9 @@
             },
             "any_errors_fatal": {
               "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
             },
             "block": {
               "$ref": "#/definitions/keyword_block"
@@ -5117,6 +5235,9 @@
             },
             "check_mode": {
               "$ref": "#/definitions/keyword_check_mode"
+            },
+            "timeout": {
+              "$ref": "#/definitions/keyword_timeout"
             }
           },
           "required": [

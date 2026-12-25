@@ -18,7 +18,7 @@ pub mod inspect;
 pub mod lineinfile;
 pub mod mount;
 pub mod pending;
-mod process;
+pub mod process;
 pub mod reboot;
 pub mod sources;
 pub mod substitute;

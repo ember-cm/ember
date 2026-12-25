@@ -82,10 +82,18 @@ fn handle(output: &mut impl Write, host: &mut Host, frame: Frame) -> Result<(), 
 }
 
 fn answer(host: &mut Host, request: Request) -> Result<Reply, String> {
+    let timeout = match &request {
+        Request::Module { timeout, .. } | Request::External { timeout, .. } => *timeout,
+        _ => None,
+    };
+    ember_modules::process::within(timeout, || work(host, request))
+}
+
+fn work(host: &mut Host, request: Request) -> Result<Reply, String> {
     match request {
-        Request::Module { name, args, check } => {
-            host.session.run(&name, &args, check).map(Reply::from)
-        }
+        Request::Module {
+            name, args, check, ..
+        } => host.session.run(&name, &args, check).map(Reply::from),
         #[cfg(not(feature = "wasm"))]
         Request::External { module, .. } => Err(format!(
             "this agent was built without external modules, so it cannot run `{module}`"
@@ -97,6 +105,7 @@ fn answer(host: &mut Host, request: Request) -> Result<Reply, String> {
             args,
             check,
             grants,
+            ..
         } => host.external.run(
             &mut host.session,
             external::Call {

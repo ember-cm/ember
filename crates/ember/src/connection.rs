@@ -981,6 +981,7 @@ mod tests {
                 check: false,
                 name: command::NAME.to_owned(),
                 args: to_body(&args).unwrap(),
+                timeout: None,
             })
             .unwrap()
             .unwrap();

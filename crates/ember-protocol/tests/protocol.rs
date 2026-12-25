@@ -85,6 +85,7 @@ fn messages_round_trip() {
         name: "file".to_owned(),
         args: vec![1, 2, 3],
         check: true,
+        timeout: Some(90),
     };
     assert_eq!(
         from_body::<Request>(&to_body(&request).unwrap()).unwrap(),
