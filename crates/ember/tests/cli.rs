@@ -348,7 +348,7 @@ fn check_reports_every_problem_before_anything_runs() {
         "`command` has no argument `chdri`",
         "`|` is shell syntax",
         "check_bad.yml:20:15: `mode` must be quoted",
-        "play `Nobody` matches no hosts",
+        "check_bad.yml:21:3: `nosuchgroup` in `hosts` matches no host or group",
         "9 problems found; nothing was run",
     ];
     let mut at = 0;
@@ -870,8 +870,20 @@ fn limit_and_tags_choose_hosts_and_tasks() {
     let (ok, stdout, stderr) = site.run_with(&["--limit", "three"]);
     assert!(!ok);
     assert!(
-        stderr.contains("`--limit three` matches no hosts"),
+        stderr.contains("`three` in `--limit` matches no host or group"),
         "{stdout}{stderr}"
+    );
+    let (ok, stdout, stderr) = site.run_with(&["--limit", "!onee"]);
+    assert!(!ok);
+    assert!(
+        stderr.contains("`onee` in `--limit` matches no host or group\n  hint: did you mean `one`?"),
+        "{stdout}{stderr}"
+    );
+    let (ok, stdout, stderr) = site.run_with(&["--limit", "!o*"]);
+    assert!(ok, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("  two") && !stdout.contains("  one "),
+        "{stdout}"
     );
 }
 

@@ -377,6 +377,14 @@ fn agents() -> Result<connection::Agents, String> {
 
 fn ping(inventory: &Path, patterns: &[String]) -> Result<Vec<String>, String> {
     let inventory = Inventory::load(inventory).map_err(|error| error.to_string())?;
+    let unknown = inventory.unknown(patterns);
+    if !unknown.is_empty() {
+        return Err(unknown
+            .into_iter()
+            .map(|(name, near)| plan::pattern_problem(&format!("`{name}`"), near))
+            .collect::<Vec<_>>()
+            .join("\nerror: "));
+    }
     let hosts = inventory.matching(patterns);
     if hosts.is_empty() {
         return Err(format!("no hosts match {}", patterns.join(" ")));

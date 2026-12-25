@@ -227,3 +227,31 @@ fn patterns_exclude_with_a_bang_and_intersect_with_an_ampersand() {
             .is_empty()
     );
 }
+
+#[test]
+fn stars_match_host_and_group_names_and_unknown_names_are_listed() {
+    let inventory = fixture();
+    let patterns = |list: &[&str]| {
+        list.iter()
+            .map(|item| (*item).to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        inventory.matching(&patterns(&["web*"])),
+        ["web1.example.com"]
+    );
+    assert_eq!(
+        inventory.matching(&patterns(&["*.example.com", "!pro*"])),
+        ["app.example.com"]
+    );
+    assert_eq!(inventory.matching(&patterns(&["*"])).len(), 2);
+    assert!(
+        inventory
+            .unknown(&patterns(&["web*", "!prod", "all"]))
+            .is_empty()
+    );
+    assert_eq!(
+        inventory.unknown(&patterns(&["all", "!prdo", "nothing*"])),
+        [("prdo", Some("prod")), ("nothing*", None)]
+    );
+}

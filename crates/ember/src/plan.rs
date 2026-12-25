@@ -453,6 +453,16 @@ pub fn build(
     unlocked: Option<&crate::secrets::Unlocked>,
 ) -> Result<Plan, Problems> {
     let mut problems = Problems::default();
+    let unknown = inventory.unknown(&selection.limit);
+    for (name, near) in &unknown {
+        problems.add(
+            pattern_problem(&format!("`{name}` in `--limit`"), *near),
+            None,
+        );
+    }
+    if !unknown.is_empty() {
+        return Err(problems);
+    }
     let limited: Option<Vec<&str>> =
         (!selection.limit.is_empty()).then(|| inventory.matching(&selection.limit));
     if limited.as_ref().is_some_and(Vec::is_empty) {
@@ -622,8 +632,15 @@ fn play_plan(
             None,
         );
     }
+    let unknown = inventory.unknown(&play.hosts);
+    for (name, near) in &unknown {
+        problems.add(
+            pattern_problem(&format!("{}: `{name}` in `hosts`", play.origin), *near),
+            None,
+        );
+    }
     let mut hosts = inventory.matching(&play.hosts);
-    if hosts.is_empty() {
+    if hosts.is_empty() && unknown.is_empty() {
         problems.add(
             format!("{}: play `{name}` matches no hosts", play.origin),
             None,
@@ -1335,6 +1352,14 @@ fn host_plan(
         destination,
         vars,
     })
+}
+
+pub fn pattern_problem(what: &str, near: Option<&str>) -> String {
+    let message = format!("{what} matches no host or group");
+    match near {
+        Some(near) => format!("{message}\n  hint: did you mean `{near}`?"),
+        None => message,
+    }
 }
 
 pub fn step_vars(vars: &Map, step: &Step) -> Result<Option<Map>, Error> {

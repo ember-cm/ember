@@ -124,9 +124,32 @@ impl Inventory {
             .collect()
     }
 
+    pub fn unknown<'p>(&self, patterns: &'p [String]) -> Vec<(&'p str, Option<&str>)> {
+        let known: Vec<&str> = std::iter::once(ALL)
+            .chain(self.groups.keys().map(String::as_str))
+            .chain(self.hosts.keys().map(String::as_str))
+            .collect();
+        patterns
+            .iter()
+            .map(|pattern| pattern.trim_start_matches(['!', '&']))
+            .filter(|name| !known.iter().any(|known| glob(name, known)))
+            .map(|name| (name, ember_model::closest(name, &known)))
+            .collect()
+    }
+
     fn expand(&self, name: &str) -> HashSet<&str> {
         let mut found = HashSet::new();
-        if name == ALL {
+        if name.contains('*') {
+            for group in self.groups.keys().filter(|group| glob(name, group)) {
+                found.extend(self.expand(group));
+            }
+            found.extend(
+                self.hosts
+                    .keys()
+                    .map(String::as_str)
+                    .filter(|host| glob(name, host)),
+            );
+        } else if name == ALL {
             found.extend(self.hosts.keys().map(String::as_str));
         } else if self.groups.contains_key(name) {
             let mut pending = vec![name];
@@ -431,4 +454,25 @@ fn start(file: &str) -> Origin {
         line: 1,
         column: 1,
     }
+}
+
+fn glob(pattern: &str, text: &str) -> bool {
+    let mut parts = pattern.split('*');
+    let Some(first) = parts.next() else {
+        return pattern == text;
+    };
+    let Some(mut rest) = text.strip_prefix(first) else {
+        return false;
+    };
+    let parts: Vec<&str> = parts.collect();
+    let Some((last, middle)) = parts.split_last() else {
+        return rest.is_empty();
+    };
+    for part in middle {
+        match rest.find(part) {
+            Some(at) => rest = rest.get(at + part.len()..).unwrap_or_default(),
+            None => return false,
+        }
+    }
+    rest.len() >= last.len() && rest.ends_with(last)
 }
