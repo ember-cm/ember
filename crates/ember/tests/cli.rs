@@ -1946,6 +1946,8 @@ fn run_uses_when_loop_and_registered_results() {
       register: count
       changed_when: false
       failed_when: count.stdout != '2'
+    - assert:
+        that: touched.results | map(attribute='i') | list == [0, 1, 2]
     - command: 'false'
       when: inventory_hostname == 'two'
       ignore_errors: true
@@ -1967,11 +1969,11 @@ fn run_uses_when_loop_and_registered_results() {
     );
     assert!(out.contains("  one  skipped: `inventory_hostname == 'two'` is false\n  two  failed (ignored) with exit code 1"), "{out}");
     assert!(
-        out.contains("  one  ok 2  changed 3  skipped 1  failed 0\n"),
+        out.contains("  one  ok 3  changed 3  skipped 1  failed 0\n"),
         "{out}"
     );
     assert!(
-        out.contains("  two  ok 2  changed 3  skipped 0  failed 0  ignored 1\n"),
+        out.contains("  two  ok 3  changed 3  skipped 0  failed 0  ignored 1\n"),
         "{out}"
     );
     assert_eq!(

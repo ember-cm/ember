@@ -537,9 +537,12 @@ fn loop_items(
         }
         Some(value)
     };
-    let finish = |mut item: Item, value: &Node| {
+    let finish = |mut item: Item, index: usize, value: &Node| {
         item.entry.label = Some(label(templar, step, value, secret));
         insert(&mut item.result, &step.loop_var, value.clone());
+        if let Some(index_var) = &step.index_var {
+            insert(&mut item.result, index_var, plan::int(index, &step.origin));
+        }
         item
     };
     let completion = |index: usize,
@@ -549,7 +552,7 @@ fn loop_items(
      -> Result<Item, String> {
         let value = bind(index).ok_or("a loop item is gone")?;
         let item = complete(templar, step, target, options, outgoing, answer)?;
-        Ok(finish(item, value))
+        Ok(finish(item, index, value))
     };
     let mut items: Vec<Option<Item>> = values.iter().map(|_| None).collect();
     let pipelined =
@@ -570,7 +573,7 @@ fn loop_items(
             Ok(outgoing) => outgoing,
             Err(item) => {
                 if let Some(slot) = items.get_mut(index) {
-                    *slot = Some(finish(item, value));
+                    *slot = Some(finish(item, index, value));
                 }
                 continue;
             }
