@@ -628,6 +628,69 @@ fn encrypted_values_open_with_the_project_key_only_when_running() {
 }
 
 #[test]
+fn serial_runs_the_play_batch_by_batch_and_failures_stop_the_rest() {
+    let site = Site::new(
+        "- hosts: all
+  serial: 1
+  tasks:
+    - shell: echo {{ inventory_hostname }}-a >> {{ out }}/log
+    - shell: echo {{ inventory_hostname }}-b >> {{ out }}/log
+",
+    );
+    let (ok, stdout, stderr) = site.run();
+    assert!(ok, "{stdout}{stderr}");
+    let log = site.dir.path().join("out/log");
+    assert_eq!(
+        std::fs::read_to_string(&log).unwrap(),
+        "one-a\none-b\ntwo-a\ntwo-b\n"
+    );
+    assert!(stdout.contains("batch 2 of 2: two"), "{stdout}");
+    let failing = |keywords: &str| {
+        std::fs::remove_dir_all(site.dir.path().join("out")).unwrap();
+        std::fs::create_dir(site.dir.path().join("out")).unwrap();
+        std::fs::write(
+            site.dir.path().join("site.yml"),
+            format!(
+                "- hosts: all
+{keywords}  tasks:
+    - shell: test {{{{ inventory_hostname }}}} != one
+    - command:
+        argv: [touch, '{{{{ out }}}}/{{{{ inventory_hostname }}}}']
+"
+            ),
+        )
+        .unwrap();
+        let (ok, stdout, stderr) = site.run();
+        assert!(!ok, "{stdout}{stderr}");
+        (site.made(), stdout)
+    };
+    let (made, stdout) = failing("  serial: 1\n");
+    assert!(made.is_empty(), "{made:?}");
+    assert!(
+        stdout.contains("stopped after another host failed"),
+        "{stdout}"
+    );
+    let (made, stdout) = failing("  any_errors_fatal: true\n");
+    assert!(made.is_empty(), "{made:?}");
+    assert!(
+        stdout.contains("stopping: a host failed, so the other host does not go on"),
+        "{stdout}"
+    );
+    let (made, _) = failing("");
+    assert_eq!(made, ["two"]);
+    std::fs::write(
+        site.dir.path().join("site.yml"),
+        "- hosts: all\n  serial: 0%\n  tasks:\n    - command: echo\n",
+    )
+    .unwrap();
+    let (ok, _, stderr) = site.run();
+    assert!(
+        !ok && stderr.contains("`serial` must be a number of hosts or a percentage"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn limit_and_tags_choose_hosts_and_tasks() {
     let site = Site::new(
         "- hosts: all

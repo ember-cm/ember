@@ -160,6 +160,8 @@ pub struct PlayPlan {
     pub scopes: Vec<String>,
     pub hostvars: std::sync::Arc<ember_template::Hosts>,
     pub hosts: Vec<HostPlan>,
+    pub batch: usize,
+    pub any_errors_fatal: bool,
 }
 
 #[derive(Debug)]
@@ -580,11 +582,19 @@ fn play_plan(
     } = *shared;
     let name = play.name.clone().unwrap_or_else(|| play.hosts.join(", "));
     let mut inherited = Inherited::default();
+    let mut serial = None;
+    let mut any_errors_fatal = false;
     for (key, value) in &play.keywords {
-        match inherited.keyword(key, value) {
-            Some(Ok(())) => {}
-            Some(Err(error)) => problems.error(&error, None),
-            None => problems.error(&not_yet(key, value), None),
+        let found = match key.as_str() {
+            "serial" => batch_size(value).map(|size| serial = Some(size)),
+            "any_errors_fatal" => flag(value, key).map(|on| any_errors_fatal = on),
+            _ => match inherited.keyword(key, value) {
+                Some(result) => result,
+                None => Err(not_yet(key, value)),
+            },
+        };
+        if let Err(error) = found {
+            problems.error(&error, None);
         }
     }
     if let Some(first) = play.needs.first() {
@@ -705,6 +715,11 @@ fn play_plan(
             host_plans.push(plan);
         }
     }
+    let batch = match serial {
+        Some(Serial::Hosts(count)) => count,
+        Some(Serial::Percent(percent)) => (host_plans.len() * percent / 100).max(1),
+        None => host_plans.len(),
+    };
     Some(PlayPlan {
         name,
         steps,
@@ -712,6 +727,34 @@ fn play_plan(
         scopes,
         hostvars: std::sync::Arc::clone(hostvars),
         hosts: host_plans,
+        batch,
+        any_errors_fatal,
+    })
+}
+
+enum Serial {
+    Hosts(usize),
+    Percent(usize),
+}
+
+fn batch_size(node: &Node) -> Result<Serial, Error> {
+    let found = match &node.value {
+        Value::Int(count) => usize::try_from(*count)
+            .ok()
+            .filter(|count| *count > 0)
+            .map(Serial::Hosts),
+        Value::Str(text) => text
+            .strip_suffix('%')
+            .and_then(|number| number.trim().parse::<usize>().ok())
+            .filter(|percent| (1..=100).contains(percent))
+            .map(Serial::Percent),
+        _ => None,
+    };
+    found.ok_or_else(|| {
+        Error::new(
+            node.origin.clone(),
+            "`serial` must be a number of hosts or a percentage such as `25%`",
+        )
     })
 }
 

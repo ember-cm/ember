@@ -40,7 +40,10 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<(), String>
         total: plan
             .plays
             .iter()
-            .map(|play| play.steps.iter().filter(|step| !step.flush).count())
+            .map(|play| {
+                let tasks = play.steps.iter().filter(|step| !step.flush).count();
+                tasks * play.hosts.len().div_ceil(play.batch.max(1)).max(1)
+            })
             .sum(),
         root: plan.project.root.clone(),
     };
@@ -90,45 +93,99 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<(), String>
 
 fn pass(plan: &Plan, hosts: &mut [Host], agents: &Agents, options: Options, view: &View) {
     let mut count = 0;
-    for play in &plan.plays {
+    for (index, play) in plan.plays.iter().enumerate() {
         show::play(&play.name);
-        for host in hosts.iter_mut() {
-            host.notified.clear();
-            if play.hosts.iter().any(|planned| planned.host == host.name) {
-                for info in play
-                    .handlers
+        let names: Vec<&str> = play
+            .hosts
+            .iter()
+            .map(|planned| planned.host.as_str())
+            .collect();
+        let batches: Vec<&[&str]> = names.chunks(play.batch.max(1)).collect();
+        for (number, batch) in batches.iter().enumerate() {
+            if batches.len() > 1 {
+                show::batch(number + 1, batches.len(), batch);
+            }
+            if !run_batch(play, batch, hosts, agents, options, view, &mut count) {
+                let later_plays = index + 1 < plan.plays.len();
+                let unfinished = batches.get(number..).unwrap_or_default().concat();
+                halt(hosts, |host| later_plays || unfinished.contains(&host));
+                show::idle();
+                return;
+            }
+        }
+    }
+    show::idle();
+}
+
+fn run_batch(
+    play: &PlayPlan,
+    batch: &[&str],
+    hosts: &mut [Host],
+    agents: &Agents,
+    options: Options,
+    view: &View,
+    count: &mut usize,
+) -> bool {
+    for host in hosts.iter_mut() {
+        host.notified.clear();
+        if batch.contains(&host.name.as_str()) {
+            for info in play
+                .handlers
+                .iter()
+                .filter_map(|handler| handler.handler.as_ref())
+            {
+                if host
+                    .pending
                     .iter()
-                    .filter_map(|handler| handler.handler.as_ref())
+                    .any(|entry| entry.notice == info.notice())
                 {
-                    if host
-                        .pending
-                        .iter()
-                        .any(|entry| entry.notice == info.notice())
-                    {
-                        host.notified.insert(info.index);
-                    }
+                    host.notified.insert(info.index);
                 }
             }
         }
-        gather(play, hosts, view);
-        for step in &play.steps {
-            if step.flush {
-                flush(play, hosts, agents, options, view);
-            } else {
-                count += 1;
-                show::progress(step, count, view.total);
-                execute(play, step, hosts, agents, options, view);
-            }
-        }
-        for host in hosts.iter_mut() {
-            if host.unwind.is_some() && host.connection.is_some() {
-                host.stop();
-            }
-            host.rescuing.clear();
-        }
-        flush(play, hosts, agents, options, view);
     }
-    show::idle();
+    let started = connected(hosts, batch);
+    gather(play, batch, hosts, view);
+    for step in &play.steps {
+        if step.flush {
+            flush(play, batch, hosts, agents, options, view);
+        } else {
+            *count += 1;
+            show::progress(step, *count, view.total);
+            execute(play, batch, step, hosts, agents, options, view);
+        }
+        if play.any_errors_fatal && connected(hosts, batch) < started {
+            return false;
+        }
+    }
+    for host in hosts.iter_mut() {
+        if host.unwind.is_some() && host.connection.is_some() {
+            host.stop();
+        }
+        host.rescuing.clear();
+    }
+    flush(play, batch, hosts, agents, options, view);
+    let left = connected(hosts, batch);
+    !(play.any_errors_fatal && left < started || started > 0 && left == 0)
+}
+
+fn connected(hosts: &[Host], batch: &[&str]) -> usize {
+    hosts
+        .iter()
+        .filter(|host| host.connection.is_some() && batch.contains(&host.name.as_str()))
+        .count()
+}
+
+fn halt(hosts: &mut [Host], unfinished: impl Fn(&str) -> bool) {
+    let mut stopped = 0;
+    for host in hosts
+        .iter_mut()
+        .filter(|host| host.connection.is_some() && unfinished(&host.name))
+    {
+        host.halt();
+        stopped += 1;
+    }
+    show::halted(stopped);
 }
 
 fn finished(hosts: &[Host], closing: &[Option<String>]) -> Vec<Finished> {
@@ -142,6 +199,8 @@ fn finished(hosts: &[Host], closing: &[Option<String>]) -> Vec<Finished> {
                 Ending::Unreachable
             } else if host.left_out {
                 Ending::LeftOut
+            } else if host.halted {
+                Ending::Halted(host.tally)
             } else {
                 Ending::Done(host.tally)
             };
@@ -179,14 +238,22 @@ fn finish(mut hosts: Vec<Host>, started: Instant, options: Options) -> Result<()
     result
 }
 
-fn flush(play: &PlayPlan, hosts: &mut [Host], agents: &Agents, options: Options, view: &View) {
+fn flush(
+    play: &PlayPlan,
+    batch: &[&str],
+    hosts: &mut [Host],
+    agents: &Agents,
+    options: Options,
+    view: &View,
+) {
     for handler in &play.handlers {
-        execute(play, handler, hosts, agents, options, view);
+        execute(play, batch, handler, hosts, agents, options, view);
     }
 }
 
 fn execute(
     play: &PlayPlan,
+    batch: &[&str],
     step: &Step,
     hosts: &mut [Host],
     agents: &Agents,
@@ -197,12 +264,14 @@ fn execute(
     for host in hosts.iter_mut() {
         host.takes_part = index.is_some()
             || (host.connection.is_some()
-                && play.hosts.iter().any(|planned| planned.host == host.name)
+                && batch.contains(&host.name.as_str())
                 && host.joins(step));
     }
     let mut active: Vec<(&mut Host, &HostPlan)> = hosts
         .iter_mut()
-        .filter(|host| host.connection.is_some() && host.takes_part)
+        .filter(|host| {
+            host.connection.is_some() && host.takes_part && batch.contains(&host.name.as_str())
+        })
         .filter(|host| index.is_none_or(|index| host.notified.contains(&index)))
         .filter_map(|host| {
             let planned = play

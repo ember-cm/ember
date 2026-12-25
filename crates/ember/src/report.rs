@@ -258,6 +258,7 @@ pub enum Ending {
     Done(Tally),
     Unreachable,
     LeftOut,
+    Halted(Tally),
     NotClosed(String),
 }
 

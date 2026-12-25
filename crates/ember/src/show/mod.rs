@@ -114,6 +114,37 @@ pub fn play(name: &str) {
     });
 }
 
+pub fn batch(number: usize, total: usize, hosts: &[&str]) {
+    draw(|canvas| {
+        let line = format!(
+            "{} {}",
+            canvas.paint(Paint::Dim, &format!("batch {number} of {total}:")),
+            hosts.join(", ")
+        );
+        canvas.line(line);
+    });
+}
+
+pub fn halted(hosts: usize) {
+    if hosts == 0 {
+        return;
+    }
+    draw(|canvas| {
+        let line = format!(
+            "\n{}",
+            canvas.paint(
+                Paint::Failed,
+                &if hosts == 1 {
+                    "stopping: a host failed, so the other host does not go on".to_owned()
+                } else {
+                    format!("stopping: a host failed, so the {hosts} other hosts do not go on")
+                }
+            )
+        );
+        canvas.line(line);
+    });
+}
+
 pub fn facts(count: usize, elapsed: Duration, lost: &[(String, String)], width: usize) {
     let verbose = console::verbosity() > 0;
     draw(|canvas| {
@@ -207,6 +238,11 @@ fn render_summary(canvas: &mut Canvas, elapsed: Duration, check: bool, finished:
             Ending::Done(tally) => tallied(canvas, tally),
             Ending::Unreachable => canvas.paint(Paint::Failed, "unreachable"),
             Ending::LeftOut => canvas.paint(Paint::Failed, "left out: it did not pass the check"),
+            Ending::Halted(tally) => format!(
+                "{}  {}",
+                tallied(canvas, tally),
+                canvas.paint(Paint::Failed, "stopped after another host failed")
+            ),
             Ending::NotClosed(error) => {
                 canvas.paint(Paint::Failed, &format!("closing failed: {error}"))
             }

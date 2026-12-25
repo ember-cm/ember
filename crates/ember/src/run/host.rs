@@ -47,6 +47,7 @@ pub(super) struct Host {
     pub(super) rescuing: Vec<usize>,
     pub(super) takes_part: bool,
     pub(super) left_out: bool,
+    pub(super) halted: bool,
 }
 
 impl Host {
@@ -93,6 +94,13 @@ impl Host {
             .chain(self.elevated.iter_mut().map(|(_, connection)| connection));
         for connection in connections {
             let _ = connection.call(&Request::Forget);
+        }
+    }
+
+    pub(super) fn halt(&mut self) {
+        self.halted = true;
+        if let Some(connection) = self.connection.take() {
+            let _ = connection.close();
         }
     }
 
@@ -262,6 +270,7 @@ pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
             rescuing: Vec::new(),
             takes_part: true,
             left_out: false,
+            halted: false,
         });
     }
     let reached = hosts
@@ -272,12 +281,14 @@ pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
     hosts
 }
 
-pub(super) fn gather(play: &PlayPlan, hosts: &mut [Host], view: &View) {
+pub(super) fn gather(play: &PlayPlan, batch: &[&str], hosts: &mut [Host], view: &View) {
     let width = view.width;
     let started = Instant::now();
     let mut wanted: Vec<&mut Host> = hosts
         .iter_mut()
-        .filter(|host| host.connection.is_some() && !host.gathered)
+        .filter(|host| {
+            host.connection.is_some() && !host.gathered && batch.contains(&host.name.as_str())
+        })
         .filter(|host| {
             play.hosts
                 .iter()
