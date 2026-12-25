@@ -5340,3 +5340,76 @@ fn check_refuses_a_locked_secret_on_a_command_line() {
     );
     assert!(err.contains("3 problems found"), "{err}");
 }
+
+#[test]
+fn lookups_read_files_render_templates_run_commands_and_keep_passwords() {
+    let site = Site::new(
+        "- hosts: one
+  roles: [motd]
+  tasks:
+    - copy:
+        content: \"{{ pipe('echo piped') }} {{ password('secrets/db.txt', length=12) }}\"
+        dest: '{{ out }}/outside'
+",
+    );
+    let root = site.dir.path();
+    write(root, "roles/motd/files/banner.txt", "hello\n");
+    write(
+        root,
+        "roles/motd/templates/part.j2",
+        "for {{ inventory_hostname }}\n",
+    );
+    write(
+        root,
+        "roles/motd/tasks/main.yml",
+        "- copy:
+    content: \"{{ file('banner.txt') }} {{ template('part.j2') }}\"
+    dest: '{{ out }}/motd'
+",
+    );
+    let (ok, out, err) = site.run_raw("site.yml", &["--check"], None);
+    assert!(ok, "{out}{err}");
+    assert!(!root.join("secrets/db.txt").exists());
+    let (ok, out, err) = site.run_raw("site.yml", &[], None);
+    assert!(ok, "{out}{err}");
+    let out_dir = root.join("out");
+    assert_eq!(
+        std::fs::read_to_string(out_dir.join("motd")).unwrap(),
+        "hello for one\n"
+    );
+    let password = std::fs::read_to_string(root.join("secrets/db.txt")).unwrap();
+    let password = password.trim_end();
+    assert_eq!(password.len(), 12);
+    assert!(
+        password
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || ".,:-_".contains(c))
+    );
+    assert_eq!(
+        std::fs::read_to_string(out_dir.join("outside")).unwrap(),
+        format!("piped {password}")
+    );
+    use std::os::unix::fs::PermissionsExt;
+    let mode = std::fs::metadata(root.join("secrets/db.txt"))
+        .unwrap()
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let (ok, out, err) = site.run_raw("site.yml", &[], None);
+    assert!(ok, "{out}{err}");
+    assert!(out.contains("changed 0"), "{out}");
+}
+
+#[test]
+fn lookup_calls_point_to_the_functions() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - debug:
+        msg: \"{{ lookup('file', 'x') }}\"
+",
+    );
+    let (ok, out, err) = site.run_raw("site.yml", &["--check"], None);
+    assert!(!ok, "{out}{err}");
+    assert!(err.contains("lookups are functions: file('name')"), "{err}");
+}

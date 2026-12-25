@@ -5,6 +5,7 @@ mod filters;
 mod hostvars;
 mod ip;
 mod lazy;
+mod lookup;
 mod pyrandom;
 mod shape;
 
@@ -40,6 +41,7 @@ pub(crate) struct Core {
     cache: Mutex<(u64, HashMap<String, Resolved>)>,
     stack: Mutex<Vec<String>>,
     tainted: Arc<AtomicBool>,
+    files: Arc<lookup::Files>,
     failure: Mutex<Option<Error>>,
 }
 
@@ -78,6 +80,12 @@ impl<'a> Templar<'a> {
         filters::register_env(&mut env, Arc::clone(&tainted));
         let probe = Arc::new(shape::Probe::default());
         filters::register_hashing(&mut env, Arc::clone(&probe));
+        let root = match vars.get("playbook_dir").map(|node| &node.value) {
+            Some(Value::Str(dir)) => Some(std::path::PathBuf::from(dir)),
+            _ => None,
+        };
+        let files = Arc::new(lookup::Files::new(root));
+        lookup::register(&mut env, &files, &probe, &tainted);
         Self {
             core: Arc::new(Core {
                 vars,
@@ -86,6 +94,7 @@ impl<'a> Templar<'a> {
                 bound: Arc::new(Mutex::new(HashMap::new())),
                 generation: Arc::new(AtomicU64::new(0)),
                 probe,
+                files,
                 cache: Mutex::new((0, HashMap::new())),
                 stack: Mutex::new(Vec::new()),
                 failure: Mutex::new(None),
@@ -117,6 +126,7 @@ impl<'a> Templar<'a> {
                 generation: Arc::clone(&core.generation),
                 probe: Arc::clone(&core.probe),
                 tainted: Arc::clone(&core.tainted),
+                files: Arc::clone(&core.files),
                 cache: Mutex::new((0, HashMap::new())),
                 stack: Mutex::new(Vec::new()),
                 failure: Mutex::new(None),
@@ -280,14 +290,16 @@ impl Core {
     }
 
     fn watch<T>(
-        &self,
+        self: &Arc<Self>,
         origin: &Origin,
         missing: &[String],
         run: impl FnOnce() -> Result<T, minijinja::Error>,
     ) -> Result<Option<T>, Error> {
         let before = self.probe.touched.swap(false, Ordering::Relaxed);
         let _ = self.probe.take_missed();
+        self.files.enter(origin, Arc::downgrade(self));
         let result = run();
+        self.files.leave();
         let here = self.probe.touched.load(Ordering::Relaxed);
         self.probe.touched.store(before || here, Ordering::Relaxed);
         if let Some(error) = self.take_failure() {
@@ -844,7 +856,7 @@ fn convert_error(error: &minijinja::Error, origin: &Origin, missing: &[String]) 
             .is_some_and(|detail| detail.contains("lookup"))
     {
         out = out.hint(
-            "read environment variables with env('NAME'); fetch data at run time with the uri module",
+            "lookups are functions: file('name'), template('name.j2'), pipe('command'), password('path') and env('NAME')",
         );
     }
     if error

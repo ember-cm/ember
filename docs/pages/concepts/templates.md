@@ -128,8 +128,43 @@ hold facts, play variables or registered results.
 A value read with `env()` is treated as a [secret](secrets.md), and so is
 everything made from it.
 
-There are no lookups. Read environment variables with `env()`, and fetch
-data at run time with the [`uri`](../reference/modules/uri.md) module.
+## Lookups
+
+Lookups are functions that read from the controller, the machine that runs
+Ember:
+
+| Function | |
+|---|---|
+| `file('name')` | the text of a file, without its final newlines |
+| `template('name.j2')` | a template file, rendered with the task's variables |
+| `pipe('command')` | what a command prints, without its final newlines; it runs with `/bin/sh` in the playbook's directory |
+| `password('path', length=20, chars=[…])` | the password stored in a file; when the file does not exist, a new random password is written to it with mode `0600` |
+
+`file()` and `template()` look for a relative name the way `copy` and
+`template` look for `src`: in the role's `files/` or `templates/`
+directory, next to the file the expression is written in, then in the
+playbook's directory. `password()` takes a path relative to the playbook's
+directory.
+
+```yaml
+- copy:
+    content: "{{ file('authorized_keys') }}"
+    dest: /home/deploy/.ssh/authorized_keys
+- user:
+    name: app
+    password: "{{ password('secrets/app.txt') | password_hash('sha512', app_salt) }}"
+```
+
+`chars` takes names of character sets, `ascii_letters`, `ascii_lowercase`,
+`ascii_uppercase`, `digits`, `hexdigits` and `punctuation`, or the
+characters themselves; the default is `['ascii_letters', 'digits', '.,:-_']`.
+
+What `pipe()` and `password()` return is treated as a [secret](secrets.md).
+`ember check` runs no commands and writes no passwords, so their values are
+unknown there; a password file that exists already is read. A run in check
+mode runs each command but writes no password files. A command runs once per
+run, however many hosts and tasks use it, and a command that fails is an
+error.
 
 ## Filters
 
