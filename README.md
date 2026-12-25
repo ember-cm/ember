@@ -11,6 +11,7 @@ Ember is at an early stage and not usable yet.
 - [cron](modules/cron/README.md): cron jobs and variables
 - [kernel](modules/kernel/README.md): kernel modules
 - [locale](modules/locale/README.md): generated locales
+- [debconf](modules/debconf/README.md): answers to package questions
 
 ## Development
 

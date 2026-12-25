@@ -1,0 +1,14 @@
+package: debconf
+version: 0.1.0
+interface: 1
+modules:
+  selection:
+    args:
+      name: str
+      question: str
+      vtype: {type: enum, values: [boolean, error, multiselect, note, password, seen, select, string, text, title]}
+      value: {type: any, secret: true}
+      unseen: {type: bool, default: false}
+    capabilities:
+      run: [debconf-set-selections]
+      run_while_checking: [debconf-communicate]

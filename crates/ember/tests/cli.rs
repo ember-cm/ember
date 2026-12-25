@@ -3214,6 +3214,57 @@ fn locales_are_generated_and_removed() {
 
 #[test]
 #[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn debconf_answers_are_preseeded() {
+    let _systemd = SYSTEMD_LAB
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let play = |greeting: &str| {
+        format!(
+            "- hosts: lab
+  become: true
+  tasks:
+    - debconf.selection:
+        name: ember-lab
+        question: ember-lab/greeting
+        vtype: string
+        value: {greeting}
+    - debconf.selection:
+        name: ember-lab
+        question: ember-lab/enabled
+        vtype: boolean
+        value: true
+"
+        )
+    };
+    let ask = |question: &str| {
+        lab_ssh(
+            "ember-systemd",
+            &format!("echo 'GET {question}' | sudo -n debconf-communicate ember-lab 2>/dev/null"),
+        )
+    };
+    let _ = lab_ssh(
+        "ember-systemd",
+        "printf 'PURGE\\n' | sudo -n debconf-communicate ember-lab >/dev/null 2>&1",
+    );
+    let lab = LabSite::on("ember-systemd", &play("hello"));
+    with_lab_package(&lab, "debconf");
+    let (ok, out, err) = lab.run(&["--check"]);
+    assert!(ok && out.contains("changed 2"), "{out}{err}");
+    assert!(ask("ember-lab/greeting").starts_with("10 "));
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 2"), "{out}{err}");
+    assert_eq!(ask("ember-lab/greeting"), "0 hello\n");
+    assert_eq!(ask("ember-lab/enabled"), "0 true\n");
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 0"), "{out}{err}");
+    write(lab.site.path(), "site.yml", &play("'good day'"));
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 1"), "{out}{err}");
+    assert_eq!(ask("ember-lab/greeting"), "0 good day\n");
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
 fn external_modules_run_on_the_host_within_their_capabilities() {
     let path = format!("/tmp/ember-probe-{}.conf", std::process::id());
     let lab = LabSite::new(&format!(
