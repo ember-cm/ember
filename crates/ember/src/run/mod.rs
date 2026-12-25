@@ -65,10 +65,7 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<(), String>
     review(plan, &mut hosts, checking, true);
     pass(plan, &mut hosts, agents, checking, &view);
     show::summary(started.elapsed(), true, &finished(&hosts, &[]));
-    let ready: Vec<&Host> = hosts
-        .iter()
-        .filter(|host| host.connection.is_some())
-        .collect();
+    let ready: Vec<&Host> = hosts.iter().filter(|host| !host.troubled()).collect();
     let changing = ready
         .iter()
         .filter(|host| host.tally.changed > 0 || host.tally.unknown > 0)
@@ -87,7 +84,10 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<(), String>
         return Ok(());
     }
     for host in &mut hosts {
-        host.left_out = host.connection.is_none() && host.unreachable.is_none();
+        host.left_out = host.troubled() && host.unreachable.is_none();
+        if host.left_out {
+            host.park();
+        }
         host.reset();
         host.forget();
     }
@@ -100,7 +100,16 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<(), String>
 fn pass(plan: &Plan, hosts: &mut [Host], agents: &Agents, options: Options, view: &View) {
     let mut count = 0;
     for (index, play) in plan.plays.iter().enumerate() {
-        show::play(&play.name);
+        let planned = |name: &str| play.hosts.iter().any(|planned| planned.host == name);
+        let mut blocked = Vec::new();
+        for host in hosts.iter_mut() {
+            if let Some(needed) = host.enter(index, &play.needs)
+                && let Some(needed) = plan.plays.get(needed)
+                && planned(&host.name)
+            {
+                blocked.push((host.name.clone(), needed.name.as_str()));
+            }
+        }
         let names: Vec<&str> = play
             .hosts
             .iter()
@@ -111,6 +120,17 @@ fn pass(plan: &Plan, hosts: &mut [Host], agents: &Agents, options: Options, view
                     .any(|host| host.name == *name && host.connection.is_some())
             })
             .collect();
+        if names.is_empty() && !blocked.is_empty() && !play.named_needs {
+            continue;
+        }
+        show::play(&play.name);
+        if play.named_needs {
+            show::blocked(&blocked);
+        }
+        let took_part: Vec<bool> = hosts
+            .iter()
+            .map(|host| names.contains(&host.name.as_str()))
+            .collect();
         let batches: Vec<&[&str]> = names.chunks(play.batch.max(1)).collect();
         for (number, batch) in batches.iter().enumerate() {
             if batches.len() > 1 {
@@ -120,13 +140,30 @@ fn pass(plan: &Plan, hosts: &mut [Host], agents: &Agents, options: Options, view
             if end == BatchEnd::EndPlay {
                 break;
             }
-            if end == BatchEnd::Stop {
+            let unfinished = batches.get(number..).unwrap_or_default().concat();
+            let independent = plan
+                .plays
+                .get(index + 1..)
+                .unwrap_or_default()
+                .iter()
+                .any(|later| later.named_needs);
+            if end == BatchEnd::Failed && independent {
+                for host in hosts.iter_mut() {
+                    if unfinished.contains(&host.name.as_str()) {
+                        host.skip(index);
+                    }
+                }
+                break;
+            }
+            if matches!(end, BatchEnd::Stop | BatchEnd::Failed) {
                 let later_plays = index + 1 < plan.plays.len();
-                let unfinished = batches.get(number..).unwrap_or_default().concat();
                 halt(hosts, |host| later_plays || unfinished.contains(&host));
                 show::idle();
                 return;
             }
+        }
+        for (host, took_part) in hosts.iter_mut().zip(took_part) {
+            host.leave(index, took_part);
         }
     }
     show::idle();
@@ -211,8 +248,11 @@ fn run_batch(
     }
     flush(play, batch, hosts, agents, options, view);
     let left = connected(hosts, batch);
-    if play.any_errors_fatal && left < started || started > 0 && left == 0 {
+    if play.any_errors_fatal && left < started {
         return BatchEnd::Stop;
+    }
+    if started > 0 && left == 0 {
+        return BatchEnd::Failed;
     }
     end
 }
@@ -221,6 +261,7 @@ fn run_batch(
 enum BatchEnd {
     Next,
     EndPlay,
+    Failed,
     Stop,
 }
 
@@ -273,7 +314,7 @@ fn finished(hosts: &[Host], closing: &[Option<String>]) -> Vec<Finished> {
 }
 
 fn close(hosts: &mut [Host]) -> (Vec<Finished>, Result<(), String>) {
-    let stopped: Vec<bool> = hosts.iter().map(|host| host.connection.is_none()).collect();
+    let stopped: Vec<bool> = hosts.iter().map(Host::troubled).collect();
     let closing: Vec<Option<String>> = hosts.iter_mut().map(Host::close).collect();
     let troubled = stopped
         .iter()

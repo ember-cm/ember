@@ -328,7 +328,7 @@ fn module_specs_match_the_code() {
 fn keyword_specs_match_the_code() {
     use ember_playbook::keys;
     let specs = spec_file("keywords.yml");
-    let not_yet = ["needs", "strategy"];
+    let not_yet = ["strategy"];
     let mut problems = Vec::new();
     for (group, code) in [
         ("play", keys::PLAY),

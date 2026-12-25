@@ -102,8 +102,9 @@ Ember runs a play's tasks in lockstep: a task runs on all hosts of the play
 at the same time, and the next task starts when it has finished on every
 host. The output shows each task once, with the result of every host.
 
-A host that fails a task stops: it runs no further tasks and no later plays.
-The other hosts go on. A host that cannot be reached is reported and the run
+A host that fails a task stops: it runs no further tasks, and no later plays
+unless they do not need the play it failed in (see [needs](#needs)). The
+other hosts go on. A host that cannot be reached is reported and the run
 goes on with the others. When any host did not finish, `ember run` ends with
 `error: 1 host did not finish` and a non-zero exit code.
 
@@ -133,6 +134,41 @@ failure of that task, or of a task in the block, does so. A failure that a
 ```text
 stopping: a host failed, so the 3 other hosts do not go on
 ```
+
+### needs
+
+Each play needs the play before it: a host that did not finish one play runs
+no later ones. `needs` names the plays above that a play needs instead, so a
+failure stops only the plays that depend on it.
+
+```yaml
+- name: packages
+  hosts: all
+  tasks: [...]
+- name: app
+  hosts: app
+  needs: [packages]
+  tasks: [...]
+- name: monitoring
+  hosts: all
+  needs: []
+  tasks: [...]
+```
+
+A host that failed in `packages` does not run `app`, nor a play that needs
+`app`, but it runs `monitoring`, which needs nothing. A play without `needs`
+needs the play before it, so the chain goes on from there. The output names
+the hosts that a play with `needs` leaves out:
+
+```text
+play app
+  app1  left out: it did not finish `packages`, which this play needs
+```
+
+A play can read registered results and `set_fact` values only from plays it
+needs, directly or through other plays; anything else is an error before the
+run. The plays still run one after the other, in the order of the file.
+`needs` takes only names of plays above, and those names must be unique.
 
 ## Tasks
 
@@ -420,4 +456,4 @@ registered result and the variables it sets to the other hosts. With
 
 ## Not supported yet
 
-`strategy` and `needs` are read but refused with "not supported yet".
+`strategy` is read but refused with "not supported yet".

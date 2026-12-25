@@ -114,6 +114,21 @@ pub fn play(name: &str) {
     });
 }
 
+pub fn blocked(hosts: &[(String, &str)]) {
+    draw(|canvas| {
+        for (host, needed) in hosts {
+            let line = format!(
+                "  {host}  {}",
+                canvas.paint(
+                    Paint::Dim,
+                    &format!("left out: it did not finish `{needed}`, which this play needs")
+                )
+            );
+            canvas.line(line);
+        }
+    });
+}
+
 pub fn batch(number: usize, total: usize, hosts: &[&str]) {
     draw(|canvas| {
         let line = format!(

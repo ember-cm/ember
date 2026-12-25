@@ -33,6 +33,8 @@ pub(super) enum Registered {
 pub(super) struct Host {
     pub(super) name: String,
     pub(super) connection: Option<Connection>,
+    parked: Option<Connection>,
+    pub(super) blocked: Vec<bool>,
     pub(super) unreachable: Option<String>,
     pub(super) project: String,
     pub(super) pending: Vec<Pending>,
@@ -67,12 +69,58 @@ impl Host {
                 problem.get_or_insert(error);
             }
         }
-        if let Some(connection) = self.connection.take()
-            && let Err(error) = connection.close()
+        for connection in [self.connection.take(), self.parked.take()]
+            .into_iter()
+            .flatten()
         {
-            problem.get_or_insert(error);
+            if let Err(error) = connection.close() {
+                problem.get_or_insert(error);
+            }
         }
         problem
+    }
+
+    pub(super) fn troubled(&self) -> bool {
+        self.connection.is_none() || self.blocked.contains(&true)
+    }
+
+    pub(super) fn park(&mut self) {
+        if let Some(connection) = self.connection.take() {
+            self.parked = Some(connection);
+        }
+    }
+
+    pub(super) fn enter(&mut self, play: usize, needs: &[usize]) -> Option<usize> {
+        let blocking = needs
+            .iter()
+            .copied()
+            .find(|&needed| self.blocked.get(needed).copied().unwrap_or(false));
+        if blocking.is_some() {
+            self.skip(play);
+        } else if self.connection.is_none()
+            && !self.left_out
+            && !self.halted
+            && self.unreachable.is_none()
+        {
+            self.connection = self.parked.take();
+        }
+        blocking
+    }
+
+    pub(super) fn skip(&mut self, play: usize) {
+        if let Some(flag) = self.blocked.get_mut(play) {
+            *flag = true;
+        }
+        self.park();
+    }
+
+    pub(super) fn leave(&mut self, play: usize, took_part: bool) {
+        if took_part
+            && self.connection.is_none()
+            && let Some(flag) = self.blocked.get_mut(play)
+        {
+            *flag = true;
+        }
     }
 
     pub(super) fn register(&mut self, name: &str, registered: Registered) {
@@ -87,6 +135,7 @@ impl Host {
         self.unwind = None;
         self.rescuing.clear();
         self.takes_part = true;
+        self.blocked.fill(false);
     }
 
     pub(super) fn forget(&mut self) {
@@ -137,7 +186,10 @@ impl Host {
 
     pub(super) fn halt(&mut self) {
         self.halted = true;
-        if let Some(connection) = self.connection.take() {
+        for connection in [self.connection.take(), self.parked.take()]
+            .into_iter()
+            .flatten()
+        {
             let _ = connection.close();
         }
     }
@@ -146,9 +198,7 @@ impl Host {
         self.unwind = None;
         self.rescuing.clear();
         self.tally.failed += 1;
-        if let Some(connection) = self.connection.take() {
-            let _ = connection.close();
-        }
+        self.park();
     }
 
     pub(super) fn joins(&mut self, step: &Step) -> bool {
@@ -303,6 +353,8 @@ pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
         hosts.push(Host {
             name: destination.name.clone(),
             connection,
+            parked: None,
+            blocked: vec![false; plan.plays.len()],
             unreachable,
             registered: Vec::new(),
             gathered: false,

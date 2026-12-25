@@ -1498,6 +1498,124 @@ fn confirm_applies_only_after_yes() {
 }
 
 #[test]
+fn needs_let_a_failed_host_run_only_the_plays_that_do_not_depend_on_it() {
+    let site = Site::new(
+        "- name: first
+  hosts: all
+  tasks:
+    - command: 'false'
+      when: inventory_hostname == 'one'
+- name: second
+  hosts: all
+  needs: [first]
+  tasks:
+    - command: touch '{{ out }}/second-{{ inventory_hostname }}'
+- name: after
+  hosts: all
+  tasks:
+    - command: touch '{{ out }}/after-{{ inventory_hostname }}'
+- name: always
+  hosts: all
+  needs: []
+  tasks:
+    - command: touch '{{ out }}/always-{{ inventory_hostname }}'
+",
+    );
+    let made = |name: &str| site.dir.path().join("out").join(name).exists();
+    let (ok, out, err) = site.run();
+    assert!(!ok, "{out}{err}");
+    assert!(
+        out.contains(
+            "play second\n  one  left out: it did not finish `first`, which this play needs\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        !out.contains("left out: it did not finish `second`"),
+        "{out}"
+    );
+    assert!(err.contains("1 host did not finish"), "{err}");
+    assert!(!made("second-one") && !made("after-one") && made("always-one"));
+    assert!(made("second-two") && made("after-two") && made("always-two"));
+}
+
+#[test]
+fn a_play_that_needs_nothing_runs_after_every_host_failed() {
+    let site = Site::new(
+        "- name: first
+  hosts: all
+  tasks:
+    - command: 'false'
+- name: second
+  hosts: all
+  tasks:
+    - command: touch '{{ out }}/second-{{ inventory_hostname }}'
+- name: last
+  hosts: all
+  needs: []
+  tasks:
+    - command: touch '{{ out }}/last-{{ inventory_hostname }}'
+",
+    );
+    let made = |name: &str| site.dir.path().join("out").join(name).exists();
+    let (ok, out, err) = site.run();
+    assert!(!ok, "{out}{err}");
+    assert!(!out.contains("play second"), "{out}");
+    assert!(out.contains("play last"), "{out}");
+    assert!(!made("second-one") && made("last-one") && made("last-two"));
+}
+
+#[test]
+fn needs_are_checked_before_the_run() {
+    let site = Site::new(
+        "- name: a
+  hosts: all
+  tasks:
+    - command: echo hi
+      register: said
+- name: b
+  hosts: all
+  needs: []
+  tasks:
+    - debug:
+        msg: '{{ said.stdout }}'
+- name: c
+  hosts: all
+  needs: [a, nope, d]
+  tasks:
+    - debug:
+        msg: '{{ said.stdout }}'
+- name: d
+  hosts: all
+  tasks:
+    - debug:
+        msg: '{{ said.stdout }}'
+",
+    );
+    let (ok, out, err) = site.run();
+    assert!(!ok, "{out}{err}");
+    assert!(
+        err.contains(
+            "hint: `said` is set in play `a`, which this play does not need; add it to `needs`"
+        ),
+        "{err}"
+    );
+    assert!(
+        err.contains("site.yml:11:14: a value is undefined"),
+        "{err}"
+    );
+    assert!(
+        err.contains("site.yml:14:14: `needs` names `nope`, and no play above has that name"),
+        "{err}"
+    );
+    assert!(
+        err.contains("site.yml:14:20: `needs` names `d`, which does not run before this play"),
+        "{err}"
+    );
+    assert!(err.contains("3 problems found"), "{err}");
+}
+
+#[test]
 fn start_at_task_leaves_out_the_tasks_before_it() {
     let site = Site::new(
         "- hosts: one

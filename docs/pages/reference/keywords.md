@@ -22,6 +22,7 @@ A playbook is a list of plays. Unknown keywords are errors, found by
 |---|---|---|---|
 | `name` | text |  | the play's name in the output |
 | `hosts` | any | required | the hosts and groups to run on, as text such as `web:!web3` or a list |
+| `needs` | list of text |  | names of plays above that this play needs; a host that did not finish one of them is left out. Without it, the play needs the play before it |
 | `vars` | map of any |  | variables for every task of the play |
 | `vars_files` | list of path |  | files of variables, relative to the playbook |
 | `roles` | list of any |  | roles to run before `tasks`, by name or as `{role: name, vars: …, when: …, tags: …}` |

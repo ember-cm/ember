@@ -20,7 +20,7 @@ pub struct Playbook {
 pub struct Play {
     pub name: Option<String>,
     pub hosts: Vec<String>,
-    pub needs: Vec<String>,
+    pub needs: Option<Vec<(String, Origin)>>,
     pub vars: Vec<Node>,
     pub roles: Vec<Role>,
     pub pre_tasks: Vec<Task>,
@@ -220,10 +220,15 @@ impl Loader {
             return Err(Error::new(origin, "a play needs `hosts`"));
         };
         let hosts = patterns(hosts)?;
-        let needs = list(map.shift_remove("needs"), "needs")?
-            .iter()
-            .map(|node| text(node, "needs"))
-            .collect::<Result<Vec<_>, _>>()?;
+        let needs = match map.shift_remove("needs") {
+            Some(node) => Some(
+                list(Some(node), "needs")?
+                    .iter()
+                    .map(|node| Ok((text(node, "needs")?, node.origin.clone())))
+                    .collect::<Result<Vec<_>, _>>()?,
+            ),
+            None => None,
+        };
         let mut vars = Vec::new();
         if let Some(node) = map.shift_remove("vars") {
             vars.extend(vars_map(node)?);

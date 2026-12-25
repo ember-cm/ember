@@ -225,6 +225,8 @@ pub struct PlayPlan {
     pub hosts: Vec<HostPlan>,
     pub batch: usize,
     pub any_errors_fatal: bool,
+    pub needs: Vec<usize>,
+    pub named_needs: bool,
 }
 
 #[derive(Debug)]
@@ -555,6 +557,7 @@ pub fn build(
     };
     let mut plays = Vec::new();
     let mut registered = HashMap::new();
+    let order = order(&playbook.plays, &mut problems);
     let mut table = host_table(inventory, path);
     if let Some(unlocked) = unlocked {
         for vars in table.values_mut() {
@@ -581,18 +584,37 @@ pub fn build(
         limited: limited.as_deref(),
         unlocked,
         start: &start,
+        order: &order,
     };
-    for play in &playbook.plays {
-        if let Some(plan) = play_plan(
+    let mut kept: Vec<Option<usize>> = Vec::new();
+    let mut effective: Vec<Vec<usize>> = Vec::new();
+    for (index, play) in playbook.plays.iter().enumerate() {
+        let mut needs = Vec::new();
+        for &needed in order.needs.get(index).into_iter().flatten() {
+            let found = match kept.get(needed).copied().flatten() {
+                Some(at) => vec![at],
+                None => effective.get(needed).cloned().unwrap_or_default(),
+            };
+            for at in found {
+                if !needs.contains(&at) {
+                    needs.push(at);
+                }
+            }
+        }
+        let planned = play_plan(
             &shared,
             &mut codes,
-            play,
+            (index, play),
             &mut registered,
             &mut tagged,
             &mut problems,
-        ) {
+        );
+        kept.push(planned.map(|mut plan| {
+            plan.needs.clone_from(&needs);
             plays.push(plan);
-        }
+            plays.len() - 1
+        }));
+        effective.push(needs);
     }
     if let (Some(wanted), false) = (&selection.start_at, shared.start.started.get()) {
         let titles = shared.start.titles.borrow();
@@ -705,6 +727,93 @@ struct Shared<'a> {
     limited: Option<&'a [&'a str]>,
     unlocked: Option<&'a crate::secrets::Unlocked>,
     start: &'a Start,
+    order: &'a Order,
+}
+
+#[derive(Debug, Default)]
+struct Order {
+    needs: Vec<Vec<usize>>,
+    ancestors: Vec<Vec<bool>>,
+    names: Vec<String>,
+}
+
+type Registry = HashMap<String, Vec<(String, Shape, usize)>>;
+
+fn order(plays: &[Play], problems: &mut Problems) -> Order {
+    let mut order = Order::default();
+    for (index, play) in plays.iter().enumerate() {
+        order
+            .names
+            .push(play.name.clone().unwrap_or_else(|| play.hosts.join(", ")));
+        let mut needs = Vec::new();
+        match &play.needs {
+            None => needs.extend(index.checked_sub(1)),
+            Some(named) => {
+                for (wanted, origin) in named {
+                    let earlier: Vec<usize> = plays
+                        .iter()
+                        .take(index)
+                        .enumerate()
+                        .filter(|(_, other)| other.name.as_deref() == Some(wanted.as_str()))
+                        .map(|(at, _)| at)
+                        .collect();
+                    match earlier.as_slice() {
+                        [at] => needs.push(*at),
+                        [] => problems.add(need_problem(plays, index, wanted, origin), None),
+                        _ => problems.add(
+                            format!(
+                                "{origin}: {} earlier plays are named `{wanted}`, so `needs` cannot tell them apart",
+                                earlier.len()
+                            ),
+                            None,
+                        ),
+                    }
+                }
+            }
+        }
+        let mut ancestors = vec![false; plays.len()];
+        for &needed in &needs {
+            if let Some(flag) = ancestors.get_mut(needed) {
+                *flag = true;
+            }
+            for (at, inherited) in order
+                .ancestors
+                .get(needed)
+                .into_iter()
+                .flatten()
+                .enumerate()
+            {
+                if *inherited && let Some(flag) = ancestors.get_mut(at) {
+                    *flag = true;
+                }
+            }
+        }
+        order.needs.push(needs);
+        order.ancestors.push(ancestors);
+    }
+    order
+}
+
+fn need_problem(plays: &[Play], index: usize, wanted: &str, origin: &Origin) -> String {
+    let later = plays
+        .iter()
+        .skip(index)
+        .any(|other| other.name.as_deref() == Some(wanted));
+    if later {
+        return format!(
+            "{origin}: `needs` names `{wanted}`, which does not run before this play\n  hint: a play can need only plays above it"
+        );
+    }
+    let known: Vec<&str> = plays
+        .iter()
+        .take(index)
+        .filter_map(|other| other.name.as_deref())
+        .collect();
+    let message = format!("{origin}: `needs` names `{wanted}`, and no play above has that name");
+    match ember_model::closest(wanted, &known) {
+        Some(near) => format!("{message}\n  hint: did you mean `{near}`?"),
+        None => message,
+    }
 }
 
 #[derive(Default)]
@@ -716,8 +825,8 @@ struct Start {
 fn play_plan(
     shared: &Shared<'_>,
     codes: &mut Codes,
-    play: &Play,
-    registered: &mut HashMap<String, Vec<(String, Shape)>>,
+    (index, play): (usize, &Play),
+    registered: &mut Registry,
     tagged: &mut std::collections::BTreeSet<String>,
     problems: &mut Problems,
 ) -> Option<PlayPlan> {
@@ -730,6 +839,7 @@ fn play_plan(
         limited,
         unlocked,
         start,
+        order,
     } = *shared;
     let name = play.name.clone().unwrap_or_else(|| play.hosts.join(", "));
     let mut inherited = Inherited::default();
@@ -747,12 +857,6 @@ fn play_plan(
         if let Err(error) = found {
             problems.error(&error, None);
         }
-    }
-    if let Some(first) = play.needs.first() {
-        problems.add(
-            format!("{}: `needs` is not supported yet (`{first}`)", play.origin),
-            None,
-        );
     }
     let unknown = inventory.unknown(&play.hosts);
     for (name, near) in &unknown {
@@ -905,10 +1009,35 @@ fn play_plan(
         }
     }
     let mut host_plans = Vec::new();
+    let all: Vec<&Step> = steps.iter().chain(&handlers).collect();
+    let written: Vec<String> = all
+        .iter()
+        .flat_map(|step| set_names(step).into_iter().chain(step.register.clone()))
+        .collect();
+    let ancestors = order.ancestors.get(index).map_or(&[][..], Vec::as_slice);
     for host in hosts {
-        let shapes = registered.entry(host.to_owned()).or_default();
-        let all: Vec<&Step> = steps.iter().chain(&handlers).collect();
-        if let Some(plan) = host_plan(shared, play, host, &all, shapes, problems) {
+        let entries = registered.entry(host.to_owned()).or_default();
+        let mut shapes = Vec::new();
+        let mut hidden = Vec::new();
+        for (name, shape, from) in entries.iter() {
+            if ancestors.get(*from).copied().unwrap_or(false) {
+                shapes.push((name.clone(), shape.clone()));
+            } else {
+                let source = order.names.get(*from).map_or("", String::as_str);
+                hidden.push((
+                    name.clone(),
+                    format!("`{name}` is set in play `{source}`, which this play does not need; add it to `needs`"),
+                ));
+            }
+        }
+        let planned = host_plan(shared, play, host, &all, &mut shapes, &hidden, problems);
+        for (name, shape) in shapes {
+            if written.contains(&name) {
+                entries.retain(|(known, _, _)| *known != name);
+                entries.push((name, shape, index));
+            }
+        }
+        if let Some(plan) = planned {
             host_plans.push(plan);
         }
     }
@@ -926,6 +1055,8 @@ fn play_plan(
         hosts: host_plans,
         batch,
         any_errors_fatal,
+        needs: Vec::new(),
+        named_needs: play.needs.is_some(),
     })
 }
 
@@ -1390,6 +1521,7 @@ fn host_plan(
     host: &str,
     steps: &[&Step],
     registered: &mut Vec<(String, Shape)>,
+    hidden: &[(String, String)],
     problems: &mut Problems,
 ) -> Option<HostPlan> {
     let Shared {
@@ -1432,6 +1564,9 @@ fn host_plan(
         templar.bind_shape("check_mode", Shape::Unknown);
         for (name, shape) in registered.iter() {
             templar.bind_shape(name, shape.clone());
+        }
+        for (name, hint) in hidden {
+            templar.hide(name, hint.clone());
         }
         let mut report = |error: Error| problems.error(&error, Some(host));
         for step in steps {

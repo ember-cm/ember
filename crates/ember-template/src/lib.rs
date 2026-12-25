@@ -36,6 +36,7 @@ pub(crate) struct Core {
     vars: Arc<Map>,
     env: Environment<'static>,
     bound: Arc<Mutex<HashMap<String, Resolved>>>,
+    hidden: Arc<Mutex<HashMap<String, String>>>,
     generation: Arc<AtomicU64>,
     probe: Arc<shape::Probe>,
     cache: Mutex<(u64, HashMap<String, Resolved>)>,
@@ -92,6 +93,7 @@ impl<'a> Templar<'a> {
                 env,
                 tainted,
                 bound: Arc::new(Mutex::new(HashMap::new())),
+                hidden: Arc::new(Mutex::new(HashMap::new())),
                 generation: Arc::new(AtomicU64::new(0)),
                 probe,
                 files,
@@ -123,6 +125,7 @@ impl<'a> Templar<'a> {
                 vars: Arc::new(vars),
                 env: core.env.clone(),
                 bound: Arc::clone(&core.bound),
+                hidden: Arc::clone(&core.hidden),
                 generation: Arc::clone(&core.generation),
                 probe: Arc::clone(&core.probe),
                 tainted: Arc::clone(&core.tainted),
@@ -161,6 +164,10 @@ impl<'a> Templar<'a> {
         };
         lock(&self.core.bound).insert(name.to_owned(), resolved);
         self.core.generation.fetch_add(1, Ordering::Relaxed);
+    }
+
+    pub fn hide(&self, name: &str, hint: String) {
+        lock(&self.core.hidden).insert(name.to_owned(), hint);
     }
 
     pub fn unbind(&self, name: &str) {
@@ -320,10 +327,17 @@ impl Core {
                 let mut out = convert_error(&error, origin, missing);
                 if missed.is_some() {
                     out.hint = missed;
+                } else if let Some(hint) = self.hidden_hint(missing) {
+                    out.hint = Some(hint);
                 }
                 Err(out)
             }
         }
+    }
+
+    fn hidden_hint(&self, missing: &[String]) -> Option<String> {
+        let hidden = lock(&self.hidden);
+        missing.iter().find_map(|name| hidden.get(name).cloned())
     }
 
     fn unknown(&self, origin: &Origin) -> Jinja {
@@ -485,6 +499,8 @@ impl Core {
             let mut error = undefined(origin, &missing, None);
             if missed.is_some() {
                 error.hint = missed;
+            } else if let Some(hint) = self.hidden_hint(&missing) {
+                error.hint = Some(hint);
             }
             return Err(error);
         }

@@ -249,7 +249,12 @@ fn role_params_are_kept() {
 fn needs_are_read() {
     let book = ok(&[(
         "site.yml",
-        "- name: a\n  hosts: x\n- name: b\n  hosts: y\n  needs: [a]\n",
+        "- name: a\n  hosts: x\n- name: b\n  hosts: y\n  needs: [a]\n- hosts: z\n  needs: []\n",
     )]);
-    assert_eq!(book.plays[1].needs, ["a"]);
+    assert_eq!(book.plays[0].needs, None);
+    let needs = book.plays[1].needs.as_ref().unwrap();
+    assert_eq!(needs.len(), 1);
+    assert_eq!(needs[0].0, "a");
+    assert_eq!(needs[0].1.to_string(), "site.yml:5:11");
+    assert!(book.plays[2].needs.as_ref().unwrap().is_empty());
 }
