@@ -1616,6 +1616,23 @@ fn needs_are_checked_before_the_run() {
 }
 
 #[test]
+fn a_failure_names_built_in_values_as_built_in() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - command: test '{{ inventory_hostname }}' = nope
+",
+    );
+    let (ok, out, err) = site.run();
+    assert!(!ok, "{out}{err}");
+    assert!(
+        out.contains("╰─ `inventory_hostname` is built in\n"),
+        "{out}"
+    );
+    assert!(!out.contains("built-in"), "{out}");
+}
+
+#[test]
 fn start_at_task_leaves_out_the_tasks_before_it() {
     let site = Site::new(
         "- hosts: one

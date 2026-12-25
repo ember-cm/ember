@@ -366,7 +366,10 @@ fn sources(templar: &Templar<'_>, step: &Step, vars: &Map) -> Vec<Source> {
         }
         let source = Source {
             path: reached.join("."),
-            place: format!("{}:{}", node.origin.file, node.origin.line),
+            place: match node.origin.line {
+                0 => node.origin.file.to_string(),
+                line => format!("{}:{line}", node.origin.file),
+            },
         };
         if !found.contains(&source) {
             found.push(source);

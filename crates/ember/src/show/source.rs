@@ -65,12 +65,11 @@ pub(super) fn context(canvas: &mut Canvas, task: &Task<'_>, reports: &[Report], 
         } else {
             format!("`{}`", source.path)
         };
-        let line = format!(
-            "{pad}{} {path} {} {}",
-            canvas.paint(Paint::Frame, &lead),
-            canvas.paint(Paint::Dim, "is set in"),
-            source.place
-        );
+        let place = match source.place.as_str() {
+            "built-in" => canvas.paint(Paint::Dim, "is built in"),
+            place => format!("{} {place}", canvas.paint(Paint::Dim, "is set in")),
+        };
+        let line = format!("{pad}{} {path} {place}", canvas.paint(Paint::Frame, &lead));
         canvas.line(line);
     }
 }
