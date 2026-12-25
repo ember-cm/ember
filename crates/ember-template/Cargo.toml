@@ -11,6 +11,8 @@ publish.workspace = true
 base64 = "0.22"
 ember-model.workspace = true
 ember-yaml.workspace = true
+ipnet = "2"
+jmespath = "0.5"
 md-5 = "0.11"
 minijinja = { version = "3.1", features = ["preserve_order", "json", "builtins", "macros", "adjacent_loop_items", "std_collections", "debug"], default-features = false }
 minijinja-contrib = { version = "3.1", default-features = false, features = ["pycompat"] }

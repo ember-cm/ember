@@ -719,3 +719,39 @@ fn set_filters_keep_order_and_drop_duplicates() {
     assert_eq!(joined("difference"), "1,2");
     assert_eq!(joined("symmetric_difference"), "1,2,4");
 }
+
+#[test]
+fn ipaddr_queries_addresses_and_networks() {
+    let vars = "nic: 192.168.1.10/24\nv6: 'fd00::1/64'\nmixed: [10.0.0.1, nope, '::1', 8.8.8.8]\n";
+    let query = |template: &str| text(vars, &format!("\"{{{{ ({template}) | string }}}}\""));
+    assert_eq!(query("nic | ipaddr('address')"), "192.168.1.10");
+    assert_eq!(query("nic | ipaddr('network')"), "192.168.1.0");
+    assert_eq!(query("nic | ipaddr('netmask')"), "255.255.255.0");
+    assert_eq!(query("nic | ipaddr('prefix')"), "24");
+    assert_eq!(query("nic | ipaddr('broadcast')"), "192.168.1.255");
+    assert_eq!(query("nic | ipaddr('subnet')"), "192.168.1.0/24");
+    assert_eq!(query("nic | ipaddr('size')"), "256");
+    assert_eq!(query("nic | ipaddr(5)"), "192.168.1.5/24");
+    assert_eq!(query("nic | ipaddr(256)"), "False");
+    assert_eq!(query("'nope' | ipaddr"), "False");
+    assert_eq!(query("v6 | ipaddr('private') | ipv6('address')"), "fd00::1");
+    assert_eq!(query("mixed | ipaddr | join(',')"), "10.0.0.1,::1,8.8.8.8");
+    assert_eq!(query("mixed | ipv4 | join(',')"), "10.0.0.1,8.8.8.8");
+    assert_eq!(query("mixed | ipaddr('public') | join(',')"), "8.8.8.8");
+    assert!(error(vars, "'{{ nic | ipaddr(\"host\") }}'").contains("unknown address query `host`"));
+}
+
+#[test]
+fn json_query_selects_with_jmespath() {
+    let vars = "users: [{name: ann, groups: [admin]}, {name: bob, groups: []}]\nadmins: '[?contains(groups, `\"admin\"`)].name'\nbare: '[?contains(groups, `admin`)]'\n";
+    assert_eq!(
+        text(vars, "\"{{ users | json_query(admins) | join(',') }}\""),
+        "ann"
+    );
+    assert!(error(vars, "\"{{ users | json_query(bare) }}\"").contains("text needs quotes"));
+    assert_eq!(
+        text(vars, "\"{{ users | json_query('[*].name') | join(',') }}\""),
+        "ann,bob"
+    );
+    assert!(error(vars, "\"{{ users | json_query('[?') }}\"").contains("is not a valid query"));
+}

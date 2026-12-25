@@ -3,6 +3,7 @@
 mod crypt;
 mod filters;
 mod hostvars;
+mod ip;
 mod lazy;
 mod pyrandom;
 mod shape;
@@ -72,6 +73,7 @@ impl<'a> Templar<'a> {
         env.add_global("omit", OMIT);
         env.add_global("managed", MANAGED);
         filters::register(&mut env);
+        ip::register(&mut env);
         let tainted = Arc::new(AtomicBool::new(false));
         filters::register_env(&mut env, Arc::clone(&tainted));
         let probe = Arc::new(shape::Probe::default());

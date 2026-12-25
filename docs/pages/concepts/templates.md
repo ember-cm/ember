@@ -147,6 +147,7 @@ minijinja's built-in filters are available, such as `default`, `join`,
 | `to_json` | compact JSON, keys in their order |
 | `to_nice_json(indent=4)` | indented JSON with sorted keys |
 | `from_json` | parse JSON text |
+| `json_query(expression)` | select from a value with a [JMESPath](https://jmespath.org) expression; a literal in backticks is JSON, so text is written `` `"admin"` `` or `'admin'` |
 | `dict2items` | a map as a list of `{key, value}`; `key_name` and `value_name` rename them |
 | `items2dict` | the reverse of `dict2items`, with the same options |
 | `combine(*maps)` | maps merged left to right; `recursive=true` merges nested maps; `list_merge` is `replace` (default), `keep`, `append` or `prepend` |
@@ -159,6 +160,8 @@ minijinja's built-in filters are available, such as `default`, `join`,
 | `hash(algorithm)` | the hex digest of text: `sha1` (default), `sha256`, `sha512` or `md5` |
 | `checksum` | the same as `hash('sha1')` |
 | `union(list)`, `intersect(list)`, `difference(list)`, `symmetric_difference(list)` | set operations on two lists, in the order of the first, without duplicates |
+| `ipaddr(query)` | an address or network such as `10.0.0.5/24`, or `false` when the value is not one; a list keeps only those that are. `address`, `network`, `netmask`, `prefix`, `broadcast`, `subnet` and `size` give that part; `private` and `public` keep matching addresses; a number gives that address of the network, such as `10.0.0.3/24` for `3` |
+| `ipv4(query)`, `ipv6(query)` | like `ipaddr`, for one IP version only |
 | `quote` | quote text for a shell |
 | `urlencode` | percent-encode text; a map or a list of pairs becomes a query string `a=1&b=x+y` |
 | `ternary(yes, no, none)` | `yes` when the value is true, `no` otherwise, `none` (when given) for a null value |

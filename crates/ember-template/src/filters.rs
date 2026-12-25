@@ -52,6 +52,7 @@ pub(crate) fn register(env: &mut Environment<'static>) {
     env.add_filter("to_yaml", to_yaml);
     env.add_filter("from_yaml", from_yaml);
     env.add_filter("regex_findall", regex_findall);
+    env.add_filter("json_query", json_query);
     env.add_filter("hash", hash);
     env.add_filter("checksum", |value: Value| digest(&value, "sha1"));
     env.add_filter("union", |a: Value, b: Value| combined(&a, &b, Sets::Union));
@@ -1059,4 +1060,25 @@ fn combined(a: &Value, b: &Value, kind: Sets) -> Result<Value, Error> {
         }
     }
     Ok(Value::from(out))
+}
+
+fn json_query(value: Value, expression: String) -> Result<Value, Error> {
+    let query = jmespath::compile(&expression).map_err(|error| {
+        let reason = error.reason.to_string();
+        let hint = if reason.contains("literal JSON") {
+            "; a literal in backticks is JSON, so text needs quotes: `\"admin\"`, or use 'admin'"
+        } else {
+            ""
+        };
+        invalid(format!(
+            "`{expression}` is not a valid query: {reason}{hint}"
+        ))
+    })?;
+    let data: serde_json::Value =
+        serde_json::from_str(&to_json(value)?).map_err(|error| invalid(error.to_string()))?;
+    let found = query
+        .search(data)
+        .map_err(|error| invalid(format!("`{expression}` failed: {}", error.reason)))?;
+    let found = serde_json::to_value(&*found).map_err(|error| invalid(error.to_string()))?;
+    Ok(from_serde(found))
 }
