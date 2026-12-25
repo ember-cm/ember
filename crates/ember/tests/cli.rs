@@ -4079,7 +4079,7 @@ fn check_reports_become_mistakes() {
       become_user: -rf
     - command: 'true'
       become: true
-      become_method: su
+      become_method: pbrun
     - command: 'true'
       become: true
       become_user: '{{ [1] }}'
@@ -4099,7 +4099,7 @@ fn check_reports_become_mistakes() {
     let expected = [
         "site.yml:2:11: `become` must be true or false",
         "site.yml:5:20: `-rf` is not a user name",
-        "site.yml:8:22: only `sudo` is supported as `become_method` for now",
+        "site.yml:8:22: `become_method` must be sudo, doas or su",
         "site.yml:11:20: `become_user` must be a user name",
         "site.yml:14:20: `bad name` is not a user name",
         "5 problems found",
@@ -5774,10 +5774,15 @@ fn become_works_with_doas_and_in_a_container_with_su() {
       become: true
       become_user: nobody
       register: nobody
+    - command: id -un
+      become: true
+      become_method: sudo
+      register: sudo
     - assert:
         that:
           - root.stdout == 'root'
           - nobody.stdout == 'nobody'
+          - sudo.stdout == 'root'
 ";
     let lab = LabSite::on("ember-systemd", play);
     let config = PathBuf::from(env!("CARGO_MANIFEST_DIR"))

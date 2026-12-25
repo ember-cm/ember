@@ -173,6 +173,7 @@ all:
 Settings from `~/.ssh/config` apply as usual: `ssh` reads them itself.
 
 `become: true` runs a task as root, or as `become_user`, with `sudo -n`,
-or with `doas -n` or `su` when `connection.become` says so. Only switching
+or with `doas -n` or `su` when `connection.become` says so. `become_method`
+on a play, block or task picks another of the three for its tasks. Only switching
 without a password works for now; for `su`, that means the connection's
 user is root, as it often is in a container.

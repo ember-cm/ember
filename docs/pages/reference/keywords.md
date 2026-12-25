@@ -32,7 +32,7 @@ A playbook is a list of plays. Unknown keywords are errors, found by
 | `handlers` | list of any |  | tasks that run once when notified, at the end of the play or at `meta: flush_handlers` |
 | `become` | bool |  | run the tasks as another user |
 | `become_user` | text |  | the user to become; `root` when left out |
-| `become_method` | `sudo` |  | how to become the user |
+| `become_method` | `sudo`, `doas`, `su` |  | how to become the user; `connection.become` when left out |
 | `environment` | map of text |  | environment variables for every task |
 | `serial` | any |  | run the hosts in batches of this many hosts, or of a percentage such as `25%` |
 | `any_errors_fatal` | bool |  | stop every host when a task fails on one |
@@ -53,7 +53,7 @@ role entry, a block or an import apply to every task inside it.
 | `tags` | any |  | a tag or a list of tags, for `--tags` and `--skip-tags` |
 | `become` | bool |  | run the task as another user |
 | `become_user` | text |  | the user to become; `root` when left out |
-| `become_method` | `sudo` |  | how to become the user |
+| `become_method` | `sudo`, `doas`, `su` |  | how to become the user; `connection.become` when left out |
 | `check_mode` | bool |  | `true` runs the task in check mode, `false` runs it for real even with `--check` |
 | `environment` | map of text |  | environment variables for the task |
 | `delegate_to` | text |  | run the task on this host, or on the controller with `localhost`, for each host of the play |

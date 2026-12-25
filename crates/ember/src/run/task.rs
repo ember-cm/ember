@@ -92,8 +92,8 @@ pub(super) fn perform(
             "cannot delegate to `{}`: it is not connected",
             other.name
         )),
-        Via::Other(other) => connection_for(other, user.as_deref(), agents),
-        _ => connection_for(host, user.as_deref(), agents),
+        Via::Other(other) => connection_for(other, user.as_deref(), step.method, agents),
+        _ => connection_for(host, user.as_deref(), step.method, agents),
     });
     match connection {
         Err(message) => items.push(Item::error(message, &step.origin)),

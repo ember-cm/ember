@@ -221,14 +221,16 @@
       "anyOf": [
         {
           "enum": [
-            "sudo"
+            "sudo",
+            "doas",
+            "su"
           ]
         },
         {
           "$ref": "#/definitions/template"
         }
       ],
-      "description": "how to become the user"
+      "description": "how to become the user; `connection.become` when left out"
     },
     "keyword_environment": {
       "anyOf": [

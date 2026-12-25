@@ -111,6 +111,15 @@ pub enum Become {
 }
 
 impl Become {
+    pub fn named(value: &ember_model::Value) -> Option<Self> {
+        match value {
+            ember_model::Value::Str(name) if name == "sudo" => Some(Self::Sudo),
+            ember_model::Value::Str(name) if name == "doas" => Some(Self::Doas),
+            ember_model::Value::Str(name) if name == "su" => Some(Self::Su),
+            _ => None,
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Self::Sudo => "sudo",
@@ -312,11 +321,20 @@ impl Transport {
         }
     }
 
-    fn becomes(&self) -> Become {
+    pub fn becomes(&self) -> Become {
         match self {
             Self::Ssh(destination, _) => destination.switch,
             Self::Local { switch, .. } | Self::Container { switch, .. } => *switch,
         }
+    }
+
+    pub fn becoming(&self, method: Become) -> Self {
+        let mut transport = self.clone();
+        match &mut transport {
+            Self::Ssh(destination, _) => destination.switch = method,
+            Self::Local { switch, .. } | Self::Container { switch, .. } => *switch = method,
+        }
+        transport
     }
 
     fn program(&self) -> &str {

@@ -44,6 +44,7 @@ pub struct Inherited {
     when: Vec<Node>,
     elevate: Option<bool>,
     user: Option<Node>,
+    method: Option<crate::connection::Become>,
     frames: Vec<Frame>,
     check_mode: Option<bool>,
     environment: Map,
@@ -151,11 +152,14 @@ impl Inherited {
                 value.origin.clone(),
                 "`vars` must be a map of variable names and values",
             )),
-            ("become_method", Value::Str(method)) if method == "sudo" => Ok(()),
-            ("become_method", _) => Err(Error::new(
-                value.origin.clone(),
-                "only `sudo` is supported as `become_method` for now",
-            )),
+            ("become_method", _) => crate::connection::Become::named(&value.value)
+                .map(|method| self.method = Some(method))
+                .ok_or_else(|| {
+                    Error::new(
+                        value.origin.clone(),
+                        "`become_method` must be sudo, doas or su",
+                    )
+                }),
             _ => return None,
         })
     }
@@ -233,7 +237,7 @@ pub struct PlayPlan {
 pub struct HostPlan {
     pub host: String,
     pub facts: bool,
-    pub users: Vec<String>,
+    pub users: Vec<(String, crate::connection::Become)>,
     pub destination: Destination,
     pub vars: Map,
     pub delegates: Vec<(usize, Delegate)>,
@@ -285,6 +289,7 @@ pub struct Step {
     pub handler: Option<Handler>,
     pub flush: bool,
     pub run_as: Option<Node>,
+    pub method: Option<crate::connection::Become>,
     pub notify: Vec<(String, Origin)>,
     pub notifies: Vec<usize>,
     pub notices: Vec<Notice>,
@@ -1172,6 +1177,7 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
         handler: None,
         flush: false,
         run_as: None,
+        method: None,
         notify: Vec::new(),
         notifies: Vec::new(),
         notices: Vec::new(),
@@ -1334,6 +1340,7 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
         ));
     }
     step.run_as = privilege.user(&task.origin);
+    step.method = privilege.method;
     step.check_mode = privilege.check_mode;
     step.tags = privilege.tags.clone();
     step.defaults = privilege.defaults.clone();
@@ -1556,7 +1563,7 @@ fn host_plan(
     let before = problems.found.len();
     let deferred = std::cell::Cell::new(false);
     let facts;
-    let mut users: Vec<String> = Vec::new();
+    let mut users: Vec<(String, crate::connection::Become)> = Vec::new();
     let mut delegates = Vec::new();
     {
         let templar = Templar::new(&vars).with_hosts(std::sync::Arc::clone(hostvars));
@@ -1604,8 +1611,15 @@ fn host_plan(
                                 node.origin.clone(),
                                 format!("`{name}` is not a user name"),
                             ));
-                        } else if !users.contains(&name) {
-                            users.push(name);
+                        } else {
+                            let method = step.method.unwrap_or_else(|| {
+                                destination
+                                    .as_ref()
+                                    .map_or_else(Default::default, |destination| destination.switch)
+                            });
+                            if !users.contains(&(name.clone(), method)) {
+                                users.push((name, method));
+                            }
                         }
                     }
                     Ok(Some(_)) if !templar.used_shapes() => report(Error::new(

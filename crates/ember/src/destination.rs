@@ -62,18 +62,14 @@ pub fn parse(host: &str, node: &Node) -> Result<Destination, Error> {
             "user" => destination.user = Some(text(value, &path)?),
             "port" => destination.port = Some(port(value, &path)?),
             "become" => {
-                destination.switch = match text(value, &path)?.as_str() {
-                    "sudo" => Become::Sudo,
-                    "doas" => Become::Doas,
-                    "su" => Become::Su,
-                    other => {
-                        return Err(Error::new(
-                            value.origin.clone(),
-                            format!("`{other}` is not a way to become another user"),
-                        )
-                        .hint("`connection.become` is sudo, doas or su"));
-                    }
-                };
+                let name = text(value, &path)?;
+                destination.switch = Become::named(&value.value).ok_or_else(|| {
+                    Error::new(
+                        value.origin.clone(),
+                        format!("`{name}` is not a way to become another user"),
+                    )
+                    .hint("`connection.become` is sudo, doas or su")
+                })?;
             }
             "ssh_options" => {
                 let Value::List(items) = &value.value else {

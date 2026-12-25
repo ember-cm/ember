@@ -3,7 +3,7 @@ use std::time::{Duration, Instant};
 use ember_model::{Node, Origin, Shape};
 use ember_protocol::{Data, Notice, Request};
 
-use crate::connection::{Agents, Build, Connection, Destination, Transport};
+use crate::connection::{Agents, Become, Build, Connection, Destination, Transport};
 use crate::plan::{self, Plan, PlayPlan, Step};
 use crate::report::{Earlier, Fate, Tally};
 use crate::show;
@@ -43,7 +43,7 @@ pub(super) struct Host {
     gathered: bool,
     transport: Transport,
     build: Build,
-    elevated: Vec<(String, Connection)>,
+    elevated: Vec<((String, Become), Connection)>,
     pub(super) tally: Tally,
     pub(super) unwind: Option<Unwind>,
     pub(super) rescuing: Vec<usize>,
@@ -277,7 +277,11 @@ pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
         }
     }
     let started = Instant::now();
-    type Opened = (Connection, Vec<Pending>, Vec<(String, Connection)>);
+    type Opened = (
+        Connection,
+        Vec<Pending>,
+        Vec<((String, Become), Connection)>,
+    );
     let transports: Vec<Transport> = destinations
         .iter()
         .map(|destination| Transport::to((*destination).clone()))
@@ -291,11 +295,11 @@ pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
                 let name = destination.name.clone();
                 let build = build_for(plan, &name);
                 let project = plan.project.id.as_str();
-                let mut users: Vec<&str> = Vec::new();
+                let mut users: Vec<&(String, Become)> = Vec::new();
                 for planned in plan.plays.iter().flat_map(|play| &play.hosts) {
                     if planned.host == name {
                         for user in &planned.users {
-                            if !users.contains(&user.as_str()) {
+                            if !users.contains(&user) {
                                 users.push(user);
                             }
                         }
@@ -309,9 +313,14 @@ pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
                     let opened: Vec<Result<Connection, String>> = std::thread::scope(|inner| {
                         let handles: Vec<_> = users
                             .iter()
-                            .map(|user| {
+                            .map(|(user, method)| {
                                 inner.spawn(move || {
-                                    Connection::open_as(transport, agents, Some(user), build)
+                                    Connection::open_as(
+                                        &transport.becoming(*method),
+                                        agents,
+                                        Some(user),
+                                        build,
+                                    )
                                 })
                             })
                             .collect();
@@ -325,8 +334,8 @@ pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
                             .collect()
                     });
                     let mut elevated = Vec::new();
-                    for (user, opened) in users.iter().zip(opened) {
-                        elevated.push(((*user).to_owned(), opened?));
+                    for (user, opened) in users.into_iter().zip(opened) {
+                        elevated.push((user.clone(), opened?));
                     }
                     Ok((connection, pending, elevated))
                 })
@@ -562,6 +571,7 @@ pub(super) fn review(plan: &Plan, hosts: &mut [Host], options: Options, print: b
 pub(super) fn connection_for<'a>(
     host: &'a mut Host,
     user: Option<&str>,
+    method: Option<Become>,
     agents: &Agents,
 ) -> Result<&'a mut Connection, String> {
     let Some(user) = user else {
@@ -570,13 +580,18 @@ pub(super) fn connection_for<'a>(
             .as_mut()
             .ok_or_else(|| "not connected".to_owned());
     };
-    if !host.elevated.iter().any(|(known, _)| known == user) {
-        let connection = Connection::open_as(&host.transport, agents, Some(user), host.build)?;
-        host.elevated.push((user.to_owned(), connection));
+    let key = (
+        user.to_owned(),
+        method.unwrap_or_else(|| host.transport.becomes()),
+    );
+    if !host.elevated.iter().any(|(known, _)| *known == key) {
+        let transport = host.transport.becoming(key.1);
+        let connection = Connection::open_as(&transport, agents, Some(user), host.build)?;
+        host.elevated.push((key.clone(), connection));
     }
     host.elevated
         .iter_mut()
-        .find(|(known, _)| known == user)
+        .find(|(known, _)| *known == key)
         .map(|(_, connection)| connection)
         .ok_or_else(|| "the become agent is gone".to_owned())
 }
