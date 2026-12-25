@@ -13,6 +13,7 @@ pub mod file;
 mod http;
 pub use http::download;
 pub mod inspect;
+pub mod lineinfile;
 pub mod mount;
 pub mod pending;
 mod process;
@@ -20,6 +21,7 @@ pub mod reboot;
 pub mod sources;
 pub mod system;
 pub mod systemd;
+mod textfile;
 pub mod unpack;
 pub mod web;
 
@@ -50,12 +52,13 @@ pub const AVAILABLE: &[&str] = &[
     accounts::AUTHORIZED_KEY,
     system::HOSTNAME,
     block::NAME,
+    lineinfile::NAME,
     sources::NAME,
     web::NAME,
     mount::NAME,
 ];
 
-pub const PLANNED: &[&str] = &["deb822_repository", "lineinfile"];
+pub const PLANNED: &[&str] = &["deb822_repository"];
 
 fn common() -> Vec<(&'static str, Shape)> {
     vec![
@@ -107,7 +110,7 @@ pub fn shape(name: &str) -> Shape {
         system::HOSTNAME => fields.push(("name", Shape::Unknown)),
         reboot::NAME => fields.extend([("rebooted", Shape::Unknown), ("elapsed", Shape::Unknown)]),
         mount::NAME => fields.extend([("path", Shape::Unknown), ("fstab", Shape::Unknown)]),
-        block::NAME => fields.push(("path", Shape::Unknown)),
+        block::NAME | lineinfile::NAME => fields.push(("path", Shape::Unknown)),
         web::NAME => fields.extend([
             ("status", Shape::Unknown),
             ("url", Shape::Unknown),
@@ -237,6 +240,7 @@ pub fn prepare(name: &str, args: &Node) -> Result<Vec<u8>, Error> {
         accounts::AUTHORIZED_KEY => to_body(&accounts::key_args(args)?),
         system::HOSTNAME => to_body(&system::hostname_args(args)?),
         block::NAME => to_body(&block::from_node(args)?),
+        lineinfile::NAME => to_body(&lineinfile::from_node(args)?),
         sources::NAME => to_body(&sources::from_node(args)?),
         web::NAME => to_body(&web::from_node(args)?),
         mount::NAME => to_body(&mount::from_node(args)?),
@@ -387,6 +391,7 @@ fn run(name: &str, args: &[u8], overlay: Option<&mut file::Overlay>) -> Result<O
         accounts::AUTHORIZED_KEY => accounts::authorized_key(&decode(args)?, overlay.is_some()),
         system::HOSTNAME => system::hostname(&decode(args)?, overlay.is_some()),
         block::NAME => settle(block::run(&decode(args)?, overlay)),
+        lineinfile::NAME => settle(lineinfile::run(&decode(args)?, overlay)),
         mount::NAME => settle(mount::run(&decode(args)?, overlay)),
         sources::NAME => sources::run(&decode(args)?, overlay.is_some()),
         web::NAME => web::run(&decode(args)?, overlay.is_some()),

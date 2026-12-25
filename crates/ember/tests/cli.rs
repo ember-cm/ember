@@ -340,7 +340,7 @@ fn check_reports_every_problem_before_anything_runs() {
         "check_bad.yml:6:15: no handler answers to `restart`",
         "unknown module `comand`",
         "did you mean `command`?",
-        "check_bad.yml:9:9: module `lineinfile` is not available yet",
+        "check_bad.yml:9:9: module `deb822_repository` is not available yet",
         "module `mysql.user` is external",
         "check_bad.yml:12:16: a value is undefined",
         "not defined: `missing`",
@@ -625,6 +625,29 @@ fn encrypted_values_open_with_the_project_key_only_when_running() {
         !ok && stderr.contains("this is not an encrypted value"),
         "{stdout}{stderr}"
     );
+}
+
+#[test]
+fn lineinfile_sets_a_line_once() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - lineinfile:
+        path: '{{ out }}/sshd_config'
+        regexp: '^#?PermitRootLogin'
+        line: PermitRootLogin no
+",
+    );
+    let conf = site.dir.path().join("out/sshd_config");
+    std::fs::write(&conf, "#PermitRootLogin yes\nUsePAM yes\n").unwrap();
+    let (ok, stdout, stderr) = site.run();
+    assert!(ok && stdout.contains("changed 1"), "{stdout}{stderr}");
+    assert_eq!(
+        std::fs::read_to_string(&conf).unwrap(),
+        "PermitRootLogin no\nUsePAM yes\n"
+    );
+    let (ok, stdout, stderr) = site.run();
+    assert!(ok && stdout.contains("changed 0"), "{stdout}{stderr}");
 }
 
 #[test]

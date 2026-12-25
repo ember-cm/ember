@@ -1,16 +1,12 @@
-use ember_protocol::{Change, Text};
-use std::fs;
-use std::io::ErrorKind;
-use std::path::PathBuf;
-
 use ember_model::{Error, Node, Value};
-use ember_protocol::Data;
+use ember_protocol::{Change, Text};
 use serde::{Deserialize, Serialize};
 
 use crate::args::{fields, text};
-use crate::copy::{ownership, replace};
-use crate::file::{Meta, Overlay, Wanted, attributes, parent_exists};
-use crate::{Outcome, Stop, map};
+use crate::copy::ownership;
+use crate::file::Overlay;
+use crate::textfile::{Target, joined, rewrite};
+use crate::{Outcome, Stop};
 
 pub const NAME: &str = "blockinfile";
 const DEFAULT_MARKER: &str = "# {mark} EMBER MANAGED BLOCK";
@@ -235,114 +231,37 @@ pub(crate) fn edit(content: &str, args: &Args) -> Result<String, String> {
             Place::Start => block.into_iter().chain(lines).collect(),
         },
     };
-    let mut text = result.join("\n");
-    if !text.is_empty() {
-        text.push('\n');
-    }
-    Ok(text)
+    Ok(joined(result))
 }
 
 pub(crate) fn run(args: &Args, overlay: Option<&mut Overlay>) -> Result<Outcome, Stop> {
-    let path = PathBuf::from(&args.path);
-    let shown = path.display().to_string();
-    if overlay.as_deref().is_some_and(|view| view.recorded(&path)) {
-        return Ok(Outcome::unknown(
-            Text::new()
-                .path(&shown)
-                .plain(" would be written by an earlier task"),
-        ));
-    }
-    let before = match fs::read_to_string(&path) {
-        Ok(content) => Some(content),
-        Err(error) if error.kind() == ErrorKind::NotFound => None,
-        Err(error) if error.kind() == ErrorKind::PermissionDenied => {
-            return Err(format!(
-                "cannot read `{shown}`: {error} (run the task with `become: true`)"
-            )
-            .into());
-        }
-        Err(error) => return Err(format!("cannot read `{shown}`: {error}").into()),
+    let target = Target {
+        path: &args.path,
+        create: args.create,
+        mode: args.mode,
+        owner: args.owner.as_deref(),
+        group: args.group.as_deref(),
     };
-    if before.is_none() {
-        if !args.present {
-            return Ok(outcome(Vec::new(), args));
+    rewrite(&target, overlay, |before, exists| {
+        if !exists && !args.present {
+            return Ok(None);
         }
-        if !args.create {
-            return Err(
-                format!("`{shown}` does not exist; set `create: true` to create it").into(),
-            );
+        let after = edit(before, args)?;
+        if exists && after == before {
+            return Ok(None);
         }
-        parent_exists(&path, overlay.as_deref())?;
-    }
-    let after = edit(before.as_deref().unwrap_or_default(), args)?;
-    let write = before.as_deref() != Some(after.as_str());
-    let wanted = Wanted::from_parts(args.owner.as_deref(), args.group.as_deref(), args.mode)?;
-    let current = fs::metadata(&path).ok().map(|meta| Meta::of(&meta));
-    let mut actions = Vec::new();
-    attributes(
-        &wanted,
-        &path,
-        Some(current.unwrap_or_else(Meta::created)),
-        false,
-        &mut actions,
-    );
-    let mut changes = Vec::new();
-    if write {
-        changes.push(match (&before, args.present) {
-            (None, _) => Change::add("create", Text::new().path(&shown).plain(" with the block")),
-            (Some(_), true)
-                if before
-                    .as_deref()
-                    .is_some_and(|text| text.lines().any(|line| line == args.begin)) =>
-            {
-                Change::update("update", Text::new().plain("the block in ").path(&shown))
-            }
-            (Some(_), true) => Change::add("add", Text::new().plain("the block to ").path(&shown)),
-            (Some(_), false) => {
-                Change::remove("remove", Text::new().plain("the block from ").path(&shown))
-            }
-        });
-    }
-    changes.extend(actions.iter().map(crate::file::Action::describe));
-    match overlay {
-        Some(view) => {
-            if write && before.is_none() {
-                view.record(
-                    &path,
-                    crate::file::Found::File(wanted.over(Meta::created())),
-                    true,
-                );
-            }
-        }
-        None if write => {
-            let fallback = Meta {
-                mode: Some(0o644),
-                ..Meta::created()
-            };
-            replace(
-                &path,
-                after.as_bytes(),
-                wanted.over(current.unwrap_or(fallback)),
-                None,
-            )?;
-        }
-        None => {
-            for action in &actions {
-                action.apply()?;
-            }
-        }
-    }
-    Ok(outcome(changes, args))
-}
-
-fn outcome(changes: Vec<Change>, args: &Args) -> Outcome {
-    Outcome {
-        changed: !changes.is_empty(),
-        failed: false,
-        skipped: None,
-        changes,
-        data: map(vec![("path", Data::Str(args.path.clone()))]),
-    }
+        let shown = &args.path;
+        let change = if !exists {
+            Change::add("create", Text::new().path(shown).plain(" with the block"))
+        } else if !args.present {
+            Change::remove("remove", Text::new().plain("the block from ").path(shown))
+        } else if before.lines().any(|line| line == args.begin) {
+            Change::update("update", Text::new().plain("the block in ").path(shown))
+        } else {
+            Change::add("add", Text::new().plain("the block to ").path(shown))
+        };
+        Ok(Some((after, change)))
+    })
 }
 
 #[cfg(test)]

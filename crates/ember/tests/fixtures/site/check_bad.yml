@@ -5,7 +5,7 @@
     - command: echo hi
       notify: restart
     - comand: echo typo
-    - lineinfile:
+    - deb822_repository:
         path: /x
     - mysql.user:
         name: app
