@@ -13,7 +13,7 @@ use ember_protocol::Notice;
 
 use crate::console::{self, Paint, Style, Symbol};
 use crate::plan::Step;
-use crate::report::{Earlier, Ending, Fate, Finished, Report, Tally};
+use crate::report::{Earlier, Ending, Fate, Finished, Report, Tally, Unmet};
 
 pub use packages::{pins, write_lock};
 
@@ -196,16 +196,63 @@ fn render_earlier(
     }
 }
 
-pub fn progress(step: &Step, count: usize, total: usize) {
+fn title(step: &Step) -> String {
     let name = step
         .handler
         .as_ref()
         .map_or(step.title.as_str(), |info| info.name.as_str());
-    let title = match &step.role {
+    match &step.role {
         Some(role) => format!("{role} {} {name}", console::style().symbol(Symbol::Role)),
         None => name.to_owned(),
-    };
-    console::progress(&title, count, total);
+    }
+}
+
+pub fn progress(step: &Step, count: usize, total: usize) {
+    console::progress(&title(step), count, total);
+}
+
+pub struct Try<'a> {
+    pub step: &'a Step,
+    pub host: &'a str,
+    pub width: usize,
+    pub attempt: usize,
+    pub tries: usize,
+}
+
+pub fn retry(at: &Try<'_>, unmet: &Unmet, before: Option<&Unmet>) {
+    draw(|canvas| {
+        let Try {
+            host,
+            width,
+            attempt,
+            tries,
+            ..
+        } = *at;
+        let start = format!(
+            "  {host:width$}  {}",
+            canvas.paint(
+                Paint::Dim,
+                &format!("{}, try {attempt} of {tries}:", title(at.step))
+            )
+        );
+        if before == Some(unmet) {
+            canvas.line(format!("{start} {}", canvas.paint(Paint::Dim, "unchanged")));
+            return;
+        }
+        match unmet {
+            Unmet::Still(condition, seen) => {
+                let said = parts::text(canvas, &condition.text(" is false"));
+                canvas.line(format!("{start} {said}"));
+                for found in seen {
+                    canvas.line(format!("    {} = {}", found.path, found.shown()));
+                }
+            }
+            Unmet::Error(_) => {
+                let said = parts::text(canvas, &unmet.text());
+                canvas.line(format!("{start} {said}"));
+            }
+        }
+    });
 }
 
 pub fn idle() {

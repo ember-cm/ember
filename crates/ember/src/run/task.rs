@@ -7,9 +7,10 @@ use ember_template::Templar;
 use crate::connection::{Agents, Connection};
 use crate::plan::{self, Step};
 use crate::report::{
-    Changes, Condition, Diff, Entry, Failure, Label, Outcome, Problem, Report, Said, Skip, Source,
-    Status, Unmet,
+    Changes, Condition, Diff, Entry, Failure, Label, Outcome, Problem, Report, Said, Seen, Skip,
+    Source, Status, Unmet,
 };
+use crate::show;
 
 use super::Options;
 use super::host::{Host, Registered, connection_for, pending};
@@ -83,6 +84,7 @@ pub(super) fn perform(
             Err(error) => Err(error.to_string()),
         },
     };
+    let shown_host = host.name.clone();
     let local = matches!(via, Via::Local);
     let elsewhere = !matches!(via, Via::Own);
     let connection = user.and_then(|user| match &mut via {
@@ -105,7 +107,7 @@ pub(super) fn perform(
             let connection = &mut target;
             templar.forget_shapes();
             match &step.items {
-                None => match run_item(&templar, step, connection, options) {
+                None => match run_item(&templar, step, connection, options, &shown_host) {
                     Ok(item) => items.push(item),
                     Err(message) => lost = Some(message),
                 },
@@ -119,7 +121,15 @@ pub(super) fn perform(
                         ..
                     })) => {
                         let secret = step.secret || tag.is_some();
-                        match loop_items(&templar, step, &values, secret, connection, options) {
+                        match loop_items(
+                            &templar,
+                            step,
+                            &values,
+                            secret,
+                            connection,
+                            options,
+                            &shown_host,
+                        ) {
                             Ok(done) => items = done,
                             Err(message) => lost = Some(message),
                         }
@@ -428,6 +438,7 @@ fn run_item(
     step: &Step,
     connection: &mut Target<'_>,
     options: Options,
+    host: &str,
 ) -> Result<Item, String> {
     let mut item = attempt(templar, step, connection, options)?;
     if step.until.is_empty() || item.status() == Status::Skipped {
@@ -437,6 +448,7 @@ fn run_item(
         return Ok(item);
     };
     let mut attempts = 1;
+    let mut before: Option<Unmet> = None;
     loop {
         templar.bind(register, &item.result, step.secret);
         let mut unmet = None;
@@ -444,7 +456,8 @@ fn run_item(
             match templar.condition(condition) {
                 Ok((true, _)) => {}
                 Ok((false, _)) => {
-                    unmet = Some(Unmet::Still(condition_of(condition)));
+                    let seen = seen(templar, condition, step.secret);
+                    unmet = Some(Unmet::Still(condition_of(condition), seen));
                     break;
                 }
                 Err(error) => {
@@ -474,6 +487,16 @@ fn run_item(
             let failure = Failure::Retries { unmet, attempts };
             return Ok(item.settle(Outcome::Failed(failure), &step.origin));
         }
+        let tries = step.retries as usize + 1;
+        let at = show::Try {
+            step,
+            host,
+            width: options.width,
+            attempt: attempts,
+            tries,
+        };
+        show::retry(&at, &unmet, before.as_ref());
+        before = Some(unmet);
         std::thread::sleep(std::time::Duration::from_secs(step.delay));
         attempts += 1;
         item = attempt(templar, step, connection, options)?;
@@ -504,6 +527,7 @@ fn loop_items(
     secret: bool,
     target: &mut Target<'_>,
     options: Options,
+    host: &str,
 ) -> Result<Vec<Item>, String> {
     let bind = |index: usize| {
         let value = values.get(index)?;
@@ -540,7 +564,7 @@ fn loop_items(
                 Prepared::Ready(outgoing) => Ok(outgoing),
             }
         } else {
-            Err(run_item(templar, step, target, options)?)
+            Err(run_item(templar, step, target, options, host)?)
         };
         let outgoing = match outgoing {
             Ok(outgoing) => outgoing,
@@ -1048,6 +1072,42 @@ fn action(templar: &Templar<'_>, step: &Step) -> Item {
             }
         }
     }
+}
+
+const SEEN_LIMIT: usize = 100;
+
+fn seen(templar: &Templar<'_>, condition: &Node, secret: bool) -> Vec<Seen> {
+    let Value::Str(expression) = &condition.value else {
+        return Vec::new();
+    };
+    templar
+        .condition_references(expression)
+        .into_iter()
+        .map(|path| {
+            let asked = node(Value::Str(path.clone()), &condition.origin);
+            let value = match templar.render(&plan::expression(&asked)) {
+                Ok(Some(found)) if secret || found.tag.is_some() => Some(Said::Hidden),
+                Ok(Some(found)) => {
+                    let shown = match &found.value {
+                        Value::Str(text) => format!("{text:?}"),
+                        other => compact(other),
+                    };
+                    Some(Said::Shown(shorten(&shown, SEEN_LIMIT)))
+                }
+                _ => None,
+            };
+            Seen { path, value }
+        })
+        .collect()
+}
+
+fn shorten(text: &str, limit: usize) -> String {
+    if text.chars().count() <= limit {
+        return text.to_owned();
+    }
+    let mut out: String = text.chars().take(limit).collect();
+    out.push('…');
+    out
 }
 
 fn condition_of(condition: &Node) -> Condition {

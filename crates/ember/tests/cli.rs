@@ -4472,7 +4472,7 @@ fn until_retries_a_task_until_its_condition_holds() {
     assert!(ok, "{out}");
     assert!(
         out.contains(
-            "  one  skipped: `never.stat.exists` is still false; the run would retry once\n"
+            "  one  skipped: `never.stat.exists` is still false (never.stat.exists = false); the run would retry once\n"
         ),
         "{out}"
     );
@@ -4480,9 +4480,55 @@ fn until_retries_a_task_until_its_condition_holds() {
     assert!(!ok);
     assert!(out.contains("  one  ok after 3 attempts\n"), "{out}");
     assert!(
-        out.contains("  one  failed: `never.stat.exists` is still false after 2 attempts\n"),
+        out.contains(
+            "  one  command, try 1 of 6: `counted.stdout == '3'` is false\n    counted.stdout = \"1\"\n  one  command, try 2 of 6: `counted.stdout == '3'` is false\n    counted.stdout = \"2\"\n"
+        ),
         "{out}"
     );
+    assert!(
+        out.contains(
+            "  one  stat, try 1 of 2: `never.stat.exists` is false\n    never.stat.exists = false\n"
+        ),
+        "{out}"
+    );
+    assert!(
+        out.contains("  one  failed: `never.stat.exists` is still false (never.stat.exists = false) after 2 attempts\n"),
+        "{out}"
+    );
+}
+
+#[test]
+fn until_shows_what_it_compared_on_each_try() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - command: echo a
+      register: same
+      changed_when: false
+      until: same.rc == 0 and same.stdout == 'b'
+      retries: 2
+      delay: 0
+      ignore_errors: true
+    - command: echo a
+      register: hushed
+      changed_when: false
+      secret: true
+      until: hushed.stdout == 'b'
+      retries: 1
+      delay: 0
+      ignore_errors: true
+",
+    );
+    let (ok, out, _) = site.run();
+    assert!(ok, "{out}");
+    for expected in [
+        "  one  command, try 1 of 3: `same.rc == 0 and same.stdout == 'b'` is false\n    same.rc = 0\n    same.stdout = \"a\"\n",
+        "  one  command, try 2 of 3: unchanged\n",
+        "(same.rc = 0, same.stdout = \"a\") after 3 attempts\n",
+        "  one  command, try 1 of 2: `hushed.stdout == 'b'` is false\n    hushed.stdout = hidden\n",
+    ] {
+        assert!(out.contains(expected), "missing {expected:?} in {out}");
+    }
 }
 
 #[test]

@@ -17,10 +17,10 @@ pub struct Options {
     pub check: bool,
     pub diff: bool,
     pub confirm: bool,
+    pub width: usize,
 }
 
 struct View {
-    width: usize,
     single: bool,
     total: usize,
     root: std::path::PathBuf,
@@ -30,12 +30,15 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<(), String>
     let started = Instant::now();
     show::start(options.check, options.confirm);
     let mut hosts = connect(plan, agents);
-    let view = View {
+    let options = Options {
         width: hosts
             .iter()
             .map(|host| host.name.chars().count())
             .max()
             .unwrap_or(0),
+        ..options
+    };
+    let view = View {
         single: hosts.iter().filter(|host| !host.helper).count() == 1,
         total: plan
             .plays
@@ -48,7 +51,7 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<(), String>
         root: plan.project.root.clone(),
     };
     if !options.confirm {
-        review(plan, &mut hosts, options, view.width, true);
+        review(plan, &mut hosts, options, true);
         pass(plan, &mut hosts, agents, options, &view);
         return finish(hosts, started, options);
     }
@@ -56,7 +59,7 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<(), String>
         check: true,
         ..options
     };
-    review(plan, &mut hosts, checking, view.width, true);
+    review(plan, &mut hosts, checking, true);
     pass(plan, &mut hosts, agents, checking, &view);
     show::summary(started.elapsed(), true, &finished(&hosts, &[]));
     let ready: Vec<&Host> = hosts
@@ -86,7 +89,7 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<(), String>
         host.forget();
     }
     let started = Instant::now();
-    review(plan, &mut hosts, options, view.width, false);
+    review(plan, &mut hosts, options, false);
     pass(plan, &mut hosts, agents, options, &view);
     finish(hosts, started, options)
 }
@@ -156,7 +159,7 @@ fn run_batch(
     }
     let started = connected(hosts, batch);
     let mut end = BatchEnd::Next;
-    gather(play, batch, hosts, view);
+    gather(play, batch, hosts, options.width);
     for step in &play.steps {
         let before = connected(hosts, batch);
         if step.flush {
@@ -373,7 +376,7 @@ fn execute(
                 .collect()
         })
     };
-    let task = show::Task::of(step, &view.root, view.width, view.single);
+    let task = show::Task::of(step, &view.root, options.width, view.single);
     show::task(&task, &reports);
     let ran: Vec<usize> = chosen
         .iter()

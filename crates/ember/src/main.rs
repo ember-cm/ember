@@ -234,6 +234,7 @@ fn main() -> ExitCode {
                         check,
                         diff,
                         confirm,
+                        ..run::Options::default()
                     },
                 )
                 .map(|()| Vec::new())

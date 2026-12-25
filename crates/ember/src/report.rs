@@ -70,7 +70,7 @@ impl Condition {
         Self::Expression(one_line(text))
     }
 
-    fn text(&self, verdict: &str) -> Text {
+    pub fn text(&self, verdict: &str) -> Text {
         match self {
             Self::Expression(expression) => Text::new().name(expression).plain(verdict),
             Self::Value => Text::new().plain("the condition").plain(verdict),
@@ -80,15 +80,43 @@ impl Condition {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Unmet {
-    Still(Condition),
+    Still(Condition, Vec<Seen>),
     Error(String),
 }
 
 impl Unmet {
-    fn text(&self) -> Text {
+    pub fn text(&self) -> Text {
         match self {
-            Self::Still(condition) => condition.text(" is still false"),
+            Self::Still(condition, seen) if seen.is_empty() => condition.text(" is still false"),
+            Self::Still(condition, seen) => {
+                let mut text = condition.text(" is still false").plain(" (");
+                for (at, found) in seen.iter().enumerate() {
+                    let gap = if at == 0 { "" } else { ", " };
+                    text = text
+                        .plain(gap)
+                        .plain(&found.path)
+                        .plain(" = ")
+                        .plain(found.shown());
+                }
+                text.plain(")")
+            }
             Self::Error(message) => Text::new().plain(message),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seen {
+    pub path: String,
+    pub value: Option<Said>,
+}
+
+impl Seen {
+    pub fn shown(&self) -> &str {
+        match &self.value {
+            None => "undefined",
+            Some(Said::Hidden) => "hidden",
+            Some(Said::Shown(text)) => text,
         }
     }
 }

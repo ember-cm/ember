@@ -8,8 +8,8 @@ use crate::plan::{self, Plan, PlayPlan, Step};
 use crate::report::{Earlier, Fate, Tally};
 use crate::show;
 
+use super::Options;
 use super::value::data_field;
-use super::{Options, View};
 use crate::data::to_node;
 
 #[derive(Clone, Debug)]
@@ -333,8 +333,7 @@ pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
     hosts
 }
 
-pub(super) fn gather(play: &PlayPlan, batch: &[&str], hosts: &mut [Host], view: &View) {
-    let width = view.width;
+pub(super) fn gather(play: &PlayPlan, batch: &[&str], hosts: &mut [Host], width: usize) {
     let started = Instant::now();
     let mut wanted: Vec<&mut Host> = hosts
         .iter_mut()
@@ -454,7 +453,8 @@ pub(super) fn pending(
         .collect()
 }
 
-pub(super) fn review(plan: &Plan, hosts: &mut [Host], options: Options, width: usize, print: bool) {
+pub(super) fn review(plan: &Plan, hosts: &mut [Host], options: Options, print: bool) {
+    let width = options.width;
     let mut earlier = Vec::new();
     let mut problems = Vec::new();
     for host in hosts.iter_mut() {
