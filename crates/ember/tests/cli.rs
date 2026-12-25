@@ -628,6 +628,55 @@ fn encrypted_values_open_with_the_project_key_only_when_running() {
 }
 
 #[test]
+fn include_vars_reads_a_role_vars_file_or_one_beside_the_tasks() {
+    let site = Site::new(
+        "- hosts: one
+  roles:
+    - web
+  tasks:
+    - include_vars:
+        file: extra.yml
+        name: extra
+    - copy:
+        content: '{{ greeting }} {{ extra.port }}'
+        dest: '{{ out }}/said'
+",
+    );
+    write(
+        site.dir.path(),
+        "roles/web/tasks/main.yml",
+        "- include_vars: debian.yml\n- copy:\n    content: '{{ greeting }}'\n    dest: '{{ out }}/role'\n",
+    );
+    write(
+        site.dir.path(),
+        "roles/web/vars/debian.yml",
+        "greeting: hello from {{ inventory_hostname }}\n",
+    );
+    write(site.dir.path(), "extra.yml", "port: 8080\n");
+    let (ok, stdout, stderr) = site.run();
+    assert!(ok, "{stdout}{stderr}");
+    let read =
+        |name: &str| std::fs::read_to_string(site.dir.path().join("out").join(name)).unwrap();
+    assert_eq!(read("role"), "hello from one");
+    assert_eq!(read("said"), "hello from one 8080");
+    for (task, expected) in [
+        (
+            "include_vars: '{{ inventory_hostname }}.yml'",
+            "the file of `include_vars` cannot use templates",
+        ),
+        ("include_vars: missing.yml", "cannot read `missing.yml`"),
+    ] {
+        std::fs::write(
+            site.dir.path().join("site.yml"),
+            format!("- hosts: one\n  tasks:\n    - {task}\n"),
+        )
+        .unwrap();
+        let (ok, _, stderr) = site.run();
+        assert!(!ok && stderr.contains(expected), "{stderr}");
+    }
+}
+
+#[test]
 fn meta_ends_the_play_for_one_host_or_for_all() {
     let site = Site::new(
         "- hosts: all

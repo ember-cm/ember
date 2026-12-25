@@ -102,6 +102,52 @@ impl Loader {
         ember_yaml::load(&text, &shown)
     }
 
+    fn vars_file(&self, args: Node, dir: &Path) -> Result<Node, Error> {
+        let origin = args.origin.clone();
+        let (file, under) = match args.value {
+            Value::Map(mut spec) => {
+                check_keys(&spec, &[&["file", "name"]], "include_vars")?;
+                let under = match spec.shift_remove("name") {
+                    Some(name) => Some(text(&name, "name")?),
+                    None => None,
+                };
+                match spec.shift_remove("file") {
+                    Some(file) => (text(&file, "file")?, under),
+                    None => return Err(Error::new(origin, "include_vars needs a file")),
+                }
+            }
+            _ => (text(&args, "include_vars")?, None),
+        };
+        if file.contains("{{") || file.contains("{%") {
+            return Err(
+                Error::new(origin, "the file of `include_vars` cannot use templates")
+                    .hint("use one `include_vars` per file, each with its own `when`"),
+            );
+        }
+        let beside = dir.join(&file);
+        let in_role = parent(dir).join("vars").join(&file);
+        let path = if dir.ends_with("tasks") && in_role.is_file() {
+            in_role
+        } else {
+            beside
+        };
+        let node = self.read(&path, Some(&origin))?;
+        let Value::Map(_) = node.value else {
+            return Err(Error::new(
+                node.origin,
+                "a vars file must be a map of variable names and values",
+            ));
+        };
+        Ok(match under {
+            Some(key) => Node {
+                value: Value::Map([(key, node)].into_iter().collect()),
+                tag: None,
+                origin,
+            },
+            None => node,
+        })
+    }
+
     fn enter(&mut self, path: &Path, from: Option<&Origin>) -> Result<(), Error> {
         let shown = self.display(path);
         let origin = from.cloned().unwrap_or_else(|| start(&shown));
@@ -391,6 +437,11 @@ impl Loader {
             return Err(Error::new(origin, "this task has no module"));
         };
         check_module_name(&module, &args.origin)?;
+        let args = if module == "include_vars" {
+            self.vars_file(args, dir)?
+        } else {
+            args
+        };
         let name = optional_text(map.shift_remove("name"), "name")?;
         Ok(Task::Module(ModuleTask {
             name,

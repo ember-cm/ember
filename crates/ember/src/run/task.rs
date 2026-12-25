@@ -180,7 +180,7 @@ pub(super) fn perform(
     let unknown =
         status == Status::Skipped && items.iter().any(|item| item.entry.outcome.unknown());
     if unknown
-        && step.module == plan::SET_FACT
+        && plan::sets_facts(&step.module)
         && let Value::Map(entries) = &step.args.value
     {
         for name in entries.keys() {
@@ -620,7 +620,7 @@ fn prepare(
             Err(error) => return done(Item::error(error.to_string(), &step.origin)),
         }
     }
-    if step.module == plan::SET_FACT {
+    if plan::sets_facts(&step.module) {
         return done(set_facts(templar, step));
     }
     if step.meta.is_some() {

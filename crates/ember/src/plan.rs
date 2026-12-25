@@ -1058,7 +1058,7 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
             .hint("add `register: result` and write the condition as `result.…`"),
         );
     }
-    if task.module == SET_FACT {
+    if sets_facts(&task.module) {
         match &task.args.value {
             Value::Map(entries) if !entries.is_empty() => {
                 for (name, value) in entries {
@@ -1650,7 +1650,7 @@ fn check_item(
             report(error);
         }
     }
-    if step.module == SET_FACT {
+    if sets_facts(&step.module) {
         bind_facts(templar, step, report);
         return;
     }
@@ -1724,10 +1724,15 @@ pub fn empty(origin: &Origin) -> Node {
 
 const META: &str = "meta";
 pub const SET_FACT: &str = "set_fact";
+pub const INCLUDE_VARS: &str = "include_vars";
+
+pub fn sets_facts(module: &str) -> bool {
+    module == SET_FACT || module == INCLUDE_VARS
+}
 pub const ASSERT: &str = "assert";
 pub const DEBUG: &str = "debug";
 pub const FAIL: &str = "fail";
-const CONTROLLER: &[&str] = &[META, SET_FACT, ASSERT, DEBUG, FAIL];
+const CONTROLLER: &[&str] = &[META, SET_FACT, INCLUDE_VARS, ASSERT, DEBUG, FAIL];
 
 fn role_of(origin: &Origin) -> Option<String> {
     let parts: Vec<&str> = Path::new(&*origin.file)
@@ -2032,7 +2037,7 @@ fn bind_facts(templar: &Templar<'_>, step: &Step, report: &mut impl FnMut(Error)
 }
 
 pub fn set_names(step: &Step) -> Vec<String> {
-    match (&step.args.value, step.module == SET_FACT) {
+    match (&step.args.value, sets_facts(&step.module)) {
         (Value::Map(entries), true) => entries.keys().cloned().collect(),
         _ => Vec::new(),
     }
