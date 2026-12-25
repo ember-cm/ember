@@ -16,6 +16,9 @@ Documentation: <https://ember-cm.github.io/ember/>
 - [debconf](modules/debconf/README.md): answers to package questions
 - [ssh](modules/ssh/README.md): known host keys
 - [git](modules/git/README.md): git checkouts
+- [ufw](modules/ufw/README.md): firewall rules and defaults
+- [pip](modules/pip/README.md): Python packages and virtualenvs
+- [facts](modules/facts/README.md): services and installed packages
 
 ## Development
 

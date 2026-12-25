@@ -1,0 +1,27 @@
+package: pip
+version: 0.1.0
+interface: 1
+description: Python packages installed with pip
+modules:
+  package:
+    description: Installs, upgrades or removes Python packages with pip.
+    args:
+      name: {type: list, of: str, optional: true, description: "requirements such as `requests` or `django>=5,<6`; with `absent`, plain names"}
+      requirements: {type: str, optional: true, description: "a requirements file on the host, instead of `name`"}
+      state: {type: enum, values: [present, latest, absent], default: present, description: "`present` installs what is missing, `latest` also upgrades, `absent` removes"}
+      python: {type: str, default: python3, description: "the Python that runs pip; for a virtualenv, its `bin/python`"}
+      break_system_packages: {type: bool, default: false, description: "install into a Python that the system's package manager owns"}
+    capabilities:
+      run: ["{python} -m pip"]
+      run_while_checking: ["{python} -m pip list", "{python} -m pip install --dry-run"]
+  virtualenv:
+    description: Creates a Python virtual environment.
+    args:
+      path: {type: path, description: "the directory, such as `/srv/app/venv`"}
+      python: {type: str, default: python3, description: the Python to create it with}
+      system_site_packages: {type: bool, default: false, description: "let it see the packages of the Python it was made from"}
+    result:
+      python: {type: str, description: "the environment's `bin/python`, for `pip.package`"}
+    capabilities:
+      read: ["{path}/bin/python"]
+      run: ["{python} -m venv {path}"]

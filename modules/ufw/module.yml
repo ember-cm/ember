@@ -1,0 +1,31 @@
+package: ufw
+version: 0.1.0
+interface: 1
+description: the ufw firewall
+modules:
+  rule:
+    description: Adds or deletes a firewall rule.
+    args:
+      rule: {type: enum, values: [allow, deny, reject, limit], default: allow, description: what the rule does with matching traffic}
+      direction: {type: enum, values: [in, out], default: in, description: incoming or outgoing traffic}
+      port: {type: str, optional: true, description: "a port such as `22`, a range such as `8000:8100` or a list such as `80,443`; a range or list needs `proto`"}
+      proto: {type: enum, values: [any, tcp, udp], default: any, description: the protocol}
+      from: {type: str, default: any, description: "the source address or network, such as `10.0.0.0/8`"}
+      to: {type: str, default: any, description: the destination address or network}
+      interface: {type: str, optional: true, description: "the network interface, such as `eth0`"}
+      comment: {type: str, optional: true, description: a comment stored with the rule}
+      state: {type: enum, values: [present, absent], default: present, description: "`present` adds the rule, `absent` deletes it"}
+    capabilities:
+      run: [ufw]
+      run_while_checking: [ufw --dry-run]
+  firewall:
+    description: Turns the firewall on or off and sets its default policies and logging.
+    args:
+      state: {type: enum, values: [enabled, disabled], optional: true, description: "`enabled` turns the firewall on and at boot, `disabled` turns it off"}
+      incoming: {type: enum, values: [allow, deny, reject], optional: true, description: the default for incoming traffic}
+      outgoing: {type: enum, values: [allow, deny, reject], optional: true, description: the default for outgoing traffic}
+      routed: {type: enum, values: [allow, deny, reject], optional: true, description: the default for routed traffic}
+      logging: {type: enum, values: ["off", low, medium, high, full], optional: true, description: how much ufw logs}
+    capabilities:
+      read: [/etc/ufw/ufw.conf, /etc/default/ufw]
+      run: [ufw]

@@ -5413,3 +5413,157 @@ fn lookup_calls_point_to_the_functions() {
     assert!(!ok, "{out}{err}");
     assert!(err.contains("lookups are functions: file('name')"), "{err}");
 }
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn facts_list_services_and_packages() {
+    let _systemd = SYSTEMD_LAB
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let lab = LabSite::on(
+        "ember-systemd",
+        "- hosts: lab
+  become: true
+  tasks:
+    - facts.services:
+      register: found
+    - facts.packages:
+      register: installed
+    - assert:
+        that:
+          - found.services['ssh.service'].active == 'active'
+          - found.services['ssh.service'].state == 'running'
+          - found.services['ssh.service'].enabled == 'enabled'
+          - installed.packages['openssh-server'].version is string
+          - \"'ember-lab-missing' not in installed.packages\"
+",
+    );
+    with_lab_package(&lab, "facts");
+    let (ok, out, err) = lab.run(&["--check"]);
+    assert!(ok && out.contains("changed 0"), "{out}{err}");
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 0"), "{out}{err}");
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn ufw_rules_and_defaults_are_kept() {
+    let _systemd = SYSTEMD_LAB
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let play = |state: &str| {
+        format!(
+            "- hosts: lab
+  become: true
+  tasks:
+    - ufw.rule:
+        port: '22'
+        proto: tcp
+        from: 10.0.0.0/8
+        comment: office
+        state: {state}
+    - ufw.firewall:
+        outgoing: deny
+        logging: medium
+"
+        )
+    };
+    let reset = || {
+        lab_ssh(
+            "ember-systemd",
+            "sudo ufw delete allow from 10.0.0.0/8 to any port 22 proto tcp >/dev/null; sudo ufw default allow outgoing >/dev/null; sudo ufw logging low >/dev/null",
+        )
+    };
+    let lab = LabSite::on("ember-systemd", &play("present"));
+    with_lab_package(&lab, "ufw");
+    reset();
+    let added = || lab_ssh("ember-systemd", "sudo ufw show added");
+    let settings = || {
+        lab_ssh(
+            "ember-systemd",
+            "grep -h '^DEFAULT_OUTPUT_POLICY\\|^LOGLEVEL' /etc/default/ufw /etc/ufw/ufw.conf",
+        )
+    };
+    let (ok, out, err) = lab.run(&["--check"]);
+    assert!(ok && out.contains("changed 2"), "{out}{err}");
+    assert!(!added().contains("10.0.0.0/8"), "{}", added());
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 2"), "{out}{err}");
+    assert!(
+        added().contains("ufw allow from 10.0.0.0/8 to any port 22 proto tcp comment 'office'"),
+        "{}",
+        added()
+    );
+    assert_eq!(
+        settings(),
+        "DEFAULT_OUTPUT_POLICY=\"DROP\"\nLOGLEVEL=medium\n"
+    );
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 0"), "{out}{err}");
+    write(lab.site.path(), "site.yml", &play("absent"));
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 1"), "{out}{err}");
+    assert!(!added().contains("10.0.0.0/8"), "{}", added());
+    reset();
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up, a musl agent and access to PyPI"]
+fn pip_installs_into_a_virtualenv() {
+    let _systemd = SYSTEMD_LAB
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let play = |state: &str| {
+        format!(
+            "- hosts: lab
+  become: true
+  tasks:
+    - pip.virtualenv:
+        path: /opt/ember-venv
+      register: venv
+    - pip.package:
+        name: [six]
+        python: '{{{{ venv.python }}}}'
+        state: {state}
+"
+        )
+    };
+    let lab = LabSite::on("ember-systemd", &play("present"));
+    with_lab_package(&lab, "pip");
+    lab_ssh("ember-systemd", "sudo rm -rf /opt/ember-venv");
+    let imports = || {
+        lab_ssh(
+            "ember-systemd",
+            "/opt/ember-venv/bin/python -c 'import six; print(1)' 2>&1",
+        )
+    };
+    let (ok, out, err) = lab.run(&["--check"]);
+    assert!(
+        ok && out.contains("changed 1") && out.contains("unknown 1"),
+        "{out}{err}"
+    );
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 2"), "{out}{err}");
+    assert_eq!(imports(), "1\n");
+    let (ok, out, err) = lab.run(&["--check"]);
+    assert!(ok && out.contains("changed 0"), "{out}{err}");
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 0"), "{out}{err}");
+    write(lab.site.path(), "site.yml", &play("absent"));
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 1"), "{out}{err}");
+    assert!(imports().contains("No module named"), "{}", imports());
+    write(
+        lab.site.path(),
+        "site.yml",
+        "- hosts: lab
+  become: true
+  tasks:
+    - pip.package:
+        name: [six]
+",
+    );
+    let (ok, out, err) = lab.run(&[]);
+    assert!(!ok && out.contains("break_system_packages"), "{out}{err}");
+    lab_ssh("ember-systemd", "sudo rm -rf /opt/ember-venv");
+}

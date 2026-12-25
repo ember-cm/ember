@@ -1,0 +1,27 @@
+package: facts
+version: 0.1.0
+interface: 1
+description: facts about services and installed packages
+modules:
+  services:
+    description: Lists the host's systemd services.
+    args: {}
+    result:
+      services:
+        type: map
+        of: {type: map, fields: {active: str, state: str, enabled: str}}
+        description: "each service by unit name, such as `ssh.service`, with `active` (`active`, `inactive`, `failed`, …), `state` (`running`, `exited`, `dead`, …) and `enabled` (`enabled`, `disabled`, `static`, `masked`, …, or `unknown`)"
+    capabilities:
+      run_while_checking:
+        - systemctl list-units --type=service --all --plain --no-legend --no-pager
+        - systemctl list-unit-files --type=service --plain --no-legend --no-pager
+  packages:
+    description: Lists the packages installed with dpkg.
+    args: {}
+    result:
+      packages:
+        type: map
+        of: {type: map, fields: {version: str, arch: str}}
+        description: "each installed package by name, with `version` and `arch`; for a package installed for several architectures, the first in dpkg's status file"
+    capabilities:
+      read: [/var/lib/dpkg/status]
