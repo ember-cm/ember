@@ -1799,7 +1799,7 @@ fn run_works_over_ssh_in_the_lab() {
     assert!(first.contains("connected to 1 of 1 hosts"), "{first}");
     let checked = run(&["--check", "--diff"]);
     assert!(
-        checked.contains("  lab  ok 0  changed 4  skipped 3  failed 0"),
+        checked.contains("  lab  ok 0  changed 4  skipped 0  failed 0  unknown 3"),
         "{checked}"
     );
     assert!(
@@ -3565,7 +3565,7 @@ fn delegation_uri_environment_and_rescue_work_over_ssh() {
 #[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
 fn accounts_sources_blocks_and_drop_ins_reach_the_systemd_lab() {
     let _systemd = SYSTEMD_LAB
-        .read()
+        .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let key =
         "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIEmberLabTestKeyOnlyForTheLabNotRealAAAAAAA ember@lab";
