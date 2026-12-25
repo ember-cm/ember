@@ -115,7 +115,9 @@ pub fn shape(name: &str) -> Shape {
         accounts::AUTHORIZED_KEY => {
             fields.extend([("user", Shape::Unknown), ("path", Shape::Unknown)])
         }
-        system::HOSTNAME => fields.push(("name", Shape::Unknown)),
+        system::HOSTNAME | system::SYSCTL | system::TIMEZONE => {
+            fields.push(("name", Shape::Unknown));
+        }
         reboot::NAME => fields.extend([("rebooted", Shape::Unknown), ("elapsed", Shape::Unknown)]),
         mount::NAME => fields.extend([("path", Shape::Unknown), ("fstab", Shape::Unknown)]),
         block::NAME | lineinfile::NAME | substitute::NAME | ini::NAME => {
@@ -169,6 +171,7 @@ pub fn shape(name: &str) -> Shape {
             ]),
         )),
         fetch::NAME => fields.extend([
+            ("changed_files", Shape::Unknown),
             ("dest", Shape::Unknown),
             ("url", Shape::Unknown),
             ("checksum", Shape::Unknown),
