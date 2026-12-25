@@ -345,18 +345,33 @@ pub fn manifest(node: &Node) -> Result<Manifest, Vec<Error>> {
             )));
         }
     };
-    let modules_node = field("modules")?;
-    let Value::Map(declared) = &modules_node.value else {
-        return Err(one(Error::new(
-            modules_node.origin.clone(),
+    let modules = modules(field("modules")?)?;
+    let description = entries
+        .get("description")
+        .map(|found| kind::description(found, "package manifest"))
+        .transpose()
+        .map_err(one)?;
+    Ok(Manifest {
+        package,
+        version,
+        interface,
+        description,
+        modules,
+    })
+}
+
+pub fn modules(node: &Node) -> Result<BTreeMap<String, Arc<Module>>, Vec<Error>> {
+    let Value::Map(declared) = &node.value else {
+        return Err(vec![Error::new(
+            node.origin.clone(),
             "`modules` must be a map of module names",
-        )));
+        )]);
     };
     if declared.is_empty() {
-        return Err(one(Error::new(
-            modules_node.origin.clone(),
+        return Err(vec![Error::new(
+            node.origin.clone(),
             "`modules` must not be empty",
-        )));
+        )]);
     }
     let mut modules = BTreeMap::new();
     let mut errors = Vec::new();
@@ -371,18 +386,7 @@ pub fn manifest(node: &Node) -> Result<Manifest, Vec<Error>> {
     if !errors.is_empty() {
         return Err(errors);
     }
-    let description = entries
-        .get("description")
-        .map(|found| kind::description(found, "package manifest"))
-        .transpose()
-        .map_err(one)?;
-    Ok(Manifest {
-        package,
-        version,
-        interface,
-        description,
-        modules,
-    })
+    Ok(modules)
 }
 
 fn module(name: &str, node: &Node) -> Result<Module, Error> {

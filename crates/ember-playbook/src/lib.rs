@@ -1,6 +1,6 @@
 //! Playbooks, plays, roles and tasks.
 
-mod keys;
+pub mod keys;
 
 use std::fs;
 use std::path::{Path, PathBuf};

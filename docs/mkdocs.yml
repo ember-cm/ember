@@ -1,0 +1,95 @@
+site_name: Ember
+site_description: A fast configuration management tool
+repo_url: https://github.com/ember-cm/ember
+edit_uri: edit/main/docs/pages/
+docs_dir: pages
+strict: true
+theme:
+  name: material
+  palette:
+    - scheme: default
+      primary: deep orange
+      accent: amber
+      toggle: {icon: material/brightness-7, name: Dark mode}
+    - scheme: slate
+      primary: deep orange
+      accent: amber
+      toggle: {icon: material/brightness-4, name: Light mode}
+  features:
+    - navigation.sections
+    - navigation.instant
+    - navigation.indexes
+    - search.highlight
+    - content.code.copy
+markdown_extensions:
+  - tables
+  - admonition
+  - pymdownx.highlight
+  - pymdownx.superfences
+nav:
+  - Ember: index.md
+  - Getting started: getting-started.md
+  - Concepts:
+      - Projects: concepts/projects.md
+      - Inventory: concepts/inventory.md
+      - Playbooks and tasks: concepts/playbooks.md
+      - Variables: concepts/variables.md
+      - Templates: concepts/templates.md
+      - Secrets: concepts/secrets.md
+      - Check mode and diffs: concepts/check-mode.md
+      - Packages: concepts/packages.md
+  - Reference:
+      - Playbook keywords: reference/keywords.md
+      - Built-in modules:
+          - reference/modules/index.md
+          # ember:modules
+          - apt: reference/modules/apt.md
+          - apt_repository: reference/modules/apt_repository.md
+          - assert: reference/modules/assert.md
+          - authorized_key: reference/modules/authorized_key.md
+          - blockinfile: reference/modules/blockinfile.md
+          - command: reference/modules/command.md
+          - copy: reference/modules/copy.md
+          - deb822_repository: reference/modules/deb822_repository.md
+          - debug: reference/modules/debug.md
+          - fail: reference/modules/fail.md
+          - file: reference/modules/file.md
+          - find: reference/modules/find.md
+          - get_url: reference/modules/get_url.md
+          - group: reference/modules/group.md
+          - hostname: reference/modules/hostname.md
+          - include_vars: reference/modules/include_vars.md
+          - ini_file: reference/modules/ini_file.md
+          - lineinfile: reference/modules/lineinfile.md
+          - meta: reference/modules/meta.md
+          - mount: reference/modules/mount.md
+          - pause: reference/modules/pause.md
+          - reboot: reference/modules/reboot.md
+          - replace: reference/modules/replace.md
+          - set_fact: reference/modules/set_fact.md
+          - shell: reference/modules/shell.md
+          - slurp: reference/modules/slurp.md
+          - stat: reference/modules/stat.md
+          - sysctl: reference/modules/sysctl.md
+          - systemd: reference/modules/systemd.md
+          - template: reference/modules/template.md
+          - timezone: reference/modules/timezone.md
+          - unarchive: reference/modules/unarchive.md
+          - uri: reference/modules/uri.md
+          - user: reference/modules/user.md
+          - wait_for: reference/modules/wait_for.md
+          # /ember
+      - Packages:
+          - packages/index.md
+          # ember:packages
+          - cron: packages/cron.md
+          - debconf: packages/debconf.md
+          - docker: packages/docker.md
+          - git: packages/git.md
+          - kernel: packages/kernel.md
+          - locale: packages/locale.md
+          - mysql: packages/mysql.md
+          - ssh: packages/ssh.md
+          # /ember
+      - Command line: reference/cli.md
+  - Writing packages: writing-packages.md

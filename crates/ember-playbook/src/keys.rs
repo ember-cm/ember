@@ -1,4 +1,4 @@
-pub(crate) const PLAY: &[&str] = &[
+pub const PLAY: &[&str] = &[
     "name",
     "hosts",
     "needs",
@@ -20,7 +20,7 @@ pub(crate) const PLAY: &[&str] = &[
     "check_mode",
 ];
 
-pub(crate) const COMMON: &[&str] = &[
+pub const COMMON: &[&str] = &[
     "name",
     "when",
     "tags",
@@ -37,7 +37,7 @@ pub(crate) const COMMON: &[&str] = &[
     "any_errors_fatal",
 ];
 
-pub(crate) const MODULE_TASK: &[&str] = &[
+pub const MODULE_TASK: &[&str] = &[
     "notify",
     "register",
     "loop",
@@ -49,13 +49,13 @@ pub(crate) const MODULE_TASK: &[&str] = &[
     "delay",
 ];
 
-pub(crate) const HANDLER: &[&str] = &["listen"];
+pub const HANDLER: &[&str] = &["listen"];
 
-pub(crate) const BLOCK: &[&str] = &["block", "rescue", "always"];
+pub const BLOCK: &[&str] = &["block", "rescue", "always"];
 
-pub(crate) const IMPORT: &[&str] = &["name", "when", "tags", "vars"];
+pub const IMPORT: &[&str] = &["name", "when", "tags", "vars"];
 
-pub(crate) const ROLE_ENTRY: &[&str] = &["role", "vars", "when", "tags"];
+pub const ROLE_ENTRY: &[&str] = &["role", "vars", "when", "tags"];
 
 pub(crate) fn hint(key: &str) -> Option<&'static str> {
     Some(match key {

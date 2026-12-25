@@ -3,6 +3,8 @@ mod connection;
 mod console;
 mod data;
 mod destination;
+#[cfg(test)]
+mod docs;
 mod external;
 mod packages;
 mod plan;
@@ -32,6 +34,7 @@ use ember_template::Templar;
     about = "A fast configuration management tool"
 )]
 struct Cli {
+    /// The inventory file
     #[arg(short, long, global = true, default_value = "inventory/hosts.yml")]
     inventory: PathBuf,
     #[command(subcommand)]
@@ -182,6 +185,7 @@ enum Command {
 
 #[derive(clap::Args)]
 struct Target {
+    /// The host
     #[arg(long)]
     host: String,
     /// Include the variables of the play that runs on the host

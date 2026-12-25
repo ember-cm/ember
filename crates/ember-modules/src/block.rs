@@ -9,6 +9,20 @@ use crate::textfile::{Target, joined, rewrite};
 use crate::{Outcome, Stop};
 
 pub const NAME: &str = "blockinfile";
+pub const ARGUMENTS: &[&str] = &[
+    "path",
+    "block",
+    "marker",
+    "marker_begin",
+    "marker_end",
+    "state",
+    "create",
+    "insertafter",
+    "insertbefore",
+    "mode",
+    "owner",
+    "group",
+];
 const DEFAULT_MARKER: &str = "# {mark} EMBER MANAGED BLOCK";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -64,24 +78,7 @@ pub fn from_node(node: &Node) -> Result<Args, Error> {
             }
         }
     }
-    let entries = fields(
-        NAME,
-        node,
-        &[
-            "path",
-            "block",
-            "marker",
-            "marker_begin",
-            "marker_end",
-            "state",
-            "create",
-            "insertafter",
-            "insertbefore",
-            "mode",
-            "owner",
-            "group",
-        ],
-    )?;
+    let entries = fields(NAME, node, ARGUMENTS)?;
     let path_node = entries
         .get("path")
         .ok_or_else(|| Error::new(node.origin.clone(), format!("`{NAME}` needs `path`")))?;

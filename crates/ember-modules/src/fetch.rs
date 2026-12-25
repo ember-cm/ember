@@ -15,7 +15,7 @@ use crate::{Outcome, Stop, map};
 
 pub const NAME: &str = "get_url";
 const DEFAULT_TIMEOUT: u64 = 30;
-const ARGUMENTS: &[&str] = &[
+pub const ARGUMENTS: &[&str] = &[
     "url", "dest", "checksum", "force", "mode", "owner", "group", "timeout", "ca_path",
 ];
 

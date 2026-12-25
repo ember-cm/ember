@@ -11,7 +11,7 @@ use crate::{Outcome, map};
 use ember_model::closest;
 
 pub const NAME: &str = "systemd";
-const ARGUMENTS: &[&str] = &["name", "state", "enabled", "daemon_reload"];
+pub const ARGUMENTS: &[&str] = &["name", "state", "enabled", "daemon_reload"];
 const LATER: &[&str] = &["masked", "scope", "no_block", "force", "daemon_reexec"];
 const STATES: &str = "started, stopped, restarted, reloaded";
 

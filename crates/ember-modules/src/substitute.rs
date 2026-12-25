@@ -9,6 +9,9 @@ use crate::textfile::{Target, compile, pattern, rewrite, template};
 use crate::{Outcome, Stop};
 
 pub const NAME: &str = "replace";
+pub const ARGUMENTS: &[&str] = &[
+    "path", "regexp", "replace", "after", "before", "mode", "owner", "group",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Args {
@@ -37,13 +40,7 @@ pub fn from_node(node: &Node) -> Result<Args, Error> {
             }
         }
     }
-    let entries = fields(
-        NAME,
-        node,
-        &[
-            "path", "regexp", "replace", "after", "before", "mode", "owner", "group",
-        ],
-    )?;
+    let entries = fields(NAME, node, ARGUMENTS)?;
     let needed = |key: &str| {
         entries
             .get(key)

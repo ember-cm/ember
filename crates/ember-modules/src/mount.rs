@@ -14,7 +14,7 @@ use crate::{Outcome, Stop, map};
 
 pub const NAME: &str = "mount";
 
-const ARGUMENTS: &[&str] = &[
+pub const ARGUMENTS: &[&str] = &[
     "path", "src", "fstype", "opts", "dump", "passno", "state", "fstab",
 ];
 

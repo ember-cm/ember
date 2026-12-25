@@ -16,8 +16,18 @@ use crate::file::{Accounts, Found, Meta, Overlay, follow, look};
 use crate::{Outcome, map};
 
 pub const STAT: &str = "stat";
+pub const STAT_ARGUMENTS: &[&str] = &["path", "follow", "get_checksum", "checksum_algorithm"];
 pub const SLURP: &str = "slurp";
+pub const SLURP_ARGUMENTS: &[&str] = &["src", "path"];
 pub const FIND: &str = "find";
+pub const FIND_ARGUMENTS: &[&str] = &[
+    "paths",
+    "patterns",
+    "excludes",
+    "file_type",
+    "recurse",
+    "hidden",
+];
 pub const SLURP_LARGEST: u64 = 256 * 1024;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -86,11 +96,7 @@ fn list(node: &Node, key: &str) -> Result<Vec<String>, Error> {
 }
 
 pub fn stat_args(node: &Node) -> Result<StatArgs, Error> {
-    let entries = fields(
-        STAT,
-        node,
-        &["path", "follow", "get_checksum", "checksum_algorithm"],
-    )?;
+    let entries = fields(STAT, node, STAT_ARGUMENTS)?;
     let path = entries
         .get("path")
         .ok_or_else(|| Error::new(node.origin.clone(), "`stat` needs `path`"))?;
@@ -116,7 +122,7 @@ pub fn stat_args(node: &Node) -> Result<StatArgs, Error> {
 }
 
 pub fn slurp_args(node: &Node) -> Result<SlurpArgs, Error> {
-    let entries = fields(SLURP, node, &["src", "path"])?;
+    let entries = fields(SLURP, node, SLURP_ARGUMENTS)?;
     let src = entries
         .get("src")
         .or_else(|| entries.get("path"))
@@ -127,18 +133,7 @@ pub fn slurp_args(node: &Node) -> Result<SlurpArgs, Error> {
 }
 
 pub fn find_args(node: &Node) -> Result<FindArgs, Error> {
-    let entries = fields(
-        FIND,
-        node,
-        &[
-            "paths",
-            "patterns",
-            "excludes",
-            "file_type",
-            "recurse",
-            "hidden",
-        ],
-    )?;
+    let entries = fields(FIND, node, FIND_ARGUMENTS)?;
     let paths = entries
         .get("paths")
         .ok_or_else(|| Error::new(node.origin.clone(), "`find` needs `paths`"))?;

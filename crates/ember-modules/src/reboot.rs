@@ -11,6 +11,7 @@ use crate::args::fields;
 use crate::{Outcome, map};
 
 pub const NAME: &str = "reboot";
+pub const ARGUMENTS: &[&str] = &["pre_reboot_delay", "post_reboot_delay", "reboot_timeout"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RebootArgs {
@@ -20,11 +21,7 @@ pub struct RebootArgs {
 }
 
 pub fn from_node(node: &Node) -> Result<RebootArgs, Error> {
-    let entries = fields(
-        NAME,
-        node,
-        &["pre_reboot_delay", "post_reboot_delay", "reboot_timeout"],
-    )?;
+    let entries = fields(NAME, node, ARGUMENTS)?;
     let seconds = |key: &str, default: u64| match entries.get(key) {
         None => Ok(default),
         Some(found) => match found.value {

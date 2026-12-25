@@ -18,7 +18,7 @@ use crate::{Outcome, map};
 
 pub const NAME: &str = "unarchive";
 const SHOWN_CHANGES: usize = 20;
-const ARGUMENTS: &[&str] = &[
+pub const ARGUMENTS: &[&str] = &[
     "src",
     "dest",
     "remote_src",

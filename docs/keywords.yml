@@ -1,0 +1,73 @@
+play:
+  description: Keywords of a play.
+  args:
+    name: {type: str, optional: true, description: the play's name in the output}
+    hosts: {type: any, description: "the hosts and groups to run on, as text such as `web:!web3` or a list"}
+    vars: {type: map, of: any, optional: true, description: variables for every task of the play}
+    vars_files: {type: list, of: path, optional: true, description: "files of variables, relative to the playbook"}
+    roles: {type: list, of: any, optional: true, description: "roles to run before `tasks`, by name or as `{role: name, vars: …, when: …, tags: …}`"}
+    pre_tasks: {type: list, of: any, optional: true, description: tasks to run before the roles}
+    tasks: {type: list, of: any, optional: true, description: tasks to run after the roles}
+    post_tasks: {type: list, of: any, optional: true, description: "tasks to run after `tasks`"}
+    handlers: {type: list, of: any, optional: true, description: "tasks that run once when notified, at the end of the play or at `meta: flush_handlers`"}
+    become: {type: bool, optional: true, description: run the tasks as another user}
+    become_user: {type: str, optional: true, description: "the user to become; `root` when left out"}
+    become_method: {type: enum, values: [sudo], optional: true, description: how to become the user}
+    environment: {type: map, of: str, optional: true, description: environment variables for every task}
+    serial: {type: any, optional: true, description: "run the hosts in batches of this many hosts, or of a percentage such as `25%`"}
+    any_errors_fatal: {type: bool, optional: true, description: stop every host when a task fails on one}
+    tags: {type: any, optional: true, description: tags for every task of the play}
+    check_mode: {type: bool, optional: true, description: "`true` runs every task in check mode, `false` runs them for real even with `--check`"}
+task:
+  description: Keywords of every task, block and import.
+  args:
+    name: {type: str, optional: true, description: the task's name in the output}
+    when: {type: any, optional: true, description: "a condition, or a list of conditions that must all hold; skip the task otherwise"}
+    tags: {type: any, optional: true, description: "a tag or a list of tags, for `--tags` and `--skip-tags`"}
+    become: {type: bool, optional: true, description: run the task as another user}
+    become_user: {type: str, optional: true, description: "the user to become; `root` when left out"}
+    become_method: {type: enum, values: [sudo], optional: true, description: how to become the user}
+    check_mode: {type: bool, optional: true, description: "`true` runs the task in check mode, `false` runs it for real even with `--check`"}
+    environment: {type: map, of: str, optional: true, description: environment variables for the task}
+    delegate_to: {type: str, optional: true, description: "run the task on this host, or on the controller with `localhost`, for each host of the play"}
+    run_once: {type: bool, optional: true, description: "run the task on the first host only and give its result to all hosts, per batch with `serial`"}
+    vars: {type: map, of: any, optional: true, description: variables for this task only}
+    secret: {type: bool, optional: true, description: keep the task's values and output out of the output and logs}
+    ignore_errors: {type: bool, optional: true, description: carry on with the host when the task fails}
+    any_errors_fatal: {type: bool, optional: true, description: stop every host when this task fails on one}
+module:
+  description: Keywords of a task that runs a module.
+  args:
+    notify: {type: any, optional: true, description: "a handler, or a list of them, to run when the task changed something"}
+    register: {type: str, optional: true, description: the variable that keeps the task's result}
+    loop: {type: any, optional: true, description: "a list, or a template that gives one; the task runs once per item as `item`"}
+    loop_control: {type: map, fields: {loop_var: str, index_var: str, label: str}, optional: true, description: "`loop_var` renames `item`, `index_var` names the item's index, `label` is shown instead of the item"}
+    changed_when: {type: any, optional: true, description: "a condition, or a list of them, that decides whether the task changed something"}
+    failed_when: {type: any, optional: true, description: "a condition, or a list of them, that decides whether the task failed"}
+    until: {type: any, optional: true, description: "repeat the task until this condition holds; needs `register`"}
+    retries: {type: int, optional: true, description: "how often `until` repeats the task, at most 100; 3 when left out"}
+    delay: {type: int, optional: true, description: "seconds between repeats, at most 3600; 5 when left out"}
+block:
+  description: Keywords of a block of tasks.
+  args:
+    block: {type: list, of: any, description: the tasks of the block}
+    rescue: {type: list, of: any, optional: true, description: tasks that run when a task of the block failed}
+    always: {type: list, of: any, optional: true, description: tasks that run after the block whether it failed or not}
+handler:
+  description: Keywords of a handler, besides those of a module task.
+  args:
+    listen: {type: any, optional: true, description: "other names, or a list of them, that notify this handler"}
+import:
+  description: Keywords of `import_tasks` and `import_role`.
+  args:
+    name: {type: str, optional: true, description: the import's name}
+    when: {type: any, optional: true, description: a condition for every imported task}
+    tags: {type: any, optional: true, description: tags for every imported task}
+    vars: {type: map, of: any, optional: true, description: variables for every imported task}
+role:
+  description: Keywords of an entry in a play's `roles`.
+  args:
+    role: {type: str, description: the role's name}
+    vars: {type: map, of: any, optional: true, description: variables for the role's tasks}
+    when: {type: any, optional: true, description: a condition for every task of the role}
+    tags: {type: any, optional: true, description: tags for every task of the role}

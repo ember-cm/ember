@@ -30,6 +30,7 @@ similar = { version = "3.3", default-features = false, features = ["std", "text"
 workspace = true
 
 [dev-dependencies]
+serde_json = { version = "1", features = ["preserve_order"] }
 age = { version = "0.13", default-features = false }
 tempfile = "3"
 rcgen = "0.14"

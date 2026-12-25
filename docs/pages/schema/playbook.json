@@ -1,0 +1,5127 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Ember playbook",
+  "type": "array",
+  "items": {
+    "$ref": "#/definitions/play"
+  },
+  "definitions": {
+    "template": {
+      "type": "string",
+      "pattern": "\\{\\{",
+      "description": "a template that gives the value"
+    },
+    "keyword_block": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/task"
+      }
+    },
+    "keyword_rescue": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/task"
+      }
+    },
+    "keyword_always": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/task"
+      }
+    },
+    "keyword_listen": {
+      "description": "other names, or a list of them, that notify this handler"
+    },
+    "keyword_name": {
+      "type": "string",
+      "description": "the import's name"
+    },
+    "keyword_when": {
+      "description": "a condition for every imported task"
+    },
+    "keyword_tags": {
+      "description": "tags for every imported task"
+    },
+    "keyword_vars": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": {}
+        },
+        {
+          "$ref": "#/definitions/template"
+        }
+      ],
+      "description": "variables for every imported task"
+    },
+    "keyword_notify": {
+      "description": "a handler, or a list of them, to run when the task changed something"
+    },
+    "keyword_register": {
+      "type": "string",
+      "description": "the variable that keeps the task's result"
+    },
+    "keyword_loop": {
+      "description": "a list, or a template that gives one; the task runs once per item as `item`"
+    },
+    "keyword_loop_control": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "loop_var": {
+              "type": "string"
+            },
+            "index_var": {
+              "type": "string"
+            },
+            "label": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "$ref": "#/definitions/template"
+        }
+      ],
+      "description": "`loop_var` renames `item`, `index_var` names the item's index, `label` is shown instead of the item"
+    },
+    "keyword_changed_when": {
+      "description": "a condition, or a list of them, that decides whether the task changed something"
+    },
+    "keyword_failed_when": {
+      "description": "a condition, or a list of them, that decides whether the task failed"
+    },
+    "keyword_until": {
+      "description": "repeat the task until this condition holds; needs `register`"
+    },
+    "keyword_retries": {
+      "type": [
+        "integer",
+        "string"
+      ],
+      "description": "how often `until` repeats the task, at most 100; 3 when left out"
+    },
+    "keyword_delay": {
+      "type": [
+        "integer",
+        "string"
+      ],
+      "description": "seconds between repeats, at most 3600; 5 when left out"
+    },
+    "keyword_hosts": {
+      "description": "the hosts and groups to run on, as text such as `web:!web3` or a list"
+    },
+    "keyword_vars_files": {
+      "anyOf": [
+        {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        {
+          "type": "string"
+        }
+      ],
+      "description": "files of variables, relative to the playbook"
+    },
+    "keyword_roles": {
+      "type": "array",
+      "items": {
+        "anyOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "object",
+            "properties": {
+              "role": {
+                "type": "string",
+                "description": "the role's name"
+              },
+              "vars": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "additionalProperties": {}
+                  },
+                  {
+                    "$ref": "#/definitions/template"
+                  }
+                ],
+                "description": "variables for the role's tasks"
+              },
+              "when": {
+                "description": "a condition for every task of the role"
+              },
+              "tags": {
+                "description": "tags for every task of the role"
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "role"
+            ]
+          }
+        ]
+      }
+    },
+    "keyword_pre_tasks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/task"
+      }
+    },
+    "keyword_tasks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/task"
+      }
+    },
+    "keyword_post_tasks": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/task"
+      }
+    },
+    "keyword_handlers": {
+      "type": "array",
+      "items": {
+        "$ref": "#/definitions/task"
+      }
+    },
+    "keyword_become": {
+      "type": [
+        "boolean",
+        "string"
+      ],
+      "description": "run the tasks as another user"
+    },
+    "keyword_become_user": {
+      "type": "string",
+      "description": "the user to become; `root` when left out"
+    },
+    "keyword_become_method": {
+      "anyOf": [
+        {
+          "enum": [
+            "sudo"
+          ]
+        },
+        {
+          "$ref": "#/definitions/template"
+        }
+      ],
+      "description": "how to become the user"
+    },
+    "keyword_environment": {
+      "anyOf": [
+        {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        {
+          "$ref": "#/definitions/template"
+        }
+      ],
+      "description": "environment variables for every task"
+    },
+    "keyword_serial": {
+      "description": "run the hosts in batches of this many hosts, or of a percentage such as `25%`"
+    },
+    "keyword_any_errors_fatal": {
+      "type": [
+        "boolean",
+        "string"
+      ],
+      "description": "stop every host when a task fails on one"
+    },
+    "keyword_check_mode": {
+      "type": [
+        "boolean",
+        "string"
+      ],
+      "description": "`true` runs every task in check mode, `false` runs them for real even with `--check`"
+    },
+    "keyword_role": {
+      "type": "string",
+      "description": "the role's name"
+    },
+    "keyword_delegate_to": {
+      "type": "string",
+      "description": "run the task on this host, or on the controller with `localhost`, for each host of the play"
+    },
+    "keyword_run_once": {
+      "type": [
+        "boolean",
+        "string"
+      ],
+      "description": "run the task on the first host only and give its result to all hosts, per batch with `serial`"
+    },
+    "keyword_secret": {
+      "type": [
+        "boolean",
+        "string"
+      ],
+      "description": "keep the task's values and output out of the output and logs"
+    },
+    "keyword_ignore_errors": {
+      "type": [
+        "boolean",
+        "string"
+      ],
+      "description": "carry on with the host when the task fails"
+    },
+    "task": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "apt": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "description": "a package name or a list of them; `name=version` pins a version and `name:arch` picks an architecture"
+                    },
+                    "state": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "present",
+                            "absent",
+                            "latest"
+                          ]
+                        },
+                        {
+                          "$ref": "#/definitions/template"
+                        }
+                      ],
+                      "description": "`latest` also upgrades packages that are installed already"
+                    },
+                    "update_cache": {
+                      "type": [
+                        "boolean",
+                        "string"
+                      ],
+                      "description": "update the package lists first"
+                    },
+                    "cache_valid_time": {
+                      "type": [
+                        "integer",
+                        "string"
+                      ],
+                      "description": "with `update_cache`, skip the update when the package lists are younger than this many seconds"
+                    },
+                    "deb": {
+                      "type": "string",
+                      "description": "a `.deb` file to install, as an absolute path on the host or an https URL; installed unless that version is installed already"
+                    },
+                    "upgrade": {
+                      "description": "true or `safe` runs `apt-get upgrade`, `full` runs `apt-get dist-upgrade`, false or `no` does neither"
+                    },
+                    "autoremove": {
+                      "type": [
+                        "boolean",
+                        "string"
+                      ],
+                      "description": "remove packages that were installed as dependencies and are no longer needed"
+                    },
+                    "autoclean": {
+                      "type": [
+                        "boolean",
+                        "string"
+                      ],
+                      "description": "remove downloaded package files that can no longer be downloaded; never counts as a change"
+                    },
+                    "purge": {
+                      "type": [
+                        "boolean",
+                        "string"
+                      ],
+                      "description": "remove configuration files too, with `state: absent` or `autoremove`"
+                    },
+                    "install_recommends": {
+                      "type": [
+                        "boolean",
+                        "string"
+                      ],
+                      "description": "whether to install recommended packages; the apt configuration decides when left out"
+                    },
+                    "dpkg_options": {
+                      "type": "string",
+                      "description": "dpkg `force-` options, separated by commas"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Installs, upgrades and removes Debian packages with apt-get."
+            }
+          },
+          "required": [
+            "apt"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "apt_repository": {
+              "type": "object",
+              "properties": {
+                "repo": {
+                  "type": "string",
+                  "description": "the source line, such as `deb [signed-by=/usr/share/keyrings/app.gpg] https://example.org/debian bookworm main`"
+                },
+                "filename": {
+                  "type": "string",
+                  "description": "the file name in `/etc/apt/sources.list.d`, without `.list`; derived from the repository URL when left out"
+                },
+                "state": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "present",
+                        "absent"
+                      ]
+                    },
+                    {
+                      "$ref": "#/definitions/template"
+                    }
+                  ],
+                  "description": "`absent` removes the line from every source list file"
+                },
+                "update_cache": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "update the package lists when a file changed"
+                },
+                "mode": {
+                  "type": "string",
+                  "description": "the mode of the file, in octal"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "repo"
+              ],
+              "description": "Adds or removes a one-line apt source in /etc/apt/sources.list.d."
+            }
+          },
+          "required": [
+            "apt_repository"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "assert": {
+              "type": "object",
+              "properties": {
+                "that": {
+                  "description": "a condition, or a list of conditions, written without `{{ }}`"
+                },
+                "fail_msg": {
+                  "type": "string",
+                  "description": "the message when a condition is false"
+                },
+                "msg": {
+                  "type": "string",
+                  "description": "the same as `fail_msg`; give only one of them"
+                },
+                "success_msg": {
+                  "type": "string",
+                  "description": "the message to show when every condition holds"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "that"
+              ],
+              "description": "Fails the host when a condition is false."
+            }
+          },
+          "required": [
+            "assert"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "authorized_key": {
+              "type": "object",
+              "properties": {
+                "user": {
+                  "type": "string",
+                  "description": "the account whose `~/.ssh/authorized_keys` is managed; it must exist"
+                },
+                "key": {
+                  "type": "string",
+                  "description": "one or more public keys, one per line; blank lines and `#` comments are ignored"
+                },
+                "key_options": {
+                  "type": "string",
+                  "description": "options to put before each key, such as `from=\"192.0.2.0/24\"`; they replace options written in `key`"
+                },
+                "state": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "present",
+                        "absent"
+                      ]
+                    },
+                    {
+                      "$ref": "#/definitions/template"
+                    }
+                  ],
+                  "description": "`absent` removes the given keys"
+                },
+                "exclusive": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "remove every key that is not in `key`"
+                },
+                "manage_dir": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "create `~/.ssh` with mode 0700 when it is missing"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "user",
+                "key"
+              ],
+              "description": "Adds or removes SSH public keys in a user's authorized_keys file."
+            }
+          },
+          "required": [
+            "authorized_key"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "blockinfile": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "the absolute path of the file"
+                },
+                "block": {
+                  "type": "string",
+                  "description": "the lines to put between the markers; required when `state` is `present`"
+                },
+                "marker": {
+                  "type": "string",
+                  "description": "the marker line; `{mark}` becomes `marker_begin` or `marker_end`"
+                },
+                "marker_begin": {
+                  "type": "string",
+                  "description": "what `{mark}` becomes in the first marker"
+                },
+                "marker_end": {
+                  "type": "string",
+                  "description": "what `{mark}` becomes in the last marker"
+                },
+                "state": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "present",
+                        "absent"
+                      ]
+                    },
+                    {
+                      "$ref": "#/definitions/template"
+                    }
+                  ],
+                  "description": "`present` adds or updates the block, `absent` removes it with its markers"
+                },
+                "create": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "create the file when it does not exist"
+                },
+                "insertafter": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "EOF"
+                      ]
+                    },
+                    {
+                      "$ref": "#/definitions/template"
+                    }
+                  ],
+                  "description": "add a new block at the end of the file, which is also what happens when neither this nor `insertbefore` is given"
+                },
+                "insertbefore": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "BOF"
+                      ]
+                    },
+                    {
+                      "$ref": "#/definitions/template"
+                    }
+                  ],
+                  "description": "add a new block at the start of the file"
+                },
+                "mode": {
+                  "type": "string",
+                  "description": "the permissions as quoted octal text, such as `'0644'`"
+                },
+                "owner": {
+                  "description": "the owning user, as a name or a numeric id"
+                },
+                "group": {
+                  "description": "the owning group, as a name or a numeric id"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "path"
+              ],
+              "description": "Keeps a block of lines between two marker lines in a text file."
+            }
+          },
+          "required": [
+            "blockinfile"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "command": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "cmd": {
+                      "type": "string",
+                      "description": "the command line, split into words like a shell would, without expanding variables, globs or pipes"
+                    },
+                    "argv": {
+                      "anyOf": [
+                        {
+                          "type": "array",
+                          "items": {
+                            "type": "string"
+                          }
+                        },
+                        {
+                          "type": "string"
+                        }
+                      ],
+                      "description": "the program and its arguments as a list, instead of `cmd`"
+                    },
+                    "chdir": {
+                      "type": "string",
+                      "description": "the directory to run in"
+                    },
+                    "creates": {
+                      "type": "string",
+                      "description": "skip the task when this path exists"
+                    },
+                    "removes": {
+                      "type": "string",
+                      "description": "skip the task when this path does not exist"
+                    },
+                    "stdin": {
+                      "type": "string",
+                      "description": "text to pass on standard input"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Runs a program on the host, without a shell."
+            }
+          },
+          "required": [
+            "command"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "copy": {
+              "type": "object",
+              "properties": {
+                "dest": {
+                  "type": "string",
+                  "description": "the absolute path of the file to write, not a directory"
+                },
+                "src": {
+                  "type": "string",
+                  "description": "the file on the controller to copy; a relative path is looked up in `files/` next to the role or task file, then in the playbook's directory; give `src` or `content`"
+                },
+                "content": {
+                  "type": "string",
+                  "description": "the text to write, instead of `src`"
+                },
+                "mode": {
+                  "type": "string",
+                  "description": "the permissions as quoted octal text, such as `'0644'`; an existing file keeps its mode and a new one gets `0644` when left out"
+                },
+                "owner": {
+                  "description": "the owning user, as a name or a numeric id"
+                },
+                "group": {
+                  "description": "the owning group, as a name or a numeric id"
+                },
+                "force": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "replace an existing file whose content differs; with `false` only a missing file is written"
+                },
+                "validate": {
+                  "type": "string",
+                  "description": "a command that checks the new file before it replaces the old one; `%s` becomes the path of the new file and it runs without a shell"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "dest"
+              ],
+              "description": "Writes a file from the controller or from given text to the host."
+            }
+          },
+          "required": [
+            "copy"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "deb822_repository": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "the name of the repository, written as `X-Repolib-Name`"
+                },
+                "filename": {
+                  "type": "string",
+                  "description": "the file name in `/etc/apt/sources.list.d`, without `.sources`; `name` with other characters than letters, digits, `_`, `-` and `.` replaced by `_` when left out"
+                },
+                "signed_by": {
+                  "type": "string",
+                  "description": "the signing key: an https URL to download it from, an absolute path to a keyring on the host, or a PGP key block to embed"
+                },
+                "state": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "present",
+                        "absent"
+                      ]
+                    },
+                    {
+                      "$ref": "#/definitions/template"
+                    }
+                  ],
+                  "description": "`absent` removes the `.sources` file and a downloaded key"
+                },
+                "mode": {
+                  "type": "string",
+                  "description": "the mode of the `.sources` file, in octal"
+                },
+                "types": {
+                  "description": "`deb`, `deb-src` or a list of both"
+                },
+                "uris": {
+                  "description": "a URI or a list of them; required when state is present"
+                },
+                "suites": {
+                  "description": "a suite or a list of them; required when state is present"
+                },
+                "components": {
+                  "description": "a component or a list of them; required when state is present, unless every suite is a path ending in `/`"
+                },
+                "architectures": {
+                  "description": "an architecture or a list of them"
+                },
+                "languages": {
+                  "description": "a language or a list of them"
+                },
+                "targets": {
+                  "description": "a download target or a list of them"
+                },
+                "pdiffs": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "written as `PDiffs`"
+                },
+                "by_hash": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "written as `By-Hash`"
+                },
+                "allow_insecure": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "written as `Allow-Insecure`"
+                },
+                "allow_weak": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "written as `Allow-Weak`"
+                },
+                "allow_downgrade_to_insecure": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "written as `Allow-Downgrade-To-Insecure`"
+                },
+                "trusted": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "written as `Trusted`"
+                },
+                "check_valid_until": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "written as `Check-Valid-Until`"
+                },
+                "check_date": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "written as `Check-Date`"
+                },
+                "enabled": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "written as `Enabled`"
+                },
+                "date_max_future": {
+                  "type": [
+                    "integer",
+                    "string"
+                  ],
+                  "description": "seconds, written as `Date-Max-Future`"
+                },
+                "inrelease_path": {
+                  "type": "string",
+                  "description": "written as `InRelease-Path`"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "name"
+              ],
+              "description": "Writes or removes an apt source in the deb822 `.sources` format, with its signing key."
+            }
+          },
+          "required": [
+            "deb822_repository"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "debug": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "msg": {
+                      "description": "the text or value to show"
+                    },
+                    "var": {
+                      "type": "string",
+                      "description": "a variable or an expression to show, written without `{{ }}`"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Shows a message or a value for each host."
+            }
+          },
+          "required": [
+            "debug"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "fail": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "msg": {
+                      "type": "string",
+                      "description": "the message; `the task fails on purpose` when left out"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Fails the host with a message."
+            }
+          },
+          "required": [
+            "fail"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "file": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "the absolute path to manage"
+                },
+                "state": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "file",
+                        "directory",
+                        "link",
+                        "touch",
+                        "absent"
+                      ]
+                    },
+                    {
+                      "$ref": "#/definitions/template"
+                    }
+                  ],
+                  "description": "`file` changes an existing file only, `directory` creates it with any missing parents, `link` makes a symbolic link, `touch` creates an empty file or updates its times, `absent` removes it and anything inside"
+                },
+                "mode": {
+                  "type": "string",
+                  "description": "the permissions as quoted octal text, such as `'0644'`; not allowed for a link"
+                },
+                "owner": {
+                  "description": "the owning user, as a name or a numeric id"
+                },
+                "group": {
+                  "description": "the owning group, as a name or a numeric id"
+                },
+                "src": {
+                  "type": "string",
+                  "description": "the path the link points to, absolute or relative to the link's directory; required when `state` is `link`"
+                },
+                "force": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "with `state: link`, create the link when its target does not exist and replace a file or an empty directory at `path`"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "path"
+              ],
+              "description": "Sets the type, owner, group and mode of a file, directory or link."
+            }
+          },
+          "required": [
+            "file"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "find": {
+              "type": "object",
+              "properties": {
+                "paths": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ],
+                  "description": "the absolute directories to search; one text with paths separated by commas works too"
+                },
+                "patterns": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ],
+                  "description": "glob patterns for the file name, such as `*.conf`; a name has to match one of them; all names when left out; one text separated by commas works too"
+                },
+                "excludes": {
+                  "anyOf": [
+                    {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      }
+                    },
+                    {
+                      "type": "string"
+                    }
+                  ],
+                  "description": "glob patterns for names to leave out; one text separated by commas works too"
+                },
+                "file_type": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "file",
+                        "directory",
+                        "link",
+                        "any"
+                      ]
+                    },
+                    {
+                      "$ref": "#/definitions/template"
+                    }
+                  ],
+                  "description": "the type of entry to list"
+                },
+                "recurse": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "search subdirectories too, without following links"
+                },
+                "hidden": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "include names that start with a dot and search hidden directories"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "paths"
+              ],
+              "description": "Lists files in directories on the host that match name patterns."
+            }
+          },
+          "required": [
+            "find"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "get_url": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "description": "the http or https address to download"
+                },
+                "dest": {
+                  "type": "string",
+                  "description": "the file to write, as an absolute path; its directory must exist"
+                },
+                "checksum": {
+                  "type": "string",
+                  "description": "`sha256:<hex>`, or `sha256:` followed by the https URL of a checksum file"
+                },
+                "force": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "download again when `dest` exists and no `checksum` is given"
+                },
+                "mode": {
+                  "type": "string",
+                  "description": "the file mode in octal, quoted, such as `'0644'`; a new file gets `0644`"
+                },
+                "owner": {
+                  "description": "the user to own the file, as a name or a number"
+                },
+                "group": {
+                  "description": "the group to own the file, as a name or a number"
+                },
+                "timeout": {
+                  "type": [
+                    "integer",
+                    "string"
+                  ],
+                  "description": "seconds to wait for the server to connect and answer, from 1 to 3600"
+                },
+                "ca_path": {
+                  "type": "string",
+                  "description": "a PEM file of CA certificates to trust instead of the host's"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "url",
+                "dest"
+              ],
+              "description": "Downloads a file over http or https to the host."
+            }
+          },
+          "required": [
+            "get_url"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "group": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "the group name"
+                },
+                "state": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "present",
+                        "absent"
+                      ]
+                    },
+                    {
+                      "$ref": "#/definitions/template"
+                    }
+                  ],
+                  "description": "whether the group exists"
+                },
+                "system": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "create a system group; only applies when the group is created"
+                },
+                "gid": {
+                  "type": [
+                    "integer",
+                    "string"
+                  ],
+                  "description": "the group id"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "name"
+              ],
+              "description": "Creates, changes and removes local groups."
+            }
+          },
+          "required": [
+            "group"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "hostname": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "the host name: letters, digits and `-` in labels separated by `.`, at most 64 characters"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "name"
+              ],
+              "description": "Sets the host name, both in /etc/hostname and in the running kernel."
+            }
+          },
+          "required": [
+            "hostname"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "include_vars": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "file": {
+                      "type": "string",
+                      "description": "the YAML file, beside the task file or in the role's `vars` directory"
+                    },
+                    "name": {
+                      "type": "string",
+                      "description": "put all the variables in one map under this name"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "file"
+                  ]
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "description": "Sets variables for each host from a YAML file, on the controller."
+            }
+          },
+          "required": [
+            "include_vars"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "ini_file": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "the absolute path of the file"
+                },
+                "section": {
+                  "type": "string",
+                  "description": "the section name without brackets; options before the first section when left out"
+                },
+                "option": {
+                  "type": "string",
+                  "description": "the option name; the whole section when left out"
+                },
+                "value": {
+                  "description": "the value as text, a number or a bool; required when `option` is set and `state` is `present`, unless `allow_no_value` is true"
+                },
+                "state": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "present",
+                        "absent"
+                      ]
+                    },
+                    {
+                      "$ref": "#/definitions/template"
+                    }
+                  ],
+                  "description": "`present` sets the option or adds the section, `absent` removes it"
+                },
+                "exclusive": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "remove other lines that set the same option in the section"
+                },
+                "allow_no_value": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "allow an option without `value`, written as its bare name"
+                },
+                "no_extra_spaces": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "write `option=value` instead of `option = value`"
+                },
+                "create": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "create the file when it does not exist"
+                },
+                "mode": {
+                  "type": "string",
+                  "description": "the permissions as quoted octal text, such as `'0644'`"
+                },
+                "owner": {
+                  "description": "the owning user, as a name or a numeric id"
+                },
+                "group": {
+                  "description": "the owning group, as a name or a numeric id"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "path"
+              ],
+              "description": "Sets or removes an option or a section in an INI file."
+            }
+          },
+          "required": [
+            "ini_file"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "lineinfile": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "the absolute path of the file"
+                },
+                "line": {
+                  "type": "string",
+                  "description": "the line to write; required when `state` is `present`"
+                },
+                "regexp": {
+                  "type": "string",
+                  "description": "a regular expression for the line to replace, or with `state: absent` the lines to remove"
+                },
+                "search_string": {
+                  "type": "string",
+                  "description": "text the line to replace contains, instead of `regexp`"
+                },
+                "state": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "present",
+                        "absent"
+                      ]
+                    },
+                    {
+                      "$ref": "#/definitions/template"
+                    }
+                  ],
+                  "description": "`present` adds or replaces the line, `absent` removes every line that matches"
+                },
+                "backrefs": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "expand `\\1` or `\\g<name>` in `line` from the groups of `regexp`, and change nothing when no line matches"
+                },
+                "insertafter": {
+                  "type": "string",
+                  "description": "a regular expression for the line to add the new line after, or `EOF`; at the end of the file when nothing matches"
+                },
+                "insertbefore": {
+                  "type": "string",
+                  "description": "a regular expression for the line to add the new line before, or `BOF` for the start of the file"
+                },
+                "firstmatch": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "use the first line that matches `regexp`, `search_string`, `insertafter` or `insertbefore` instead of the last"
+                },
+                "create": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "create the file when it does not exist"
+                },
+                "mode": {
+                  "type": "string",
+                  "description": "the permissions as quoted octal text, such as `'0644'`"
+                },
+                "owner": {
+                  "description": "the owning user, as a name or a numeric id"
+                },
+                "group": {
+                  "description": "the owning group, as a name or a numeric id"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "path"
+              ],
+              "description": "Makes sure a line is in a text file, or is not."
+            }
+          },
+          "required": [
+            "lineinfile"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "meta": {
+              "description": "Ends the play, ends it for a host, or runs notified handlers."
+            }
+          },
+          "required": [
+            "meta"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "mount": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "the mount point, as an absolute path without spaces"
+                },
+                "src": {
+                  "type": "string",
+                  "description": "the device or share, such as `UUID=…`, `/dev/sdb1` or `nfs.example.org:/export`; required when state is mounted or present"
+                },
+                "fstype": {
+                  "type": "string",
+                  "description": "the file system type, such as `ext4` or `nfs`; required when state is mounted or present"
+                },
+                "opts": {
+                  "type": "string",
+                  "description": "mount options, separated by commas"
+                },
+                "dump": {
+                  "type": [
+                    "integer",
+                    "string"
+                  ],
+                  "description": "the dump field of the entry"
+                },
+                "passno": {
+                  "type": [
+                    "integer",
+                    "string"
+                  ],
+                  "description": "the fsck pass number; 0 skips the check"
+                },
+                "state": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "mounted",
+                        "present",
+                        "unmounted",
+                        "absent"
+                      ]
+                    },
+                    {
+                      "$ref": "#/definitions/template"
+                    }
+                  ],
+                  "description": "`mounted` writes the entry and mounts it, `present` only writes the entry, `unmounted` unmounts and keeps the entry, `absent` unmounts and removes the entry"
+                },
+                "fstab": {
+                  "type": "string",
+                  "description": "the file that holds the entries"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "path",
+                "state"
+              ],
+              "description": "Manages a file system entry in /etc/fstab and mounts or unmounts it."
+            }
+          },
+          "required": [
+            "mount"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "pause": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "seconds": {
+                      "type": [
+                        "integer",
+                        "string"
+                      ],
+                      "description": "how many seconds to wait, at most one day"
+                    },
+                    "minutes": {
+                      "type": [
+                        "integer",
+                        "string"
+                      ],
+                      "description": "how many minutes to wait, instead of `seconds`, at most one day"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Waits for a number of seconds or minutes."
+            }
+          },
+          "required": [
+            "pause"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "reboot": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "pre_reboot_delay": {
+                      "type": [
+                        "integer",
+                        "string"
+                      ],
+                      "description": "seconds to wait before rebooting; at least 1"
+                    },
+                    "post_reboot_delay": {
+                      "type": [
+                        "integer",
+                        "string"
+                      ],
+                      "description": "seconds to wait after the host is back"
+                    },
+                    "reboot_timeout": {
+                      "type": [
+                        "integer",
+                        "string"
+                      ],
+                      "description": "seconds to wait for the host to come back"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Reboots the host and waits until it is back."
+            }
+          },
+          "required": [
+            "reboot"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "replace": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "the absolute path of the file, which must exist"
+                },
+                "regexp": {
+                  "type": "string",
+                  "description": "the regular expression; `^` and `$` match at each line"
+                },
+                "replace": {
+                  "type": "string",
+                  "description": "the replacement, with `\\1` or `\\g<name>` for groups; matches are removed when left out"
+                },
+                "after": {
+                  "type": "string",
+                  "description": "a regular expression; only text after its first match is changed"
+                },
+                "before": {
+                  "type": "string",
+                  "description": "a regular expression; only text before its match is changed: the first one after `after`, or the last one in the file"
+                },
+                "mode": {
+                  "type": "string",
+                  "description": "the permissions as quoted octal text, such as `'0644'`"
+                },
+                "owner": {
+                  "description": "the owning user, as a name or a numeric id"
+                },
+                "group": {
+                  "description": "the owning group, as a name or a numeric id"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "path",
+                "regexp"
+              ],
+              "description": "Replaces every match of a regular expression in a text file."
+            }
+          },
+          "required": [
+            "replace"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "set_fact": {
+              "description": "Sets variables for each host, on the controller."
+            }
+          },
+          "required": [
+            "set_fact"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "shell": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "cmd": {
+                      "type": "string",
+                      "description": "the script"
+                    },
+                    "executable": {
+                      "type": "string",
+                      "description": "the shell, as an absolute path; `/bin/sh` when left out"
+                    },
+                    "chdir": {
+                      "type": "string",
+                      "description": "the directory to run in"
+                    },
+                    "creates": {
+                      "type": "string",
+                      "description": "skip the task when this path exists"
+                    },
+                    "removes": {
+                      "type": "string",
+                      "description": "skip the task when this path does not exist"
+                    },
+                    "stdin": {
+                      "type": "string",
+                      "description": "text to pass on standard input"
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "cmd"
+                  ]
+                },
+                {
+                  "type": "string"
+                }
+              ],
+              "description": "Runs a script with a shell on the host."
+            }
+          },
+          "required": [
+            "shell"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "slurp": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "src": {
+                      "type": "string",
+                      "description": "the absolute path of the file; `src` or `path` is required"
+                    },
+                    "path": {
+                      "type": "string",
+                      "description": "another name for `src`"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Reads a file from the host and returns its content as base64."
+            }
+          },
+          "required": [
+            "slurp"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "stat": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "the absolute path to look at"
+                },
+                "follow": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "follow a symbolic link and describe its target instead of the link"
+                },
+                "get_checksum": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "add the SHA-256 checksum of a regular file"
+                },
+                "checksum_algorithm": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "sha256"
+                      ]
+                    },
+                    {
+                      "$ref": "#/definitions/template"
+                    }
+                  ],
+                  "description": "the checksum algorithm"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "path"
+              ],
+              "description": "Reads the type, owner, mode and size of a path on the host."
+            }
+          },
+          "required": [
+            "stat"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "sysctl": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "the setting, such as `vm.swappiness`; `/` is read as `.`"
+                },
+                "value": {
+                  "description": "the value, as text or a number; required when state is present"
+                },
+                "state": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "present",
+                        "absent"
+                      ]
+                    },
+                    {
+                      "$ref": "#/definitions/template"
+                    }
+                  ],
+                  "description": "`absent` removes the setting from the file and leaves the running value alone"
+                },
+                "sysctl_file": {
+                  "type": "string",
+                  "description": "the file to write the setting to"
+                },
+                "reload": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "apply the value to the running kernel when the file changed"
+                },
+                "sysctl_set": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "apply the value to the running kernel even when the file did not change"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "name"
+              ],
+              "description": "Sets a kernel parameter in a sysctl file and in the running kernel."
+            }
+          },
+          "required": [
+            "sysctl"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "systemd": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string",
+                      "description": "the unit, such as `nginx` or `backup.timer`; required with `state` or `enabled`"
+                    },
+                    "state": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "started",
+                            "stopped",
+                            "restarted",
+                            "reloaded"
+                          ]
+                        },
+                        {
+                          "$ref": "#/definitions/template"
+                        }
+                      ],
+                      "description": "`restarted` always restarts; `reloaded` starts a unit that is not running"
+                    },
+                    "enabled": {
+                      "type": [
+                        "boolean",
+                        "string"
+                      ],
+                      "description": "whether the unit starts at boot"
+                    },
+                    "daemon_reload": {
+                      "type": [
+                        "boolean",
+                        "string"
+                      ],
+                      "description": "reload systemd's unit files first; this alone does not count as a change"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Starts, stops, restarts and enables systemd units."
+            }
+          },
+          "required": [
+            "systemd"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "template": {
+              "type": "object",
+              "properties": {
+                "dest": {
+                  "type": "string",
+                  "description": "the absolute path of the file to write, not a directory"
+                },
+                "src": {
+                  "type": "string",
+                  "description": "the template on the controller; a relative path is looked up in `templates/` next to the role or task file, then in the playbook's directory"
+                },
+                "mode": {
+                  "type": "string",
+                  "description": "the permissions as quoted octal text, such as `'0644'`; an existing file keeps its mode and a new one gets `0644` when left out"
+                },
+                "owner": {
+                  "description": "the owning user, as a name or a numeric id"
+                },
+                "group": {
+                  "description": "the owning group, as a name or a numeric id"
+                },
+                "force": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "replace an existing file whose content differs; with `false` only a missing file is written"
+                },
+                "validate": {
+                  "type": "string",
+                  "description": "a command that checks the new file before it replaces the old one; `%s` becomes the path of the new file and it runs without a shell"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "dest",
+                "src"
+              ],
+              "description": "Renders a template on the controller and writes the result to the host."
+            }
+          },
+          "required": [
+            "template"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "timezone": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "the timezone, such as `Europe/Berlin` or `UTC`; it must exist under `/usr/share/zoneinfo`"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "name"
+              ],
+              "description": "Sets the system timezone."
+            }
+          },
+          "required": [
+            "timezone"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "unarchive": {
+              "type": "object",
+              "properties": {
+                "src": {
+                  "type": "string",
+                  "description": "the archive: a file on the controller, a path on the host with `remote_src`, or an http or https URL"
+                },
+                "dest": {
+                  "type": "string",
+                  "description": "the directory to unpack into, as an absolute path; it must exist"
+                },
+                "remote_src": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "`src` is an absolute path on the host, not a file on the controller"
+                },
+                "creates": {
+                  "type": "string",
+                  "description": "skip the task when this absolute path exists"
+                },
+                "strip_components": {
+                  "type": [
+                    "integer",
+                    "string"
+                  ],
+                  "description": "how many leading directories to drop from each entry, from 0 to 16"
+                },
+                "owner": {
+                  "type": "string",
+                  "description": "the user to own every unpacked entry, as a name or a quoted number"
+                },
+                "group": {
+                  "type": "string",
+                  "description": "the group to own every unpacked entry, as a name or a quoted number"
+                },
+                "checksum": {
+                  "type": "string",
+                  "description": "for a URL: `sha256:<hex>`, or `sha256:` followed by the https URL of a checksum file"
+                },
+                "timeout": {
+                  "type": [
+                    "integer",
+                    "string"
+                  ],
+                  "description": "for a URL: seconds to wait for the server to connect and answer, from 1 to 3600"
+                },
+                "ca_path": {
+                  "type": "string",
+                  "description": "for a URL: a PEM file of CA certificates to trust instead of the host's"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "src",
+                "dest"
+              ],
+              "description": "Unpacks a tar archive into a directory on the host."
+            }
+          },
+          "required": [
+            "unarchive"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "uri": {
+              "type": "object",
+              "properties": {
+                "url": {
+                  "type": "string",
+                  "description": "the http or https address"
+                },
+                "method": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "GET",
+                        "HEAD",
+                        "POST",
+                        "PUT",
+                        "PATCH",
+                        "DELETE",
+                        "OPTIONS"
+                      ]
+                    },
+                    {
+                      "$ref": "#/definitions/template"
+                    }
+                  ],
+                  "description": "the request method, in any case"
+                },
+                "headers": {
+                  "anyOf": [
+                    {
+                      "type": "object",
+                      "additionalProperties": {
+                        "type": "string"
+                      }
+                    },
+                    {
+                      "$ref": "#/definitions/template"
+                    }
+                  ],
+                  "description": "request headers by name"
+                },
+                "body": {
+                  "description": "the request body: text, or data to encode with `body_format`"
+                },
+                "body_format": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "raw",
+                        "json",
+                        "form-urlencoded"
+                      ]
+                    },
+                    {
+                      "$ref": "#/definitions/template"
+                    }
+                  ],
+                  "description": "how `body` is sent; `json` and `form-urlencoded` also set `Content-Type` unless `headers` has one"
+                },
+                "status_code": {
+                  "description": "a status, or a list of statuses, that count as success"
+                },
+                "return_content": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "put the body of the answer in `content`"
+                },
+                "timeout": {
+                  "type": [
+                    "integer",
+                    "string"
+                  ],
+                  "description": "seconds to wait for the server to connect and answer, from 1 to 3600"
+                },
+                "unix_socket": {
+                  "type": "string",
+                  "description": "a Unix socket to send the request through; `url` must then start with `http://`"
+                },
+                "ca_path": {
+                  "type": "string",
+                  "description": "a PEM file of CA certificates to trust instead of the host's"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "url"
+              ],
+              "description": "Sends an HTTP request from the host and checks the answer."
+            }
+          },
+          "required": [
+            "uri"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "user": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "the account name"
+                },
+                "state": {
+                  "anyOf": [
+                    {
+                      "enum": [
+                        "present",
+                        "absent"
+                      ]
+                    },
+                    {
+                      "$ref": "#/definitions/template"
+                    }
+                  ],
+                  "description": "whether the account exists"
+                },
+                "system": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "create a system account; only applies when the account is created"
+                },
+                "uid": {
+                  "type": [
+                    "integer",
+                    "string"
+                  ],
+                  "description": "the user id"
+                },
+                "group": {
+                  "type": "string",
+                  "description": "the primary group, which must exist"
+                },
+                "groups": {
+                  "description": "supplementary groups, as a list or as text separated by commas; they must exist, and without `append` the user leaves groups not listed"
+                },
+                "append": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "add the user to `groups` and keep its other groups"
+                },
+                "shell": {
+                  "type": "string",
+                  "description": "the login shell, as an absolute path"
+                },
+                "home": {
+                  "type": "string",
+                  "description": "the home directory, as an absolute path; when it changes, existing files are not moved"
+                },
+                "create_home": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "create the home directory when the account is created"
+                },
+                "comment": {
+                  "type": "string",
+                  "description": "the full name or description of the account"
+                },
+                "password": {
+                  "type": "string",
+                  "description": "the password as a crypt hash from a secret value, or `!` or `*` for no password login; set whenever it differs"
+                },
+                "remove": {
+                  "type": [
+                    "boolean",
+                    "string"
+                  ],
+                  "description": "with `state: absent`, remove the home directory and mail spool too"
+                }
+              },
+              "additionalProperties": false,
+              "required": [
+                "name"
+              ],
+              "description": "Creates, changes and removes local user accounts."
+            }
+          },
+          "required": [
+            "user"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            },
+            "wait_for": {
+              "anyOf": [
+                {
+                  "type": "object",
+                  "properties": {
+                    "host": {
+                      "type": "string",
+                      "description": "the address to connect to with `port`, as seen from the host"
+                    },
+                    "port": {
+                      "type": [
+                        "integer",
+                        "string"
+                      ],
+                      "description": "a TCP port to wait for"
+                    },
+                    "path": {
+                      "type": "string",
+                      "description": "an absolute path to wait for, instead of `port`"
+                    },
+                    "state": {
+                      "anyOf": [
+                        {
+                          "enum": [
+                            "started",
+                            "stopped",
+                            "present",
+                            "absent"
+                          ]
+                        },
+                        {
+                          "$ref": "#/definitions/template"
+                        }
+                      ],
+                      "description": "`started` and `present` wait for the port to open or the path to exist; `stopped` and `absent` for the opposite"
+                    },
+                    "search_regex": {
+                      "type": "string",
+                      "description": "a regular expression to wait for in what the port sends or in the file"
+                    },
+                    "timeout": {
+                      "type": [
+                        "integer",
+                        "string"
+                      ],
+                      "description": "seconds to wait before failing; without `port` and `path`, seconds to sleep"
+                    },
+                    "delay": {
+                      "type": [
+                        "integer",
+                        "string"
+                      ],
+                      "description": "seconds to wait before the first check"
+                    },
+                    "sleep": {
+                      "type": [
+                        "integer",
+                        "string"
+                      ],
+                      "description": "seconds between checks"
+                    },
+                    "connect_timeout": {
+                      "type": [
+                        "integer",
+                        "string"
+                      ],
+                      "description": "seconds to wait for one connection, and for `search_regex` to match on it"
+                    },
+                    "msg": {
+                      "type": "string",
+                      "description": "the error message when the wait times out"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Waits on the host for a port, a file or some time."
+            }
+          },
+          "required": [
+            "wait_for"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "notify": {
+              "$ref": "#/definitions/keyword_notify"
+            },
+            "register": {
+              "$ref": "#/definitions/keyword_register"
+            },
+            "loop": {
+              "$ref": "#/definitions/keyword_loop"
+            },
+            "loop_control": {
+              "$ref": "#/definitions/keyword_loop_control"
+            },
+            "changed_when": {
+              "$ref": "#/definitions/keyword_changed_when"
+            },
+            "failed_when": {
+              "$ref": "#/definitions/keyword_failed_when"
+            },
+            "until": {
+              "$ref": "#/definitions/keyword_until"
+            },
+            "retries": {
+              "$ref": "#/definitions/keyword_retries"
+            },
+            "delay": {
+              "$ref": "#/definitions/keyword_delay"
+            },
+            "listen": {
+              "$ref": "#/definitions/keyword_listen"
+            }
+          },
+          "required": [],
+          "additionalProperties": false,
+          "patternProperties": {
+            "^[a-z_][a-z0-9_]*\\.[a-z_][a-z0-9_]*$": {
+              "description": "a module of a package"
+            }
+          },
+          "minProperties": 1
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "delegate_to": {
+              "$ref": "#/definitions/keyword_delegate_to"
+            },
+            "run_once": {
+              "$ref": "#/definitions/keyword_run_once"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "secret": {
+              "$ref": "#/definitions/keyword_secret"
+            },
+            "ignore_errors": {
+              "$ref": "#/definitions/keyword_ignore_errors"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "block": {
+              "$ref": "#/definitions/keyword_block"
+            },
+            "rescue": {
+              "$ref": "#/definitions/keyword_rescue"
+            },
+            "always": {
+              "$ref": "#/definitions/keyword_always"
+            }
+          },
+          "required": [
+            "block"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "import_tasks": {
+              "type": "string",
+              "description": "the task file, relative to this file"
+            }
+          },
+          "required": [
+            "import_tasks"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "when": {
+              "$ref": "#/definitions/keyword_when"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "import_role": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string",
+                  "description": "the role"
+                }
+              },
+              "required": [
+                "name"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "required": [
+            "import_role"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    },
+    "play": {
+      "anyOf": [
+        {
+          "type": "object",
+          "properties": {
+            "name": {
+              "$ref": "#/definitions/keyword_name"
+            },
+            "hosts": {
+              "$ref": "#/definitions/keyword_hosts"
+            },
+            "vars": {
+              "$ref": "#/definitions/keyword_vars"
+            },
+            "vars_files": {
+              "$ref": "#/definitions/keyword_vars_files"
+            },
+            "roles": {
+              "$ref": "#/definitions/keyword_roles"
+            },
+            "pre_tasks": {
+              "$ref": "#/definitions/keyword_pre_tasks"
+            },
+            "tasks": {
+              "$ref": "#/definitions/keyword_tasks"
+            },
+            "post_tasks": {
+              "$ref": "#/definitions/keyword_post_tasks"
+            },
+            "handlers": {
+              "$ref": "#/definitions/keyword_handlers"
+            },
+            "become": {
+              "$ref": "#/definitions/keyword_become"
+            },
+            "become_user": {
+              "$ref": "#/definitions/keyword_become_user"
+            },
+            "become_method": {
+              "$ref": "#/definitions/keyword_become_method"
+            },
+            "environment": {
+              "$ref": "#/definitions/keyword_environment"
+            },
+            "serial": {
+              "$ref": "#/definitions/keyword_serial"
+            },
+            "any_errors_fatal": {
+              "$ref": "#/definitions/keyword_any_errors_fatal"
+            },
+            "tags": {
+              "$ref": "#/definitions/keyword_tags"
+            },
+            "check_mode": {
+              "$ref": "#/definitions/keyword_check_mode"
+            }
+          },
+          "required": [
+            "hosts"
+          ],
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "properties": {
+            "import_playbook": {
+              "type": "string",
+              "description": "a playbook to run here, relative to this one"
+            },
+            "name": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "import_playbook"
+          ],
+          "additionalProperties": false
+        }
+      ]
+    }
+  }
+}

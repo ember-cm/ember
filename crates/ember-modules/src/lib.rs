@@ -82,6 +82,41 @@ pub fn external_shape(fields: Vec<(String, Shape)>) -> Shape {
     Shape::map(common()).with(fields)
 }
 
+pub fn arguments(name: &str) -> Option<Vec<&'static str>> {
+    let fixed: &[&str] = match name {
+        command::NAME => command::ARGUMENTS,
+        command::SHELL => command::SHELL_ARGUMENTS,
+        file::NAME => file::ARGUMENTS,
+        copy::NAME => copy::COPY_ARGUMENTS,
+        copy::TEMPLATE => copy::TEMPLATE_ARGUMENTS,
+        systemd::NAME => systemd::ARGUMENTS,
+        apt::NAME => apt::ARGUMENTS,
+        inspect::STAT => inspect::STAT_ARGUMENTS,
+        inspect::SLURP => inspect::SLURP_ARGUMENTS,
+        inspect::FIND => inspect::FIND_ARGUMENTS,
+        system::SYSCTL => system::SYSCTL_ARGUMENTS,
+        system::TIMEZONE => system::TIMEZONE_ARGUMENTS,
+        system::HOSTNAME => system::HOSTNAME_ARGUMENTS,
+        reboot::NAME => reboot::ARGUMENTS,
+        fetch::NAME => fetch::ARGUMENTS,
+        unpack::NAME => unpack::ARGUMENTS,
+        accounts::USER => accounts::USER_ARGUMENTS,
+        accounts::GROUP => accounts::GROUP_ARGUMENTS,
+        accounts::AUTHORIZED_KEY => accounts::AUTHORIZED_KEY_ARGUMENTS,
+        block::NAME => block::ARGUMENTS,
+        lineinfile::NAME => lineinfile::ARGUMENTS,
+        substitute::NAME => substitute::ARGUMENTS,
+        ini::NAME => ini::ARGUMENTS,
+        deb822::NAME => return Some(deb822::arguments()),
+        wait::NAME => wait::ARGUMENTS,
+        sources::NAME => sources::ARGUMENTS,
+        web::NAME => web::ARGUMENTS,
+        mount::NAME => mount::ARGUMENTS,
+        _ => return None,
+    };
+    Some(fixed.to_vec())
+}
+
 pub fn shape(name: &str) -> Shape {
     if !AVAILABLE.contains(&name) {
         return Shape::Unknown;
@@ -136,6 +171,7 @@ pub fn shape(name: &str) -> Shape {
             ("path", Shape::Unknown),
             ("state", Shape::Unknown),
             ("cache_updated", Shape::Unknown),
+            ("changed_files", Shape::Unknown),
         ]),
         wait::NAME => fields.extend([
             ("elapsed", Shape::Unknown),
@@ -171,7 +207,6 @@ pub fn shape(name: &str) -> Shape {
             ]),
         )),
         fetch::NAME => fields.extend([
-            ("changed_files", Shape::Unknown),
             ("dest", Shape::Unknown),
             ("url", Shape::Unknown),
             ("checksum", Shape::Unknown),

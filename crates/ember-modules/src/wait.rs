@@ -14,6 +14,18 @@ use crate::textfile::{compile, pattern};
 use crate::{Outcome, map};
 
 pub const NAME: &str = "wait_for";
+pub const ARGUMENTS: &[&str] = &[
+    "host",
+    "port",
+    "path",
+    "state",
+    "search_regex",
+    "timeout",
+    "delay",
+    "sleep",
+    "connect_timeout",
+    "msg",
+];
 const READ_LIMIT: usize = 64 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -36,22 +48,7 @@ pub struct Args {
 }
 
 pub fn from_node(node: &Node) -> Result<Args, Error> {
-    let entries = fields(
-        NAME,
-        node,
-        &[
-            "host",
-            "port",
-            "path",
-            "state",
-            "search_regex",
-            "timeout",
-            "delay",
-            "sleep",
-            "connect_timeout",
-            "msg",
-        ],
-    )?;
+    let entries = fields(NAME, node, ARGUMENTS)?;
     let seconds = |key: &str, default: u64| match entries.get(key) {
         None => Ok(default),
         Some(found) => match found.value {

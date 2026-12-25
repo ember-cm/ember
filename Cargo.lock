@@ -916,6 +916,7 @@ dependencies = [
  "rcgen",
  "rustix",
  "rustls",
+ "serde_json",
  "sha2 0.11.0",
  "similar",
  "tempfile",

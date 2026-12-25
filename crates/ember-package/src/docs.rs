@@ -1,3 +1,6 @@
+use std::collections::BTreeMap;
+use std::sync::Arc;
+
 use ember_model::Value;
 
 use crate::capability::{Capabilities, Pattern};
@@ -80,7 +83,11 @@ fn cell(text: &str) -> String {
 }
 
 pub fn args_table(args: &[(String, Arg)]) -> String {
-    let mut out = String::from("| Argument | Type | Default | |\n|---|---|---|---|\n");
+    table("Argument", args)
+}
+
+fn table(label: &str, args: &[(String, Arg)]) -> String {
+    let mut out = format!("| {label} | Type | Default | |\n|---|---|---|---|\n");
     for (name, spec) in args {
         let default = match &spec.need {
             Need::Required => "required".to_owned(),
@@ -163,37 +170,42 @@ pub fn capabilities_table<'a>(all: impl IntoIterator<Item = &'a Capabilities>) -
     out
 }
 
-fn module<'a>(manifest: &'a Manifest, name: &str) -> Result<&'a Module, String> {
-    manifest
-        .modules
+type Modules = BTreeMap<String, Arc<Module>>;
+
+fn module<'a>(modules: &'a Modules, name: &str) -> Result<&'a Module, String> {
+    modules
         .get(name)
         .map(AsRef::as_ref)
-        .ok_or_else(|| {
-            format!("the README names module `{name}`, which `module.yml` does not declare")
-        })
+        .ok_or_else(|| format!("the page names module `{name}`, which is not declared"))
 }
 
-fn section(manifest: &Manifest, marker: &str) -> Result<String, String> {
+fn section(modules: &Modules, marker: &str) -> Result<(String, Option<String>), String> {
     let mut words = marker.split_whitespace();
     let what = words.next().unwrap_or_default();
     let target = words.next();
     match (what, target) {
-        ("args", Some(name)) => Ok(args_table(&module(manifest, name)?.args)),
-        ("result", Some(name)) => Ok(result_table(&module(manifest, name)?.result)),
-        ("capabilities", Some(name)) => {
-            Ok(capabilities_table([&module(manifest, name)?.capabilities]))
-        }
-        ("capabilities", None) => Ok(capabilities_table(
-            manifest.modules.values().map(|found| &found.capabilities),
+        ("args", Some(name)) => Ok((
+            args_table(&module(modules, name)?.args),
+            Some(name.to_owned()),
+        )),
+        ("keywords", Some(name)) => Ok((table("Keyword", &module(modules, name)?.args), None)),
+        ("result", Some(name)) => Ok((result_table(&module(modules, name)?.result), None)),
+        ("capabilities", Some(name)) => Ok((
+            capabilities_table([&module(modules, name)?.capabilities]),
+            None,
+        )),
+        ("capabilities", None) => Ok((
+            capabilities_table(modules.values().map(|found| &found.capabilities)),
+            None,
         )),
         _ => Err(format!("`{OPEN}{marker} -->` is not a section Ember knows")),
     }
 }
 
-pub fn update(readme: &str, manifest: &Manifest) -> Result<String, String> {
+pub fn fill(page: &str, modules: &Modules) -> Result<(String, Vec<String>), String> {
     let mut out = String::new();
-    let mut seen = Vec::new();
-    let mut lines = readme.lines();
+    let mut described = Vec::new();
+    let mut lines = page.lines();
     while let Some(line) = lines.next() {
         out.push_str(line);
         out.push('\n');
@@ -208,16 +220,21 @@ pub fn update(readme: &str, manifest: &Manifest) -> Result<String, String> {
         if !lines.any(|next| next.trim() == CLOSE) {
             return Err(format!("`{OPEN}{marker} -->` has no `{CLOSE}` after it"));
         }
-        out.push_str(&section(manifest, marker)?);
+        let (table, name) = section(modules, marker)?;
+        out.push_str(&table);
         out.push_str(CLOSE);
         out.push('\n');
-        seen.push(marker.to_owned());
+        described.extend(name);
     }
+    Ok((out, described))
+}
+
+pub fn update(readme: &str, manifest: &Manifest) -> Result<String, String> {
+    let (out, described) = fill(readme, &manifest.modules)?;
     for name in manifest.modules.keys() {
-        let wanted = format!("args {name}");
-        if !seen.contains(&wanted) {
+        if !described.contains(name) {
             return Err(format!(
-                "the README has no arguments of `{name}`: add `{OPEN}{wanted} -->` and `{CLOSE}` where they go"
+                "the README has no arguments of `{name}`: add `{OPEN}args {name} -->` and `{CLOSE}` where they go"
             ));
         }
     }

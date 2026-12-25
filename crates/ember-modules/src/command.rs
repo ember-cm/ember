@@ -41,8 +41,8 @@ pub fn with_environment(
         .map_err(|error| Error::new(node.origin.clone(), error.to_string()))
 }
 
-const ARGUMENTS: &[&str] = &["cmd", "argv", "chdir", "creates", "removes", "stdin"];
-const SHELL_ARGUMENTS: &[&str] = &["cmd", "chdir", "creates", "removes", "stdin", "executable"];
+pub const ARGUMENTS: &[&str] = &["cmd", "argv", "chdir", "creates", "removes", "stdin"];
+pub const SHELL_ARGUMENTS: &[&str] = &["cmd", "chdir", "creates", "removes", "stdin", "executable"];
 
 pub fn from_node(node: &Node) -> Result<Args, Error> {
     if let Value::Str(_) = &node.value {

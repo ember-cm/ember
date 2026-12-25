@@ -18,7 +18,7 @@ use crate::{Outcome, Stop, map};
 use ember_model::closest;
 
 pub const NAME: &str = "apt";
-const ARGUMENTS: &[&str] = &[
+pub const ARGUMENTS: &[&str] = &[
     "name",
     "state",
     "update_cache",

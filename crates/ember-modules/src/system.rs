@@ -14,8 +14,18 @@ use crate::file::Meta;
 use crate::{Outcome, map};
 
 pub const SYSCTL: &str = "sysctl";
+pub const SYSCTL_ARGUMENTS: &[&str] = &[
+    "name",
+    "value",
+    "state",
+    "sysctl_file",
+    "reload",
+    "sysctl_set",
+];
 pub const TIMEZONE: &str = "timezone";
+pub const TIMEZONE_ARGUMENTS: &[&str] = &["name"];
 pub const HOSTNAME: &str = "hostname";
+pub const HOSTNAME_ARGUMENTS: &[&str] = &["name"];
 const SYSCTL_FILE: &str = "/etc/sysctl.d/99-ember.conf";
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,18 +59,7 @@ fn flag(node: &Node, key: &str) -> Result<bool, Error> {
 }
 
 pub fn sysctl_args(node: &Node) -> Result<SysctlArgs, Error> {
-    let entries = fields(
-        SYSCTL,
-        node,
-        &[
-            "name",
-            "value",
-            "state",
-            "sysctl_file",
-            "reload",
-            "sysctl_set",
-        ],
-    )?;
+    let entries = fields(SYSCTL, node, SYSCTL_ARGUMENTS)?;
     let name_node = entries
         .get("name")
         .ok_or_else(|| Error::new(node.origin.clone(), "`sysctl` needs `name`"))?;
@@ -137,13 +136,12 @@ pub fn sysctl_args(node: &Node) -> Result<SysctlArgs, Error> {
 }
 
 pub fn timezone_args(node: &Node) -> Result<TimezoneArgs, Error> {
-    let entries = fields(TIMEZONE, node, &["name", "hwclock"])?;
-    if let Some(hwclock) = entries.get("hwclock") {
-        return Err(Error::new(
-            hwclock.origin.clone(),
-            "`hwclock` is not supported yet",
-        ));
-    }
+    crate::args::refuse(
+        TIMEZONE,
+        node,
+        &[("hwclock", "setting the hardware clock is not supported yet")],
+    )?;
+    let entries = fields(TIMEZONE, node, TIMEZONE_ARGUMENTS)?;
     let name_node = entries
         .get("name")
         .ok_or_else(|| Error::new(node.origin.clone(), "`timezone` needs `name`"))?;
@@ -166,13 +164,15 @@ pub fn timezone_args(node: &Node) -> Result<TimezoneArgs, Error> {
 }
 
 pub fn hostname_args(node: &Node) -> Result<HostnameArgs, Error> {
-    let entries = fields(HOSTNAME, node, &["name", "use"])?;
-    if let Some(strategy) = entries.get("use") {
-        return Err(Error::new(
-            strategy.origin.clone(),
-            "`use` is not needed: the name is written to /etc/hostname and the kernel",
-        ));
-    }
+    crate::args::refuse(
+        HOSTNAME,
+        node,
+        &[(
+            "use",
+            "it is not needed: the name is written to /etc/hostname and the kernel",
+        )],
+    )?;
+    let entries = fields(HOSTNAME, node, HOSTNAME_ARGUMENTS)?;
     let name_node = entries
         .get("name")
         .ok_or_else(|| Error::new(node.origin.clone(), "`hostname` needs `name`"))?;

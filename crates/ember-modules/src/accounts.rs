@@ -16,8 +16,32 @@ use crate::file::Meta;
 use crate::{Outcome, map};
 
 pub const USER: &str = "user";
+pub const USER_ARGUMENTS: &[&str] = &[
+    "name",
+    "state",
+    "system",
+    "uid",
+    "group",
+    "groups",
+    "append",
+    "shell",
+    "home",
+    "create_home",
+    "comment",
+    "password",
+    "remove",
+];
 pub const GROUP: &str = "group";
+pub const GROUP_ARGUMENTS: &[&str] = &["name", "state", "system", "gid"];
 pub const AUTHORIZED_KEY: &str = "authorized_key";
+pub const AUTHORIZED_KEY_ARGUMENTS: &[&str] = &[
+    "user",
+    "key",
+    "key_options",
+    "state",
+    "exclusive",
+    "manage_dir",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GroupArgs {
@@ -135,7 +159,7 @@ fn absolute(node: &Node, key: &str) -> Result<String, Error> {
 }
 
 pub fn group_args(node: &Node) -> Result<GroupArgs, Error> {
-    let entries = fields(GROUP, node, &["name", "state", "system", "gid"])?;
+    let entries = fields(GROUP, node, GROUP_ARGUMENTS)?;
     let name = entries
         .get("name")
         .ok_or_else(|| Error::new(node.origin.clone(), "`group` needs `name`"))?;
@@ -170,25 +194,7 @@ pub fn user_args(node: &Node) -> Result<UserArgs, Error> {
             }
         }
     }
-    let entries = fields(
-        USER,
-        node,
-        &[
-            "name",
-            "state",
-            "system",
-            "uid",
-            "group",
-            "groups",
-            "append",
-            "shell",
-            "home",
-            "create_home",
-            "comment",
-            "password",
-            "remove",
-        ],
-    )?;
+    let entries = fields(USER, node, USER_ARGUMENTS)?;
     let name = entries
         .get("name")
         .ok_or_else(|| Error::new(node.origin.clone(), "`user` needs `name`"))?;
@@ -273,18 +279,7 @@ pub fn user_args(node: &Node) -> Result<UserArgs, Error> {
 }
 
 pub fn key_args(node: &Node) -> Result<KeyArgs, Error> {
-    let entries = fields(
-        AUTHORIZED_KEY,
-        node,
-        &[
-            "user",
-            "key",
-            "key_options",
-            "state",
-            "exclusive",
-            "manage_dir",
-        ],
-    )?;
+    let entries = fields(AUTHORIZED_KEY, node, AUTHORIZED_KEY_ARGUMENTS)?;
     let user = entries
         .get("user")
         .ok_or_else(|| Error::new(node.origin.clone(), "`authorized_key` needs `user`"))?;

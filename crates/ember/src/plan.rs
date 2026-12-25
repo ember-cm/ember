@@ -1734,7 +1734,7 @@ pub const DEBUG: &str = "debug";
 pub const FAIL: &str = "fail";
 pub const PAUSE: &str = "pause";
 pub const ACTIONS: &[&str] = &[ASSERT, DEBUG, FAIL, PAUSE];
-const CONTROLLER: &[&str] = &[META, SET_FACT, INCLUDE_VARS, ASSERT, DEBUG, FAIL, PAUSE];
+pub const CONTROLLER: &[&str] = &[META, SET_FACT, INCLUDE_VARS, ASSERT, DEBUG, FAIL, PAUSE];
 
 fn role_of(origin: &Origin) -> Option<String> {
     let parts: Vec<&str> = Path::new(&*origin.file)

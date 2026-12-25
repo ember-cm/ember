@@ -87,10 +87,14 @@ fn words(node: &Node, key: &str) -> Result<Vec<String>, Error> {
     Ok(found)
 }
 
-pub fn from_node(node: &Node) -> Result<Args, Error> {
+pub fn arguments() -> Vec<&'static str> {
     let mut known = vec!["name", "filename", "signed_by", "state", "mode"];
     known.extend(LISTS.iter().chain(FLAGS).chain(VALUES).map(|(key, _)| *key));
-    let entries = fields(NAME, node, &known)?;
+    known
+}
+
+pub fn from_node(node: &Node) -> Result<Args, Error> {
+    let entries = fields(NAME, node, &arguments())?;
     let needed = |key: &str| {
         entries
             .get(key)

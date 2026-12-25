@@ -9,6 +9,21 @@ use crate::textfile::{Target, compile, joined, pattern, rewrite, template};
 use crate::{Outcome, Stop};
 
 pub const NAME: &str = "lineinfile";
+pub const ARGUMENTS: &[&str] = &[
+    "path",
+    "line",
+    "regexp",
+    "search_string",
+    "state",
+    "backrefs",
+    "insertafter",
+    "insertbefore",
+    "firstmatch",
+    "create",
+    "mode",
+    "owner",
+    "group",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Matcher {
@@ -68,25 +83,7 @@ pub fn from_node(node: &Node) -> Result<Args, Error> {
             }
         }
     }
-    let entries = fields(
-        NAME,
-        node,
-        &[
-            "path",
-            "line",
-            "regexp",
-            "search_string",
-            "state",
-            "backrefs",
-            "insertafter",
-            "insertbefore",
-            "firstmatch",
-            "create",
-            "mode",
-            "owner",
-            "group",
-        ],
-    )?;
+    let entries = fields(NAME, node, ARGUMENTS)?;
     let path_node = entries
         .get("path")
         .ok_or_else(|| Error::new(node.origin.clone(), format!("`{NAME}` needs `path`")))?;

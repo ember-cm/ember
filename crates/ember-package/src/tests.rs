@@ -478,7 +478,7 @@ modules:
         ),
         (
             "<!-- ember:args nope -->\n<!-- /ember -->\n",
-            "names module `nope`",
+            "names module `nope`, which is not declared",
         ),
         (
             "<!-- ember:table -->\n<!-- /ember -->\n",

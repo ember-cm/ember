@@ -9,6 +9,20 @@ use crate::textfile::{Target, joined, rewrite};
 use crate::{Outcome, Stop};
 
 pub const NAME: &str = "ini_file";
+pub const ARGUMENTS: &[&str] = &[
+    "path",
+    "section",
+    "option",
+    "value",
+    "state",
+    "exclusive",
+    "allow_no_value",
+    "no_extra_spaces",
+    "create",
+    "mode",
+    "owner",
+    "group",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Args {
@@ -85,24 +99,7 @@ pub fn from_node(node: &Node) -> Result<Args, Error> {
             }
         }
     }
-    let entries = fields(
-        NAME,
-        node,
-        &[
-            "path",
-            "section",
-            "option",
-            "value",
-            "state",
-            "exclusive",
-            "allow_no_value",
-            "no_extra_spaces",
-            "create",
-            "mode",
-            "owner",
-            "group",
-        ],
-    )?;
+    let entries = fields(NAME, node, ARGUMENTS)?;
     let path_node = entries
         .get("path")
         .ok_or_else(|| Error::new(node.origin.clone(), format!("`{NAME}` needs `path`")))?;

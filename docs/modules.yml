@@ -1,0 +1,473 @@
+command:
+  description: Runs a program on the host, without a shell.
+  args:
+    cmd: {type: str, optional: true, description: "the command line, split into words like a shell would, without expanding variables, globs or pipes"}
+    argv: {type: list, of: str, optional: true, description: "the program and its arguments as a list, instead of `cmd`"}
+    chdir: {type: path, optional: true, description: the directory to run in}
+    creates: {type: path, optional: true, description: skip the task when this path exists}
+    removes: {type: path, optional: true, description: skip the task when this path does not exist}
+    stdin: {type: str, optional: true, description: text to pass on standard input}
+  result:
+    rc: {type: int, description: the exit code}
+    stdout: {type: str, description: the standard output}
+    stderr: {type: str, description: the standard error}
+    stdout_lines: {type: list, of: str, description: "`stdout` split into lines"}
+    stderr_lines: {type: list, of: str, description: "`stderr` split into lines"}
+    stdout_truncated: {type: bool, description: whether `stdout` was cut short because it was too long}
+    stderr_truncated: {type: bool, description: whether `stderr` was cut short because it was too long}
+shell:
+  description: Runs a script with a shell on the host.
+  args:
+    cmd: {type: str, description: the script}
+    executable: {type: path, optional: true, description: "the shell, as an absolute path; `/bin/sh` when left out"}
+    chdir: {type: path, optional: true, description: the directory to run in}
+    creates: {type: path, optional: true, description: skip the task when this path exists}
+    removes: {type: path, optional: true, description: skip the task when this path does not exist}
+    stdin: {type: str, optional: true, description: text to pass on standard input}
+  result:
+    rc: {type: int, description: the exit code}
+    stdout: {type: str, description: the standard output}
+    stderr: {type: str, description: the standard error}
+    stdout_lines: {type: list, of: str, description: "`stdout` split into lines"}
+    stderr_lines: {type: list, of: str, description: "`stderr` split into lines"}
+    stdout_truncated: {type: bool, description: whether `stdout` was cut short because it was too long}
+    stderr_truncated: {type: bool, description: whether `stderr` was cut short because it was too long}
+file:
+  description: "Sets the type, owner, group and mode of a file, directory or link."
+  args:
+    path: {type: path, description: the absolute path to manage}
+    state: {type: enum, values: [file, directory, link, touch, absent], default: file, description: "`file` changes an existing file only, `directory` creates it with any missing parents, `link` makes a symbolic link, `touch` creates an empty file or updates its times, `absent` removes it and anything inside"}
+    mode: {type: str, optional: true, description: "the permissions as quoted octal text, such as `'0644'`; not allowed for a link"}
+    owner: {type: any, optional: true, description: "the owning user, as a name or a numeric id"}
+    group: {type: any, optional: true, description: "the owning group, as a name or a numeric id"}
+    src: {type: path, optional: true, description: "the path the link points to, absolute or relative to the link's directory; required when `state` is `link`"}
+    force: {type: bool, default: false, description: "with `state: link`, create the link when its target does not exist and replace a file or an empty directory at `path`"}
+  result:
+    path: {type: path, description: the path}
+    state: {type: str, description: "the state it is in now: `file`, `directory`, `link` or `absent`; `touch` reports `file`"}
+copy:
+  description: Writes a file from the controller or from given text to the host.
+  args:
+    dest: {type: path, description: "the absolute path of the file to write, not a directory"}
+    src: {type: path, optional: true, description: "the file on the controller to copy; a relative path is looked up in `files/` next to the role or task file, then in the playbook's directory; give `src` or `content`"}
+    content: {type: str, optional: true, description: "the text to write, instead of `src`"}
+    mode: {type: str, optional: true, description: "the permissions as quoted octal text, such as `'0644'`; an existing file keeps its mode and a new one gets `0644` when left out"}
+    owner: {type: any, optional: true, description: "the owning user, as a name or a numeric id"}
+    group: {type: any, optional: true, description: "the owning group, as a name or a numeric id"}
+    force: {type: bool, default: true, description: "replace an existing file whose content differs; with `false` only a missing file is written"}
+    validate: {type: str, optional: true, description: "a command that checks the new file before it replaces the old one; `%s` becomes the path of the new file and it runs without a shell"}
+  result:
+    dest: {type: path, description: the path of the file}
+    checksum: {type: str, description: the SHA-256 checksum of the content}
+    size: {type: int, description: the size of the content in bytes}
+template:
+  description: Renders a template on the controller and writes the result to the host.
+  args:
+    dest: {type: path, description: "the absolute path of the file to write, not a directory"}
+    src: {type: path, description: "the template on the controller; a relative path is looked up in `templates/` next to the role or task file, then in the playbook's directory"}
+    mode: {type: str, optional: true, description: "the permissions as quoted octal text, such as `'0644'`; an existing file keeps its mode and a new one gets `0644` when left out"}
+    owner: {type: any, optional: true, description: "the owning user, as a name or a numeric id"}
+    group: {type: any, optional: true, description: "the owning group, as a name or a numeric id"}
+    force: {type: bool, default: true, description: "replace an existing file whose content differs; with `false` only a missing file is written"}
+    validate: {type: str, optional: true, description: "a command that checks the new file before it replaces the old one; `%s` becomes the path of the new file and it runs without a shell"}
+  result:
+    dest: {type: path, description: the path of the file}
+    checksum: {type: str, description: the SHA-256 checksum of the rendered content}
+    size: {type: int, description: the size of the rendered content in bytes}
+stat:
+  description: "Reads the type, owner, mode and size of a path on the host."
+  args:
+    path: {type: path, description: the absolute path to look at}
+    follow: {type: bool, default: false, description: "follow a symbolic link and describe its target instead of the link"}
+    get_checksum: {type: bool, default: false, description: add the SHA-256 checksum of a regular file}
+    checksum_algorithm: {type: enum, values: [sha256], default: sha256, description: the checksum algorithm}
+  result:
+    stat:
+      type: map
+      description: "what was found; only `exists` and `path` when the path does not exist"
+      fields:
+        exists: {type: bool, description: whether the path exists}
+        path: {type: path, description: the path}
+        isdir: {type: bool, description: whether it is a directory}
+        isreg: {type: bool, description: whether it is a regular file}
+        islnk: {type: bool, description: whether it is a symbolic link}
+        mode: {type: str, description: "the permissions as four octal digits, such as `0644`"}
+        uid: {type: int, description: the numeric id of the owner}
+        gid: {type: int, description: the numeric id of the group}
+        owner: {type: str, description: the name of the owner}
+        group: {type: str, description: the name of the group}
+        size: {type: int, description: the size in bytes}
+        mtime: {type: float, description: "the time of the last change of the content, in seconds since 1970"}
+        lnk_target: {type: str, description: "where a link points, as written in the link; only for a link"}
+        lnk_source: {type: path, description: "the absolute path a link resolves to; only for a link"}
+        checksum: {type: str, description: "the SHA-256 checksum; only for a regular file with `get_checksum: true`"}
+slurp:
+  description: Reads a file from the host and returns its content as base64.
+  args:
+    src: {type: path, optional: true, description: "the absolute path of the file; `src` or `path` is required"}
+    path: {type: path, optional: true, description: "another name for `src`"}
+  result:
+    content: {type: str, description: "the content, encoded as base64"}
+    encoding: {type: str, description: "always `base64`"}
+    source: {type: path, description: the path that was read}
+find:
+  description: Lists files in directories on the host that match name patterns.
+  args:
+    paths: {type: list, of: path, description: "the absolute directories to search; one text with paths separated by commas works too"}
+    patterns: {type: list, of: str, optional: true, description: "glob patterns for the file name, such as `*.conf`; a name has to match one of them; all names when left out; one text separated by commas works too"}
+    excludes: {type: list, of: str, optional: true, description: "glob patterns for names to leave out; one text separated by commas works too"}
+    file_type: {type: enum, values: [file, directory, link, any], default: file, description: the type of entry to list}
+    recurse: {type: bool, default: false, description: "search subdirectories too, without following links"}
+    hidden: {type: bool, default: false, description: "include names that start with a dot and search hidden directories"}
+  result:
+    files:
+      type: list
+      description: "the matching entries, sorted by path"
+      of:
+        type: map
+        fields:
+          path: {type: path, description: the full path}
+          mode: {type: str, description: "the permissions as four octal digits, such as `0644`"}
+          isdir: {type: bool, description: whether it is a directory}
+          isreg: {type: bool, description: whether it is a regular file}
+          islnk: {type: bool, description: whether it is a symbolic link}
+          size: {type: int, description: the size in bytes}
+          mtime: {type: float, description: "the time of the last change of the content, in seconds since 1970"}
+          uid: {type: int, description: the numeric id of the owner}
+          gid: {type: int, description: the numeric id of the group}
+    matched: {type: int, description: "the number of entries in `files`"}
+    examined: {type: int, description: "the number of entries looked at, hidden ones included"}
+lineinfile:
+  description: "Makes sure a line is in a text file, or is not."
+  args:
+    path: {type: path, description: the absolute path of the file}
+    line: {type: str, optional: true, description: "the line to write; required when `state` is `present`"}
+    regexp: {type: str, optional: true, description: "a regular expression for the line to replace, or with `state: absent` the lines to remove"}
+    search_string: {type: str, optional: true, description: "text the line to replace contains, instead of `regexp`"}
+    state: {type: enum, values: [present, absent], default: present, description: "`present` adds or replaces the line, `absent` removes every line that matches"}
+    backrefs: {type: bool, default: false, description: "expand `\\1` or `\\g<name>` in `line` from the groups of `regexp`, and change nothing when no line matches"}
+    insertafter: {type: str, optional: true, description: "a regular expression for the line to add the new line after, or `EOF`; at the end of the file when nothing matches"}
+    insertbefore: {type: str, optional: true, description: "a regular expression for the line to add the new line before, or `BOF` for the start of the file"}
+    firstmatch: {type: bool, default: false, description: "use the first line that matches `regexp`, `search_string`, `insertafter` or `insertbefore` instead of the last"}
+    create: {type: bool, default: false, description: create the file when it does not exist}
+    mode: {type: str, optional: true, description: "the permissions as quoted octal text, such as `'0644'`"}
+    owner: {type: any, optional: true, description: "the owning user, as a name or a numeric id"}
+    group: {type: any, optional: true, description: "the owning group, as a name or a numeric id"}
+  result:
+    path: {type: path, description: the path of the file}
+blockinfile:
+  description: Keeps a block of lines between two marker lines in a text file.
+  args:
+    path: {type: path, description: the absolute path of the file}
+    block: {type: str, optional: true, description: "the lines to put between the markers; required when `state` is `present`"}
+    marker: {type: str, default: "# {mark} EMBER MANAGED BLOCK", description: "the marker line; `{mark}` becomes `marker_begin` or `marker_end`"}
+    marker_begin: {type: str, default: BEGIN, description: "what `{mark}` becomes in the first marker"}
+    marker_end: {type: str, default: END, description: "what `{mark}` becomes in the last marker"}
+    state: {type: enum, values: [present, absent], default: present, description: "`present` adds or updates the block, `absent` removes it with its markers"}
+    create: {type: bool, default: false, description: create the file when it does not exist}
+    insertafter: {type: enum, values: [EOF], optional: true, description: "add a new block at the end of the file, which is also what happens when neither this nor `insertbefore` is given"}
+    insertbefore: {type: enum, values: [BOF], optional: true, description: add a new block at the start of the file}
+    mode: {type: str, optional: true, description: "the permissions as quoted octal text, such as `'0644'`"}
+    owner: {type: any, optional: true, description: "the owning user, as a name or a numeric id"}
+    group: {type: any, optional: true, description: "the owning group, as a name or a numeric id"}
+  result:
+    path: {type: path, description: the path of the file}
+replace:
+  description: Replaces every match of a regular expression in a text file.
+  args:
+    path: {type: path, description: "the absolute path of the file, which must exist"}
+    regexp: {type: str, description: "the regular expression; `^` and `$` match at each line"}
+    replace: {type: str, optional: true, description: "the replacement, with `\\1` or `\\g<name>` for groups; matches are removed when left out"}
+    after: {type: str, optional: true, description: "a regular expression; only text after its first match is changed"}
+    before: {type: str, optional: true, description: "a regular expression; only text before its match is changed: the first one after `after`, or the last one in the file"}
+    mode: {type: str, optional: true, description: "the permissions as quoted octal text, such as `'0644'`"}
+    owner: {type: any, optional: true, description: "the owning user, as a name or a numeric id"}
+    group: {type: any, optional: true, description: "the owning group, as a name or a numeric id"}
+  result:
+    path: {type: path, description: the path of the file}
+ini_file:
+  description: Sets or removes an option or a section in an INI file.
+  args:
+    path: {type: path, description: the absolute path of the file}
+    section: {type: str, optional: true, description: "the section name without brackets; options before the first section when left out"}
+    option: {type: str, optional: true, description: "the option name; the whole section when left out"}
+    value: {type: any, optional: true, description: "the value as text, a number or a bool; required when `option` is set and `state` is `present`, unless `allow_no_value` is true"}
+    state: {type: enum, values: [present, absent], default: present, description: "`present` sets the option or adds the section, `absent` removes it"}
+    exclusive: {type: bool, default: true, description: "remove other lines that set the same option in the section"}
+    allow_no_value: {type: bool, default: false, description: "allow an option without `value`, written as its bare name"}
+    no_extra_spaces: {type: bool, default: false, description: "write `option=value` instead of `option = value`"}
+    create: {type: bool, default: true, description: create the file when it does not exist}
+    mode: {type: str, optional: true, description: "the permissions as quoted octal text, such as `'0644'`"}
+    owner: {type: any, optional: true, description: "the owning user, as a name or a numeric id"}
+    group: {type: any, optional: true, description: "the owning group, as a name or a numeric id"}
+  result:
+    path: {type: path, description: the path of the file}
+apt:
+  description: "Installs, upgrades and removes Debian packages with apt-get."
+  args:
+    name: {type: any, optional: true, description: "a package name or a list of them; `name=version` pins a version and `name:arch` picks an architecture"}
+    state: {type: enum, values: [present, absent, latest], default: present, description: "`latest` also upgrades packages that are installed already"}
+    update_cache: {type: bool, default: false, description: update the package lists first}
+    cache_valid_time: {type: int, optional: true, description: "with `update_cache`, skip the update when the package lists are younger than this many seconds"}
+    deb: {type: str, optional: true, description: "a `.deb` file to install, as an absolute path on the host or an https URL; installed unless that version is installed already"}
+    upgrade: {type: any, optional: true, description: "true or `safe` runs `apt-get upgrade`, `full` runs `apt-get dist-upgrade`, false or `no` does neither"}
+    autoremove: {type: bool, default: false, description: remove packages that were installed as dependencies and are no longer needed}
+    autoclean: {type: bool, default: false, description: "remove downloaded package files that can no longer be downloaded; never counts as a change"}
+    purge: {type: bool, default: false, description: "remove configuration files too, with `state: absent` or `autoremove`"}
+    install_recommends: {type: bool, optional: true, description: "whether to install recommended packages; the apt configuration decides when left out"}
+    dpkg_options: {type: str, default: "force-confdef,force-confold", description: "dpkg `force-` options, separated by commas"}
+  result:
+    cache_updated: {type: bool, description: whether the package lists were updated}
+apt_repository:
+  description: Adds or removes a one-line apt source in /etc/apt/sources.list.d.
+  args:
+    repo: {type: str, description: "the source line, such as `deb [signed-by=/usr/share/keyrings/app.gpg] https://example.org/debian bookworm main`"}
+    filename: {type: str, optional: true, description: "the file name in `/etc/apt/sources.list.d`, without `.list`; derived from the repository URL when left out"}
+    state: {type: enum, values: [present, absent], default: present, description: "`absent` removes the line from every source list file"}
+    update_cache: {type: bool, default: true, description: update the package lists when a file changed}
+    mode: {type: str, default: "0644", description: "the mode of the file, in octal"}
+  result:
+    repo: {type: str, description: the source line with its spaces normalized}
+    path: {type: path, description: "the file that holds the line; another file when the line was found there already"}
+    state: {type: str, description: "`present` or `absent`"}
+    cache_updated: {type: bool, description: whether the package lists were updated}
+    changed_files: {type: int, description: how many source list files were written or removed}
+deb822_repository:
+  description: "Writes or removes an apt source in the deb822 `.sources` format, with its signing key."
+  args:
+    name: {type: str, description: "the name of the repository, written as `X-Repolib-Name`"}
+    filename: {type: str, optional: true, description: "the file name in `/etc/apt/sources.list.d`, without `.sources`; `name` with other characters than letters, digits, `_`, `-` and `.` replaced by `_` when left out"}
+    signed_by: {type: str, optional: true, description: "the signing key: an https URL to download it from, an absolute path to a keyring on the host, or a PGP key block to embed"}
+    state: {type: enum, values: [present, absent], default: present, description: "`absent` removes the `.sources` file and a downloaded key"}
+    mode: {type: str, default: "0644", description: "the mode of the `.sources` file, in octal"}
+    types: {type: any, default: deb, description: "`deb`, `deb-src` or a list of both"}
+    uris: {type: any, optional: true, description: "a URI or a list of them; required when state is present"}
+    suites: {type: any, optional: true, description: "a suite or a list of them; required when state is present"}
+    components: {type: any, optional: true, description: "a component or a list of them; required when state is present, unless every suite is a path ending in `/`"}
+    architectures: {type: any, optional: true, description: an architecture or a list of them}
+    languages: {type: any, optional: true, description: a language or a list of them}
+    targets: {type: any, optional: true, description: a download target or a list of them}
+    pdiffs: {type: bool, optional: true, description: "written as `PDiffs`"}
+    by_hash: {type: bool, optional: true, description: "written as `By-Hash`"}
+    allow_insecure: {type: bool, optional: true, description: "written as `Allow-Insecure`"}
+    allow_weak: {type: bool, optional: true, description: "written as `Allow-Weak`"}
+    allow_downgrade_to_insecure: {type: bool, optional: true, description: "written as `Allow-Downgrade-To-Insecure`"}
+    trusted: {type: bool, optional: true, description: "written as `Trusted`"}
+    check_valid_until: {type: bool, optional: true, description: "written as `Check-Valid-Until`"}
+    check_date: {type: bool, optional: true, description: "written as `Check-Date`"}
+    enabled: {type: bool, optional: true, description: "written as `Enabled`"}
+    date_max_future: {type: int, optional: true, description: "seconds, written as `Date-Max-Future`"}
+    inrelease_path: {type: str, optional: true, description: "written as `InRelease-Path`"}
+  result:
+    dest: {type: path, description: "the `.sources` file"}
+    repo: {type: str, description: "the content of the `.sources` file; empty when state is absent"}
+    key_filename: {type: path, description: "the downloaded key, when `signed_by` is a URL; null otherwise"}
+    state: {type: str, description: "`present` or `absent`"}
+systemd:
+  description: "Starts, stops, restarts and enables systemd units."
+  args:
+    name: {type: str, optional: true, description: "the unit, such as `nginx` or `backup.timer`; required with `state` or `enabled`"}
+    state: {type: enum, values: [started, stopped, restarted, reloaded], optional: true, description: "`restarted` always restarts; `reloaded` starts a unit that is not running"}
+    enabled: {type: bool, optional: true, description: whether the unit starts at boot}
+    daemon_reload: {type: bool, default: false, description: "reload systemd's unit files first; this alone does not count as a change"}
+  result:
+    name: {type: str, description: "the unit; missing when no `name` was given"}
+    active: {type: bool, description: whether the unit is running after the task}
+    enabled: {type: bool, description: "whether the unit is enabled; true for static units and others that cannot be enabled"}
+user:
+  description: "Creates, changes and removes local user accounts."
+  args:
+    name: {type: str, description: the account name}
+    state: {type: enum, values: [present, absent], default: present, description: whether the account exists}
+    system: {type: bool, default: false, description: create a system account; only applies when the account is created}
+    uid: {type: int, optional: true, description: the user id}
+    group: {type: str, optional: true, description: "the primary group, which must exist"}
+    groups: {type: any, optional: true, description: "supplementary groups, as a list or as text separated by commas; they must exist, and without `append` the user leaves groups not listed"}
+    append: {type: bool, default: false, description: "add the user to `groups` and keep its other groups"}
+    shell: {type: path, optional: true, description: "the login shell, as an absolute path"}
+    home: {type: path, optional: true, description: "the home directory, as an absolute path; when it changes, existing files are not moved"}
+    create_home: {type: bool, default: true, description: create the home directory when the account is created}
+    comment: {type: str, optional: true, description: the full name or description of the account}
+    password: {type: str, optional: true, description: "the password as a crypt hash from a secret value, or `!` or `*` for no password login; set whenever it differs"}
+    remove: {type: bool, default: false, description: "with `state: absent`, remove the home directory and mail spool too"}
+  result:
+    name: {type: str, description: the account name}
+    uid: {type: int, description: the user id}
+    home: {type: path, description: the home directory}
+    shell: {type: path, description: the login shell}
+    state: {type: str, description: "`present` or `absent`"}
+group:
+  description: "Creates, changes and removes local groups."
+  args:
+    name: {type: str, description: the group name}
+    state: {type: enum, values: [present, absent], default: present, description: whether the group exists}
+    system: {type: bool, default: false, description: create a system group; only applies when the group is created}
+    gid: {type: int, optional: true, description: the group id}
+  result:
+    name: {type: str, description: the group name}
+    gid: {type: int, description: "the group id; null when the group does not exist"}
+    state: {type: str, description: "`present` or `absent`"}
+authorized_key:
+  description: Adds or removes SSH public keys in a user's authorized_keys file.
+  args:
+    user: {type: str, description: "the account whose `~/.ssh/authorized_keys` is managed; it must exist"}
+    key: {type: str, description: "one or more public keys, one per line; blank lines and `#` comments are ignored"}
+    key_options: {type: str, optional: true, description: "options to put before each key, such as `from=\"192.0.2.0/24\"`; they replace options written in `key`"}
+    state: {type: enum, values: [present, absent], default: present, description: "`absent` removes the given keys"}
+    exclusive: {type: bool, default: false, description: "remove every key that is not in `key`"}
+    manage_dir: {type: bool, default: true, description: "create `~/.ssh` with mode 0700 when it is missing"}
+  result:
+    user: {type: str, description: the account}
+    path: {type: path, description: "the `authorized_keys` file"}
+sysctl:
+  description: Sets a kernel parameter in a sysctl file and in the running kernel.
+  args:
+    name: {type: str, description: "the setting, such as `vm.swappiness`; `/` is read as `.`"}
+    value: {type: any, optional: true, description: "the value, as text or a number; required when state is present"}
+    state: {type: enum, values: [present, absent], default: present, description: "`absent` removes the setting from the file and leaves the running value alone"}
+    sysctl_file: {type: path, default: /etc/sysctl.d/99-ember.conf, description: the file to write the setting to}
+    reload: {type: bool, default: true, description: apply the value to the running kernel when the file changed}
+    sysctl_set: {type: bool, default: false, description: apply the value to the running kernel even when the file did not change}
+  result:
+    name: {type: str, description: "the setting, with `/` read as `.`"}
+timezone:
+  description: Sets the system timezone.
+  args:
+    name: {type: str, description: "the timezone, such as `Europe/Berlin` or `UTC`; it must exist under `/usr/share/zoneinfo`"}
+  result:
+    name: {type: str, description: the timezone}
+hostname:
+  description: "Sets the host name, both in /etc/hostname and in the running kernel."
+  args:
+    name: {type: str, description: "the host name: letters, digits and `-` in labels separated by `.`, at most 64 characters"}
+  result:
+    name: {type: str, description: the host name}
+mount:
+  description: Manages a file system entry in /etc/fstab and mounts or unmounts it.
+  args:
+    path: {type: path, description: "the mount point, as an absolute path without spaces"}
+    src: {type: str, optional: true, description: "the device or share, such as `UUID=…`, `/dev/sdb1` or `nfs.example.org:/export`; required when state is mounted or present"}
+    fstype: {type: str, optional: true, description: "the file system type, such as `ext4` or `nfs`; required when state is mounted or present"}
+    opts: {type: str, default: defaults, description: "mount options, separated by commas"}
+    dump: {type: int, default: 0, description: "the dump field of the entry"}
+    passno: {type: int, default: 0, description: "the fsck pass number; 0 skips the check"}
+    state: {type: enum, values: [mounted, present, unmounted, absent], description: "`mounted` writes the entry and mounts it, `present` only writes the entry, `unmounted` unmounts and keeps the entry, `absent` unmounts and removes the entry"}
+    fstab: {type: path, default: /etc/fstab, description: the file that holds the entries}
+  result:
+    path: {type: path, description: the mount point}
+    fstab: {type: path, description: the file that holds the entries}
+reboot:
+  description: Reboots the host and waits until it is back.
+  args:
+    pre_reboot_delay: {type: int, default: 0, description: "seconds to wait before rebooting; at least 1"}
+    post_reboot_delay: {type: int, default: 0, description: seconds to wait after the host is back}
+    reboot_timeout: {type: int, default: 600, description: seconds to wait for the host to come back}
+  result:
+    rebooted: {type: bool, description: whether the host was rebooted}
+    elapsed: {type: int, description: "seconds from the reboot until the host was back, including `post_reboot_delay`"}
+get_url:
+  description: Downloads a file over http or https to the host.
+  args:
+    url: {type: str, description: the http or https address to download}
+    dest: {type: path, description: "the file to write, as an absolute path; its directory must exist"}
+    checksum: {type: str, optional: true, description: "`sha256:<hex>`, or `sha256:` followed by the https URL of a checksum file"}
+    force: {type: bool, default: false, description: "download again when `dest` exists and no `checksum` is given"}
+    mode: {type: str, optional: true, description: "the file mode in octal, quoted, such as `'0644'`; a new file gets `0644`"}
+    owner: {type: any, optional: true, description: "the user to own the file, as a name or a number"}
+    group: {type: any, optional: true, description: "the group to own the file, as a name or a number"}
+    timeout: {type: int, default: 30, description: "seconds to wait for the server to connect and answer, from 1 to 3600"}
+    ca_path: {type: path, optional: true, description: "a PEM file of CA certificates to trust instead of the host's"}
+  result:
+    dest: {type: path, description: the file written}
+    url: {type: str, description: "the address downloaded, or `the secret URL` when it is a secret"}
+    checksum: {type: str, description: "the sha256 of the file, when it was downloaded or compared"}
+    size: {type: int, description: the size of the file in bytes}
+unarchive:
+  description: Unpacks a tar archive into a directory on the host.
+  args:
+    src: {type: str, description: "the archive: a file on the controller, a path on the host with `remote_src`, or an http or https URL"}
+    dest: {type: path, description: "the directory to unpack into, as an absolute path; it must exist"}
+    remote_src: {type: bool, default: false, description: "`src` is an absolute path on the host, not a file on the controller"}
+    creates: {type: path, optional: true, description: skip the task when this absolute path exists}
+    strip_components: {type: int, default: 0, description: "how many leading directories to drop from each entry, from 0 to 16"}
+    owner: {type: str, optional: true, description: "the user to own every unpacked entry, as a name or a quoted number"}
+    group: {type: str, optional: true, description: "the group to own every unpacked entry, as a name or a quoted number"}
+    checksum: {type: str, optional: true, description: "for a URL: `sha256:<hex>`, or `sha256:` followed by the https URL of a checksum file"}
+    timeout: {type: int, default: 30, description: "for a URL: seconds to wait for the server to connect and answer, from 1 to 3600"}
+    ca_path: {type: path, optional: true, description: "for a URL: a PEM file of CA certificates to trust instead of the host's"}
+  result:
+    dest: {type: path, description: the directory unpacked into}
+    src: {type: str, description: "the archive, as a URL or a path; `the secret URL` when it is a secret"}
+    entries: {type: int, description: "the number of entries in the archive, after `strip_components`"}
+    unpacked: {type: int, description: "the number of entries written, or that would be written in check mode"}
+uri:
+  description: Sends an HTTP request from the host and checks the answer.
+  args:
+    url: {type: str, description: the http or https address}
+    method: {type: enum, values: [GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS], default: GET, description: "the request method, in any case"}
+    headers: {type: map, of: str, optional: true, description: request headers by name}
+    body: {type: any, optional: true, description: "the request body: text, or data to encode with `body_format`"}
+    body_format: {type: enum, values: [raw, json, form-urlencoded], default: raw, description: "how `body` is sent; `json` and `form-urlencoded` also set `Content-Type` unless `headers` has one"}
+    status_code: {type: any, default: 200, description: "a status, or a list of statuses, that count as success"}
+    return_content: {type: bool, default: false, description: "put the body of the answer in `content`"}
+    timeout: {type: int, default: 30, description: "seconds to wait for the server to connect and answer, from 1 to 3600"}
+    unix_socket: {type: path, optional: true, description: "a Unix socket to send the request through; `url` must then start with `http://`"}
+    ca_path: {type: path, optional: true, description: "a PEM file of CA certificates to trust instead of the host's"}
+  result:
+    status: {type: int, description: "the HTTP status, or -1 when there was no answer"}
+    url: {type: str, description: "the address that answered, after redirects"}
+    content_type: {type: str, description: "the `Content-Type` of the answer"}
+    content_length: {type: int, description: the size of the body in bytes}
+    json: {type: any, description: "the body as data, when the answer is JSON"}
+    content: {type: str, description: "the body as text, with `return_content` or when the status is not expected"}
+wait_for:
+  description: Waits on the host for a port, a file or some time.
+  args:
+    host: {type: str, default: 127.0.0.1, description: "the address to connect to with `port`, as seen from the host"}
+    port: {type: int, optional: true, description: a TCP port to wait for}
+    path: {type: path, optional: true, description: "an absolute path to wait for, instead of `port`"}
+    state: {type: enum, values: [started, stopped, present, absent], default: started, description: "`started` and `present` wait for the port to open or the path to exist; `stopped` and `absent` for the opposite"}
+    search_regex: {type: str, optional: true, description: "a regular expression to wait for in what the port sends or in the file"}
+    timeout: {type: int, default: 300, description: "seconds to wait before failing; without `port` and `path`, seconds to sleep"}
+    delay: {type: int, default: 0, description: seconds to wait before the first check}
+    sleep: {type: int, default: 1, description: seconds between checks}
+    connect_timeout: {type: int, default: 5, description: "seconds to wait for one connection, and for `search_regex` to match on it"}
+    msg: {type: str, optional: true, description: the error message when the wait times out}
+  result:
+    elapsed: {type: int, description: "seconds spent waiting, not counting `delay`"}
+    state: {type: str, description: "`started` or `stopped`"}
+    match_groups: {type: list, of: str, description: "the groups captured by `search_regex`"}
+    port: {type: int, description: "the port waited for, with `port`"}
+    path: {type: path, description: "the path waited for, with `path`"}
+set_fact:
+  description: Sets variables for each host, on the controller.
+include_vars:
+  description: Sets variables for each host from a YAML file, on the controller.
+  args:
+    file: {type: path, description: "the YAML file, beside the task file or in the role's `vars` directory"}
+    name: {type: str, optional: true, description: "put all the variables in one map under this name"}
+assert:
+  description: Fails the host when a condition is false.
+  args:
+    that: {type: any, description: "a condition, or a list of conditions, written without `{{ }}`"}
+    fail_msg: {type: str, optional: true, description: the message when a condition is false}
+    msg: {type: str, optional: true, description: "the same as `fail_msg`; give only one of them"}
+    success_msg: {type: str, optional: true, description: the message to show when every condition holds}
+debug:
+  description: Shows a message or a value for each host.
+  args:
+    msg: {type: any, optional: true, description: the text or value to show}
+    var: {type: str, optional: true, description: "a variable or an expression to show, written without `{{ }}`"}
+fail:
+  description: Fails the host with a message.
+  args:
+    msg: {type: str, optional: true, description: "the message; `the task fails on purpose` when left out"}
+pause:
+  description: Waits for a number of seconds or minutes.
+  args:
+    seconds: {type: int, optional: true, description: "how many seconds to wait, at most one day"}
+    minutes: {type: int, optional: true, description: "how many minutes to wait, instead of `seconds`, at most one day"}
+  result:
+    elapsed: {type: int, description: the seconds waited}
+meta:
+  description: Ends the play, ends it for a host, or runs notified handlers.

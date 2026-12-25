@@ -15,6 +15,7 @@ use crate::file::Meta;
 use crate::{Outcome, map};
 
 pub const NAME: &str = "apt_repository";
+pub const ARGUMENTS: &[&str] = &["repo", "filename", "state", "update_cache", "mode"];
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Args {
@@ -82,11 +83,7 @@ pub fn from_node(node: &Node) -> Result<Args, Error> {
             }
         }
     }
-    let entries = fields(
-        NAME,
-        node,
-        &["repo", "filename", "state", "update_cache", "mode"],
-    )?;
+    let entries = fields(NAME, node, ARGUMENTS)?;
     let repo_node = entries
         .get("repo")
         .ok_or_else(|| Error::new(node.origin.clone(), format!("`{NAME}` needs `repo`")))?;

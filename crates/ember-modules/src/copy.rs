@@ -20,10 +20,11 @@ pub const INLINE: usize = 32 * 1024;
 pub const LARGEST: usize = 900 * 1024;
 const BEFORE: u64 = 256 * 1024;
 const NEW_MODE: u32 = 0o644;
-const COPY_ARGUMENTS: &[&str] = &[
+pub const COPY_ARGUMENTS: &[&str] = &[
     "dest", "src", "content", "mode", "owner", "group", "force", "validate",
 ];
-const TEMPLATE_ARGUMENTS: &[&str] = &["dest", "src", "mode", "owner", "group", "force", "validate"];
+pub const TEMPLATE_ARGUMENTS: &[&str] =
+    &["dest", "src", "mode", "owner", "group", "force", "validate"];
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Source {

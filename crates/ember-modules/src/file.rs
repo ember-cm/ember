@@ -12,7 +12,7 @@ use crate::args::{fields, text};
 use crate::{Outcome, Stop, map};
 
 pub const NAME: &str = "file";
-const ARGUMENTS: &[&str] = &["path", "state", "mode", "owner", "group", "src", "force"];
+pub const ARGUMENTS: &[&str] = &["path", "state", "mode", "owner", "group", "src", "force"];
 const MAX_LINKS: usize = 40;
 const STATES: &str = "file, directory, link, touch or absent";
 
