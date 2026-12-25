@@ -8,10 +8,22 @@ use ember_protocol::Data;
 use serde::{Deserialize, Serialize};
 
 use crate::args::{fields, secret, text};
-use crate::http::{ANSWER_LIMIT, Answer, Client, no_roots_hint};
+use crate::http::{ANSWER_LIMIT, Answer, Client, https, no_roots_hint};
 use crate::{Outcome, map};
 
 pub const NAME: &str = "uri";
+pub const ARGUMENTS: &[&str] = &[
+    "url",
+    "method",
+    "headers",
+    "body",
+    "body_format",
+    "status_code",
+    "return_content",
+    "timeout",
+    "unix_socket",
+    "ca_path",
+];
 const METHODS: &[&str] = &["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"];
 const READING: &[&str] = &["GET", "HEAD", "OPTIONS"];
 
@@ -139,22 +151,7 @@ pub fn from_node(node: &Node) -> Result<Args, Error> {
             }
         }
     }
-    let entries = fields(
-        NAME,
-        node,
-        &[
-            "url",
-            "method",
-            "headers",
-            "body",
-            "body_format",
-            "status_code",
-            "return_content",
-            "timeout",
-            "unix_socket",
-            "ca_path",
-        ],
-    )?;
+    let entries = fields(NAME, node, ARGUMENTS)?;
     let url_node = entries
         .get("url")
         .ok_or_else(|| Error::new(node.origin.clone(), format!("`{NAME}` needs `url`")))?;
@@ -336,7 +333,7 @@ pub fn run(args: &Args, check: bool) -> Result<Outcome, String> {
     }
     let answer = match &args.unix_socket {
         Some(socket) => over_socket(args, socket, &shown),
-        None => Client::answering(args.timeout, args.ca_path.as_deref())
+        None => Client::answering(args.timeout, args.ca_path.as_deref(), https(&args.url))
             .and_then(|client| {
                 client.send(
                     &args.method,
@@ -728,5 +725,29 @@ mod tests {
         let down = run(&closed, false).unwrap();
         assert!(down.failed);
         assert_eq!(field(&down.data, "status"), Some(&Data::Int(-1)));
+    }
+
+    #[test]
+    fn https_requests_never_follow_redirects_to_plain_http() {
+        let plain = crate::fetch::tests::serve(vec![("/token", 200, b"leaked", None)], false);
+        let target = format!("{}/token", plain.base);
+        let server = crate::fetch::tests::serve(vec![("/go", 302, target.as_bytes(), None)], true);
+        let ca = server.ca.as_ref().unwrap().display().to_string();
+        let args = parse(&format!("url: {}/go\nca_path: {ca}\n", server.base)).unwrap();
+        let outcome = run(&args, false).unwrap();
+        assert!(outcome.failed);
+        let Some(Data::Str(message)) = field(&outcome.data, "msg") else {
+            panic!("{:?}", outcome.data);
+        };
+        assert!(
+            message.contains("redirected to a plain http address"),
+            "{message}"
+        );
+        assert_eq!(plain.hits("/token"), 0);
+        let followed =
+            crate::fetch::tests::serve(vec![("/go", 302, target.as_bytes(), None)], false);
+        let args = parse(&format!("url: {}/go\n", followed.base)).unwrap();
+        assert!(!run(&args, false).unwrap().failed);
+        assert_eq!(plain.hits("/token"), 1);
     }
 }

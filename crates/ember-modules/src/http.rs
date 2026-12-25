@@ -44,8 +44,12 @@ impl Client {
         Self::build(timeout, ca_path, https_only, true)
     }
 
-    pub(crate) fn answering(timeout: u64, ca_path: Option<&str>) -> Result<Self, String> {
-        Self::build(timeout, ca_path, false, false)
+    pub(crate) fn answering(
+        timeout: u64,
+        ca_path: Option<&str>,
+        https_only: bool,
+    ) -> Result<Self, String> {
+        Self::build(timeout, ca_path, https_only, false)
     }
 
     fn build(
@@ -109,7 +113,12 @@ impl Client {
         for (name, value) in headers {
             builder = builder.header(name.as_str(), value.as_str());
         }
-        let failed = |error: ureq::Error| format!("cannot reach {shown}: {error}");
+        let failed = |error: ureq::Error| match error {
+            ureq::Error::RequireHttpsOnly(_) => {
+                format!("{shown} redirected to a plain http address, which is refused")
+            }
+            other => format!("cannot reach {shown}: {other}"),
+        };
         let response = match body {
             Some(bytes) => {
                 let request = builder

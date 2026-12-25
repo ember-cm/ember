@@ -470,8 +470,14 @@ pub(crate) mod tests {
                 .cloned()
                 .unwrap_or((404, b"missing".to_vec(), None));
         let length = length.unwrap_or(body.len() as u64);
-        let head =
-            format!("HTTP/1.1 {status} X\r\ncontent-length: {length}\r\nconnection: close\r\n\r\n");
+        let location = if (300..400).contains(&status) {
+            format!("location: {}\r\n", String::from_utf8_lossy(&body))
+        } else {
+            String::new()
+        };
+        let head = format!(
+            "HTTP/1.1 {status} X\r\n{location}content-length: {length}\r\nconnection: close\r\n\r\n"
+        );
         let _ = stream.write_all(head.as_bytes());
         let _ = stream.write_all(&body);
         let _ = stream.flush();
