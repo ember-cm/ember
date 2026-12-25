@@ -12,7 +12,7 @@ use crate::project::Project;
 use crate::report;
 use crate::{builtins, destination, scope};
 
-const NOT_YET: &[&str] = &["run_once", "vars", "any_errors_fatal"];
+const NOT_YET: &[&str] = &["run_once", "any_errors_fatal"];
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Part {
@@ -48,6 +48,7 @@ pub struct Inherited {
     check_mode: Option<bool>,
     environment: Map,
     tags: Vec<String>,
+    vars: Vec<Node>,
 }
 
 impl Inherited {
@@ -117,6 +118,23 @@ impl Inherited {
                     }
                 }
             }),
+            ("vars", Value::Map(entries)) => match entries
+                .iter()
+                .find(|(name, _)| builtins::NAMES.contains(&name.as_str()))
+            {
+                Some((name, entry)) => Err(Error::new(
+                    entry.origin.clone(),
+                    format!("`{name}` is set by Ember and cannot be defined"),
+                )),
+                None => {
+                    self.vars.push(value.clone());
+                    Ok(())
+                }
+            },
+            ("vars", _) => Err(Error::new(
+                value.origin.clone(),
+                "`vars` must be a map of variable names and values",
+            )),
             ("become_method", Value::Str(method)) if method == "sudo" => Ok(()),
             ("become_method", _) => Err(Error::new(
                 value.origin.clone(),
@@ -224,6 +242,7 @@ pub struct Step {
     pub delegate: bool,
     pub external: Option<External>,
     pub tags: Vec<String>,
+    pub vars: Vec<Node>,
 }
 
 #[derive(Clone, Debug)]
@@ -319,7 +338,7 @@ fn roots(play: &PlayPlan) -> impl Iterator<Item = &Node> {
         .steps
         .iter()
         .chain(&play.handlers)
-        .map(|step| &step.args);
+        .flat_map(|step| std::iter::once(&step.args).chain(&step.vars));
     shared.chain(own).chain(args)
 }
 
@@ -702,6 +721,11 @@ fn play_plan(
     }
     if let Some(unlocked) = unlocked {
         for step in steps.iter_mut().chain(handlers.iter_mut()) {
+            for layer in &mut step.vars {
+                if let Err(message) = open(layer, unlocked) {
+                    problems.add(message, None);
+                }
+            }
             if let Err(message) = open(&mut step.args, unlocked) {
                 problems.add(message, None);
             }
@@ -870,6 +894,7 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
         delegate: false,
         external: None,
         tags: Vec::new(),
+        vars: Vec::new(),
     };
     let mut retrying = None;
     for (key, value) in &task.keywords {
@@ -1004,6 +1029,7 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
     step.run_as = privilege.user(&task.origin);
     step.check_mode = privilege.check_mode;
     step.tags = privilege.tags.clone();
+    step.vars = privilege.vars.clone();
     if let (true, Some(node)) = (step.delegate, task.keywords.get("delegate_to")) {
         if step.run_as.is_some() {
             errors.push(
@@ -1251,7 +1277,19 @@ fn host_plan(
             if step.flush {
                 continue;
             }
-            check_step(&templar, step, &deferred, &mut report);
+            let layered;
+            let templar = match step_vars(&vars, step) {
+                Ok(None) => &templar,
+                Ok(Some(merged)) => {
+                    layered = templar.layered(merged);
+                    &layered
+                }
+                Err(error) => {
+                    report(error);
+                    continue;
+                }
+            };
+            check_step(templar, step, &deferred, &mut report);
             if let Some(node) = &step.run_as {
                 templar.forget_shapes();
                 match templar.render(node) {
@@ -1297,6 +1335,18 @@ fn host_plan(
         destination,
         vars,
     })
+}
+
+pub fn step_vars(vars: &Map, step: &Step) -> Result<Option<Map>, Error> {
+    if step.vars.is_empty() {
+        return Ok(None);
+    }
+    let base = Node {
+        value: Value::Map(vars.clone()),
+        tag: None,
+        origin: step.origin.clone(),
+    };
+    ember_vars::merge(std::iter::once(base).chain(step.vars.iter().cloned())).map(Some)
 }
 
 fn check_step(

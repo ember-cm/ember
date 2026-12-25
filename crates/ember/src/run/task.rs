@@ -39,6 +39,11 @@ pub(super) fn perform(
     if host.connection.is_none() {
         return lost_report(&host.name, &step.title, "not connected".to_owned());
     };
+    let layered = match plan::step_vars(vars, step) {
+        Ok(layered) => layered,
+        Err(error) => return lost_report(&host.name, &step.title, error.to_string()),
+    };
+    let vars = layered.as_ref().unwrap_or(vars);
     let templar = Templar::new(vars)
         .running()
         .with_hosts(std::sync::Arc::clone(hostvars));

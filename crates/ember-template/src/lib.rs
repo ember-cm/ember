@@ -10,7 +10,7 @@ mod shape;
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::marker::PhantomData;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 pub use ember_model::Error;
@@ -33,9 +33,10 @@ struct Resolved {
 pub(crate) struct Core {
     vars: Arc<Map>,
     env: Environment<'static>,
-    bound: Mutex<HashMap<String, Resolved>>,
+    bound: Arc<Mutex<HashMap<String, Resolved>>>,
+    generation: Arc<AtomicU64>,
     probe: Arc<shape::Probe>,
-    cache: Mutex<HashMap<String, Resolved>>,
+    cache: Mutex<(u64, HashMap<String, Resolved>)>,
     stack: Mutex<Vec<String>>,
     tainted: Arc<AtomicBool>,
     failure: Mutex<Option<Error>>,
@@ -80,9 +81,10 @@ impl<'a> Templar<'a> {
                 vars,
                 env,
                 tainted,
-                bound: Mutex::new(HashMap::new()),
+                bound: Arc::new(Mutex::new(HashMap::new())),
+                generation: Arc::new(AtomicU64::new(0)),
                 probe,
-                cache: Mutex::new(HashMap::new()),
+                cache: Mutex::new((0, HashMap::new())),
                 stack: Mutex::new(Vec::new()),
                 failure: Mutex::new(None),
             }),
@@ -103,6 +105,24 @@ impl<'a> Templar<'a> {
         self
     }
 
+    pub fn layered(&self, vars: Map) -> Templar<'_> {
+        let core = &self.core;
+        Templar {
+            core: Arc::new(Core {
+                vars: Arc::new(vars),
+                env: core.env.clone(),
+                bound: Arc::clone(&core.bound),
+                generation: Arc::clone(&core.generation),
+                probe: Arc::clone(&core.probe),
+                tainted: Arc::clone(&core.tainted),
+                cache: Mutex::new((0, HashMap::new())),
+                stack: Mutex::new(Vec::new()),
+                failure: Mutex::new(None),
+            }),
+            vars: PhantomData,
+        }
+    }
+
     #[must_use]
     pub fn running(self) -> Self {
         self.core.probe.running.store(true, Ordering::Relaxed);
@@ -119,7 +139,7 @@ impl<'a> Templar<'a> {
                 ),
         };
         lock(&self.core.bound).insert(name.to_owned(), resolved);
-        lock(&self.core.cache).clear();
+        self.core.generation.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn bind_shape(&self, name: &str, shape: Shape) {
@@ -128,12 +148,12 @@ impl<'a> Templar<'a> {
             secret: false,
         };
         lock(&self.core.bound).insert(name.to_owned(), resolved);
-        lock(&self.core.cache).clear();
+        self.core.generation.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn unbind(&self, name: &str) {
         lock(&self.core.bound).remove(name);
-        lock(&self.core.cache).clear();
+        self.core.generation.fetch_add(1, Ordering::Relaxed);
     }
 
     pub fn used_shapes(&self) -> bool {
@@ -495,6 +515,23 @@ impl Core {
         }
     }
 
+    fn cache(&self) -> std::sync::MutexGuard<'_, (u64, HashMap<String, Resolved>)> {
+        let generation = self.generation.load(Ordering::Relaxed);
+        let mut cache = lock(&self.cache);
+        if cache.0 != generation {
+            *cache = (generation, HashMap::new());
+        }
+        cache
+    }
+
+    fn cached(&self, key: &str) -> Option<Resolved> {
+        self.cache().1.get(key).cloned()
+    }
+
+    fn remember(&self, key: String, resolved: &Resolved) {
+        self.cache().1.insert(key, resolved.clone());
+    }
+
     fn resolve(self: &Arc<Self>, name: &str, origin: &Origin) -> Result<Option<Resolved>, Error> {
         if let Some(found) = lock(&self.bound).get(name) {
             return Ok(Some(found.clone()));
@@ -544,8 +581,8 @@ impl Core {
             }),
             Value::Str(text) if has_template(text) => {
                 let key = lazy::shown(&path);
-                if let Some(found) = lock(&self.cache).get(&key) {
-                    return Ok(found.clone());
+                if let Some(found) = self.cached(&key) {
+                    return Ok(found);
                 }
                 let looping = lock(&self.stack).contains(&key);
                 if looping {
@@ -569,7 +606,7 @@ impl Core {
                     value,
                     secret: secret || marked,
                 };
-                lock(&self.cache).insert(key, resolved.clone());
+                self.remember(key, &resolved);
                 Ok(resolved)
             }
             scalar => Ok(Resolved {

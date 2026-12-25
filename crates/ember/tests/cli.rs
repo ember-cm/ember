@@ -628,6 +628,63 @@ fn encrypted_values_open_with_the_project_key_only_when_running() {
 }
 
 #[test]
+fn blocks_tasks_and_imports_bring_their_own_vars() {
+    let site = Site::new(
+        "- hosts: one
+  vars:
+    greeting: hello
+    nested: {a: 1, b: 2}
+  tasks:
+    - block:
+        - shell: echo '{{ greeting }} {{ nested.a }}{{ nested.b }}' > {{ out }}/inner
+          vars:
+            who: task
+            nested: {b: 3}
+      vars:
+        who: block
+        greeting: '{{ who }} says hi'
+    - shell: echo '{{ greeting }}' > {{ out }}/after
+    - import_tasks: more.yml
+      vars:
+        greeting: imported
+    - set_fact:
+        who: fact
+    - shell: echo '{{ who }}' > {{ out }}/fact
+      vars:
+        who: task
+",
+    );
+    write(
+        site.dir.path(),
+        "more.yml",
+        "- shell: echo '{{ greeting }}' > {{ out }}/imported\n",
+    );
+    let (ok, stdout, stderr) = site.run();
+    assert!(ok, "{stdout}{stderr}");
+    let read =
+        |name: &str| std::fs::read_to_string(site.dir.path().join("out").join(name)).unwrap();
+    assert_eq!(read("inner"), "task says hi 13\n");
+    assert_eq!(read("after"), "hello\n");
+    assert_eq!(read("imported"), "imported\n");
+    assert_eq!(read("fact"), "fact\n");
+    for (vars, expected) in [
+        ("[a]", "`vars` must be a map of variable names and values"),
+        (
+            "{inventory_hostname: x}",
+            "`inventory_hostname` is set by Ember and cannot be defined",
+        ),
+    ] {
+        std::fs::write(
+            site.dir.path().join("site.yml"),
+            format!("- hosts: one\n  tasks:\n    - command: echo\n      vars: {vars}\n"),
+        )
+        .unwrap();
+        let (ok, _, stderr) = site.run();
+        assert!(!ok && stderr.contains(expected), "{stderr}");
+    }
+}
+
+#[test]
 fn loop_items_are_sent_together_and_keep_their_order() {
     let site = Site::new(
         "- hosts: one
