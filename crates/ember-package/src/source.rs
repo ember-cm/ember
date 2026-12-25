@@ -55,7 +55,7 @@ pub fn remote(source: &Node, version: &Node, shown: &str) -> Result<Remote, Erro
             ),
         ));
     }
-    if !version_ok(version_text) {
+    if !crate::is_version(version_text) {
         return Err(Error::new(
             version.origin.clone(),
             format!(
@@ -86,19 +86,6 @@ fn source_ok(text: &str) -> bool {
                 .bytes()
                 .all(|byte| byte.is_ascii_graphic() && !b"\"\\?#".contains(&byte))
     })
-}
-
-fn version_ok(text: &str) -> bool {
-    let (core, pre) = text.split_once('-').unwrap_or((text, "1"));
-    let numbers: Vec<&str> = core.split('.').collect();
-    numbers.len() == 3
-        && numbers
-            .iter()
-            .all(|number| !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit()))
-        && !pre.is_empty()
-        && pre
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || b".-".contains(&byte))
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

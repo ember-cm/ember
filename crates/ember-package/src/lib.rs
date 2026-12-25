@@ -477,7 +477,7 @@ pub(crate) fn ident(name: &str, origin: &Origin, what: &str) -> Result<(), Error
     .hint("use lowercase letters, digits and `_`, starting with a letter"))
 }
 
-fn is_version(text: &str) -> bool {
+pub(crate) fn is_version(text: &str) -> bool {
     let parts: Vec<&str> = text.split('.').collect();
     parts.len() == 3
         && parts

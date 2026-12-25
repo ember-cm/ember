@@ -277,6 +277,10 @@ fn projects_list_packages_by_namespace() {
         errors("{db: {source: github.com/x/y, version: '1'}}")
             .contains("must be an exact version such as `0.1.2`, not `1`")
     );
+    assert!(
+        errors("{db: {source: github.com/x/y, version: 1.0.0-rc.1}}")
+            .contains("must be an exact version such as `0.1.2`, not `1.0.0-rc.1`")
+    );
     assert!(errors("{db: {source: github.com/x/y}}").contains("needs an exact `version`"));
     assert!(
         errors("{db: {source: github.com/x, version: 0.1.0}}")
@@ -377,7 +381,7 @@ modules:
 #[test]
 fn sources_name_their_release_files() {
     let declared = declarations(&yaml(
-        "{a: {source: github.com/ember-org/mysql, version: 0.1.2}, b: {source: 'https://example.org/pkg/', version: 1.0.0-rc.1}, c: {source: github.com/ember-cm/ember/mysql, version: 0.1.0}}",
+        "{a: {source: github.com/ember-org/mysql, version: 0.1.2}, b: {source: 'https://example.org/pkg/', version: 1.0.0}, c: {source: github.com/ember-cm/ember/mysql, version: 0.1.0}}",
     ))
     .unwrap();
     let urls: Vec<String> = declared
@@ -391,7 +395,7 @@ fn sources_name_their_release_files() {
         urls,
         vec![
             "https://github.com/ember-org/mysql/releases/download/v0.1.2/module.wasm",
-            "https://example.org/pkg/1.0.0-rc.1/module.wasm",
+            "https://example.org/pkg/1.0.0/module.wasm",
             "https://github.com/ember-cm/ember/releases/download/mysql-v0.1.0/module.wasm",
         ]
     );
