@@ -1,21 +1,23 @@
 package: git
 version: 0.1.0
 interface: 1
+description: git checkouts
 modules:
   repo:
+    description: Clones a repository and keeps the checkout at a branch, tag or commit.
     args:
-      repo: str
-      dest: path
-      version: {type: str, optional: true}
-      remote: {type: str, default: origin}
-      update: {type: bool, default: true}
-      force: {type: bool, default: false}
-      depth: {type: int, optional: true}
-      recursive: {type: bool, default: false}
+      repo: {type: str, description: the URL or path to clone}
+      dest: {type: path, description: the checkout directory}
+      version: {type: str, optional: true, description: "a branch, a tag or a commit; the remote HEAD when left out"}
+      remote: {type: str, default: origin, description: the remote's name}
+      update: {type: bool, default: true, description: "`false` only clones and never moves an existing checkout"}
+      force: {type: bool, default: false, description: discard local changes to tracked files}
+      depth: {type: int, optional: true, description: a shallow clone with this many commits}
+      recursive: {type: bool, default: false, description: also check out submodules}
     result:
-      before: str
-      after: str
-      remote_url_changed: bool
+      before: {type: str, description: the commit before the task; empty after a clone}
+      after: {type: str, description: the commit after the task}
+      remote_url_changed: {type: bool, description: whether the remote's URL was changed}
     capabilities:
       read: ["{dest}/.git/HEAD"]
       run: [git]

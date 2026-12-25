@@ -11,19 +11,10 @@ modules:
 
 ## Logging in
 
-Both modules take the same login arguments.
-
-| Argument | Default | |
-|---|---|---|
-| `login_user` | `root` | |
-| `login_password` | none | secret |
-| `login_host` | `localhost` | `localhost` means the Unix socket, any other host TCP |
-| `login_port` | `3306` | |
-| `login_unix_socket` | `/run/mysqld/mysqld.sock` | |
-
-Supported login plugins: `caching_sha2_password`, `mysql_native_password`,
-`auth_socket`. The defaults log in as root over the socket, which works when
-root uses `auth_socket` and the task runs with `become: true`.
+Both modules take the same `login_*` arguments. Supported login plugins:
+`caching_sha2_password`, `mysql_native_password`, `auth_socket`. The defaults
+log in as root over the socket, which works when root uses `auth_socket` and
+the task runs with `become: true`.
 
 TCP connections are not encrypted. When the server asks for the full
 password, it is encrypted with the server's public key, which arrives over
@@ -39,17 +30,29 @@ in the middle. Use TCP to servers on the same host or a private network.
     priv: "app.*:ALL/metrics.*:SELECT"
 ```
 
-| Argument | Default | |
-|---|---|---|
-| `name` | required | |
-| `host` | `localhost` | the account's host part, such as `%` |
-| `password` | none | secret |
-| `plugin` | the server's default | such as `caching_sha2_password` or `auth_socket` |
-| `update_password` | `always` | `on_create` sets the password only when the user is created |
-| `priv` | none | `db.table:PRIV,PRIV/...`; when given, the user has exactly these grants |
-| `state` | `present` | `present` or `absent` |
+<!-- ember:args user -->
+| Argument | Type | Default | |
+|---|---|---|---|
+| `name` | text | required | the user name |
+| `host` | text | `localhost` | the account's host part, such as `%` |
+| `plugin` | text |  | the login plugin, such as `caching_sha2_password` or `auth_socket`; the server's default when left out |
+| `password` | text, secret |  | the password |
+| `update_password` | `always`, `on_create` | `always` | `on_create` sets the password only when the user is created |
+| `priv` | text |  | `db.table:PRIV,PRIV/...`; when given, the user has exactly these grants |
+| `state` | `present`, `absent` | `present` | whether the user exists |
+| `login_user` | text | `root` | the user to log in as |
+| `login_password` | text, secret |  | the password to log in with |
+| `login_host` | text | `localhost` | `localhost` logs in over the Unix socket, any other host over TCP |
+| `login_port` | int | `3306` | the TCP port |
+| `login_unix_socket` | path | `/run/mysqld/mysqld.sock` | the Unix socket |
+<!-- /ember -->
 
-Result: `user`, `host`.
+<!-- ember:result user -->
+| Field | Type | |
+|---|---|---|
+| `user` | text | the user name |
+| `host` | text | the account's host part |
+<!-- /ember -->
 
 ## mysql.db
 
@@ -60,20 +63,33 @@ Result: `user`, `host`.
     collation: utf8mb4_unicode_ci
 ```
 
-| Argument | Default | |
-|---|---|---|
-| `name` | required | |
-| `encoding` | the server's default | changed with `ALTER DATABASE` when it differs |
-| `collation` | the server's default | the same |
-| `state` | `present` | `present` or `absent`; `absent` drops the database |
+<!-- ember:args db -->
+| Argument | Type | Default | |
+|---|---|---|---|
+| `name` | text | required | the database |
+| `encoding` | text |  | the character set, changed with `ALTER DATABASE` when it differs; the server's default when left out |
+| `collation` | text |  | the collation, changed like `encoding` |
+| `state` | `present`, `absent` | `present` | `absent` drops the database |
+| `login_user` | text | `root` | the user to log in as |
+| `login_password` | text, secret |  | the password to log in with |
+| `login_host` | text | `localhost` | `localhost` logs in over the Unix socket, any other host over TCP |
+| `login_port` | int | `3306` | the TCP port |
+| `login_unix_socket` | path | `/run/mysqld/mysqld.sock` | the Unix socket |
+<!-- /ember -->
 
-Result: `db`.
+<!-- ember:result db -->
+| Field | Type | |
+|---|---|---|
+| `db` | text | the database |
+<!-- /ember -->
 
 ## Capabilities
 
+<!-- ember:capabilities -->
 | | |
 |---|---|
 | connect | `{login_unix_socket}`, `{login_host}:{login_port}` |
+<!-- /ember -->
 
 ## Check mode
 

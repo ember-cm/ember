@@ -1,14 +1,16 @@
 package: debconf
 version: 0.1.0
 interface: 1
+description: answers to package questions
 modules:
   selection:
+    description: Answers a package's configuration question ahead of time.
     args:
-      name: str
-      question: str
-      vtype: {type: enum, values: [boolean, error, multiselect, note, password, seen, select, string, text, title]}
-      value: {type: any, secret: true}
-      unseen: {type: bool, default: false}
+      name: {type: str, description: the package}
+      question: {type: str, description: "the question, such as `tzdata/Areas`"}
+      vtype: {type: enum, values: [boolean, error, multiselect, note, password, seen, select, string, text, title], description: the question's type}
+      value: {type: any, secret: true, description: "the answer; `true` or `false` for `boolean`, a list for `multiselect`"}
+      unseen: {type: bool, default: false, description: "leave the question unseen, so an interactive install still asks it"}
     capabilities:
       run: [debconf-set-selections]
       run_while_checking: [debconf-communicate]

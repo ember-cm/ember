@@ -19,19 +19,31 @@ modules:
     job: /usr/local/bin/backup
 ```
 
-| Argument | Default | |
-|---|---|---|
-| `name` | required | marks the job, as `#Ember: <name>` on the line above it |
-| `job` | required when present | the command |
-| `minute`, `hour`, `day`, `month`, `weekday` | `*` | cron fields, such as `*/5` or `1-5` |
-| `special_time` | none | `reboot`, `yearly`, `annually`, `monthly`, `weekly`, `daily`, `hourly`; instead of the fields |
-| `user` | the login user | whose crontab; in a cron file, the user the job runs as (required there) |
-| `cron_file` | none | a file name in `/etc/cron.d` instead of a crontab |
-| `disabled` | `false` | keep the job commented out |
-| `state` | `present` | `present`, `absent` |
+<!-- ember:args job -->
+| Argument | Type | Default | |
+|---|---|---|---|
+| `name` | text | required | marks the job, as `#Ember: <name>` on the line above it |
+| `job` | text |  | the command; required when present |
+| `minute` | text |  | the minute field, such as `*/5`; `*` when left out |
+| `hour` | text |  | the hour field; `*` when left out |
+| `day` | text |  | the day of month field; `*` when left out |
+| `month` | text |  | the month field; `*` when left out |
+| `weekday` | text |  | the day of week field, such as `1-5`; `*` when left out |
+| `special_time` | `reboot`, `yearly`, `annually`, `monthly`, `weekly`, `daily`, `hourly` |  | instead of the five fields |
+| `user` | text |  | whose crontab, the login user's when left out; in a cron file the user the job runs as (required there) |
+| `cron_file` | text |  | a file name in `/etc/cron.d` instead of a crontab |
+| `disabled` | bool | `false` | keep the job commented out |
+| `state` | `present`, `absent` | `present` | whether the job exists |
+<!-- /ember -->
 
 Jobs are found by their name, so changing the schedule or the command updates
 the job in place. A cron file that loses its last line is removed.
+
+<!-- ember:result job -->
+| Field | Type | |
+|---|---|---|
+| `line` | text | the line as written |
+<!-- /ember -->
 
 ## cron.env
 
@@ -41,23 +53,33 @@ the job in place. A cron file that loses its last line is removed.
     value: ops@example.org
 ```
 
-| Argument | Default | |
-|---|---|---|
-| `name` | required | the variable |
-| `value` | required when present | its value |
-| `user`, `cron_file` | | as for `cron.job` |
-| `state` | `present` | `present`, `absent` |
+<!-- ember:args env -->
+| Argument | Type | Default | |
+|---|---|---|---|
+| `name` | text | required | the variable, such as `MAILTO` |
+| `value` | text |  | its value; required when present |
+| `user` | text |  | whose crontab, as for `cron.job` |
+| `cron_file` | text |  | a file name in `/etc/cron.d` instead of a crontab |
+| `state` | `present`, `absent` | `present` | whether the variable is set |
+<!-- /ember -->
 
 New variables go at the top, below the variables already there.
 
-Result of both: `line`, the line as written.
+<!-- ember:result env -->
+| Field | Type | |
+|---|---|---|
+| `line` | text | the line as written |
+<!-- /ember -->
 
 ## Capabilities
 
+<!-- ember:capabilities -->
 | | |
 |---|---|
-| read, write | `/etc/cron.d/*` |
+| read | `/etc/cron.d/*` |
+| write | `/etc/cron.d/*` |
 | run | `crontab` |
 | run in check mode | `crontab -l` |
+<!-- /ember -->
 
 Editing another user's crontab or a cron file needs `become: true`.

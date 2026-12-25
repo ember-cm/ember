@@ -1,15 +1,17 @@
 package: kernel
 version: 0.1.0
 interface: 1
+description: kernel modules
 modules:
   module:
+    description: Loads or unloads a kernel module and keeps it loaded at boot.
     args:
-      name: str
-      state: {type: enum, values: [present, absent], default: present}
-      params: {type: str, optional: true}
-      persistent: {type: enum, values: [present, absent, disabled], default: disabled}
+      name: {type: str, description: "the module; `-` and `_` are the same"}
+      state: {type: enum, values: [present, absent], default: present, description: "`present` loads it, `absent` unloads it"}
+      params: {type: str, optional: true, description: "parameters for loading, such as `hashsize=4096`"}
+      persistent: {type: enum, values: [present, absent, disabled], default: disabled, description: "`present` writes `/etc/modules-load.d/<name>.conf` and, with `params`, `/etc/modprobe.d/<name>.conf`; `absent` removes both; `disabled` leaves them alone"}
     result:
-      loaded: bool
+      loaded: {type: bool, description: whether the module is loaded after the task}
     capabilities:
       read: [/proc/modules, "/sys/module/*", "/etc/modules-load.d/*", "/etc/modprobe.d/*"]
       write: ["/etc/modules-load.d/*", "/etc/modprobe.d/*"]

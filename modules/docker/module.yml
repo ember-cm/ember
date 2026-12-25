@@ -1,23 +1,26 @@
 package: docker
 version: 0.1.0
 interface: 1
+description: Docker Compose projects
 modules:
   compose:
+    description: Brings a Compose project up, down, stopped or restarted.
     args:
-      project_src: path
-      state: {type: enum, values: [present, absent, stopped, restarted], default: present}
-      services: {type: list, of: str, optional: true}
-      pull: {type: enum, values: [always, missing, never, policy], default: policy}
-      build: {type: enum, values: [always, never, policy], default: policy}
-      recreate: {type: enum, values: [auto, always, never], default: auto}
-      remove_orphans: {type: bool, default: false}
-      wait: {type: bool, default: false}
-      wait_timeout: {type: int, optional: true}
-      timeout: {type: int, optional: true}
+      project_src: {type: path, description: the project directory}
+      state: {type: enum, values: [present, absent, stopped, restarted], default: present, description: "`present` runs `up`, `absent` runs `down`"}
+      services: {type: list, of: str, optional: true, description: only these services; all when left out}
+      pull: {type: enum, values: [always, missing, never, policy], default: policy, description: when to pull images}
+      build: {type: enum, values: [always, never, policy], default: policy, description: when to build images}
+      recreate: {type: enum, values: [auto, always, never], default: auto, description: "`auto` recreates containers whose configuration or image changed"}
+      remove_orphans: {type: bool, default: false, description: remove containers of services no longer in the project}
+      wait: {type: bool, default: false, description: wait until the containers are running or healthy}
+      wait_timeout: {type: int, optional: true, description: "seconds to wait; needs `wait: true`"}
+      timeout: {type: int, optional: true, description: seconds to wait for containers to stop}
     result:
       actions:
         type: list
         of: {type: map, fields: {action: str, kind: str, name: str}}
+        description: "one entry per change, such as `{action: recreate, kind: container, name: app-web-1}`"
     capabilities:
       read: ["{project_src}/*"]
       run: [docker compose]

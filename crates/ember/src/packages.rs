@@ -269,3 +269,39 @@ fn joined(errors: &[Error]) -> String {
         .collect::<Vec<_>>()
         .join("\n")
 }
+
+pub fn docs(dir: &Path, check: bool) -> Result<Vec<String>, String> {
+    let manifest = ember_package::load(dir, dir).map_err(|errors| {
+        errors
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+            .join("\nerror: ")
+    })?;
+    let missing = ember_package::docs::missing(&manifest);
+    if !missing.is_empty() {
+        return Err(format!(
+            "{} needs a description in module.yml: {}",
+            dir.display(),
+            missing.join(", ")
+        ));
+    }
+    let path = dir.join("README.md");
+    let readme = std::fs::read_to_string(&path)
+        .map_err(|error| format!("cannot read `{}`: {error}", path.display()))?;
+    let updated = ember_package::docs::update(&readme, &manifest)
+        .map_err(|message| format!("{}: {message}", path.display()))?;
+    if updated == readme {
+        return Ok(vec![format!("{} is up to date", path.display())]);
+    }
+    if check {
+        return Err(format!(
+            "{} is out of date; run `ember package docs {}`",
+            path.display(),
+            dir.display()
+        ));
+    }
+    std::fs::write(&path, updated)
+        .map_err(|error| format!("cannot write `{}`: {error}", path.display()))?;
+    Ok(vec![format!("updated {}", path.display())])
+}

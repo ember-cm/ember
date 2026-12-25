@@ -84,6 +84,19 @@ enum SecretsAction {
 }
 
 #[derive(Subcommand)]
+enum PackageAction {
+    /// Fill the generated sections of a package's README.md from its module.yml
+    Docs {
+        /// The package directory, with module.yml and README.md
+        #[arg(default_value = ".")]
+        dir: PathBuf,
+        /// Only report whether README.md is up to date, without writing it
+        #[arg(long)]
+        check: bool,
+    },
+}
+
+#[derive(Subcommand)]
 enum Command {
     /// Show the merged variables of a host
     Vars {
@@ -146,6 +159,11 @@ enum Command {
     Update {
         /// Only these namespaces; all packages with a source when left out
         names: Vec<String>,
+    },
+    /// Work on a package of modules
+    Package {
+        #[command(subcommand)]
+        action: PackageAction,
     },
     /// Connect to hosts, start the agent on each and run a command
     Ping {
@@ -224,6 +242,9 @@ fn main() -> ExitCode {
             .map_err(|error| format!("cannot read the current directory: {error}"))
             .and_then(|dir| project::locate(&dir))
             .and_then(|root| packages::update(&root, &names)),
+        Command::Package {
+            action: PackageAction::Docs { dir, check },
+        } => packages::docs(&dir, check),
         Command::Ping { hosts } => ping(&cli.inventory, &hosts),
         Command::Explain { name, target } => host_vars(&cli.inventory, &target)
             .and_then(|(vars, _)| explain(&vars, &name, &target.host)),

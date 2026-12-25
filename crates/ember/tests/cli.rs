@@ -328,6 +328,26 @@ fn ping_reaches_the_lab_through_the_inventory() {
 }
 
 #[test]
+fn package_readmes_match_their_manifests() {
+    let modules = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../modules");
+    let mut checked = 0;
+    for entry in std::fs::read_dir(&modules).unwrap() {
+        let dir = entry.unwrap().path();
+        if !dir.join("module.yml").is_file() {
+            continue;
+        }
+        let output = ember(&["package", "docs", "--check", dir.to_str().unwrap()]);
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        checked += 1;
+    }
+    assert!(checked >= 8, "{checked}");
+}
+
+#[test]
 fn check_accepts_a_valid_playbook() {
     let out = stdout(&["check", &fixture("check_ok.yml")]);
     assert!(out.ends_with(": ok, 1 plays, 2 tasks, 1 hosts\n"), "{out}");

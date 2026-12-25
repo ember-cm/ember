@@ -21,21 +21,25 @@ modules:
   become: true
 ```
 
-| Argument | Default | |
-|---|---|---|
-| `name` | required | the package |
-| `question` | required | the question, such as `tzdata/Areas` |
-| `vtype` | required | `boolean`, `error`, `multiselect`, `note`, `password`, `seen`, `select`, `string`, `text`, `title` |
-| `value` | required | the answer; `true`/`false` for `boolean`, a list for `multiselect` |
-| `unseen` | `false` | leave the question unseen, so an interactive install still asks it |
+<!-- ember:args selection -->
+| Argument | Type | Default | |
+|---|---|---|---|
+| `name` | text | required | the package |
+| `question` | text | required | the question, such as `tzdata/Areas` |
+| `vtype` | `boolean`, `error`, `multiselect`, `note`, `password`, `seen`, `select`, `string`, `text`, `title` | required | the question's type |
+| `value` | any, secret | required | the answer; `true` or `false` for `boolean`, a list for `multiselect` |
+| `unseen` | bool | `false` | leave the question unseen, so an interactive install still asks it |
+<!-- /ember -->
 
 The current answer is read with `debconf-communicate`, so passwords are
 compared too and set only when they differ. The order of a `multiselect`
-answer does not matter. `value` is treated as a secret.
+answer does not matter.
 
 ## Capabilities
 
+<!-- ember:capabilities -->
 | | |
 |---|---|
 | run | `debconf-set-selections` |
 | run in check mode | `debconf-communicate` |
+<!-- /ember -->

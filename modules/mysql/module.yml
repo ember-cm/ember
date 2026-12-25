@@ -1,38 +1,41 @@
 package: mysql
 version: 0.1.0
 interface: 1
+description: MySQL and Percona Server users and databases
 modules:
   user:
+    description: Creates, changes or removes a user account and its grants.
     args:
-      name: str
-      host: {type: str, default: localhost}
-      plugin: {type: str, optional: true}
-      password: {type: str, secret: true, optional: true}
-      update_password: {type: enum, values: [always, on_create], default: always}
-      priv: {type: str, optional: true}
-      state: {type: enum, values: [present, absent], default: present}
-      login_user: {type: str, default: root}
-      login_password: {type: str, secret: true, optional: true}
-      login_host: {type: str, default: localhost}
-      login_port: {type: int, default: 3306}
-      login_unix_socket: {type: path, default: /run/mysqld/mysqld.sock}
+      name: {type: str, description: the user name}
+      host: {type: str, default: localhost, description: "the account's host part, such as `%`"}
+      plugin: {type: str, optional: true, description: "the login plugin, such as `caching_sha2_password` or `auth_socket`; the server's default when left out"}
+      password: {type: str, secret: true, optional: true, description: the password}
+      update_password: {type: enum, values: [always, on_create], default: always, description: "`on_create` sets the password only when the user is created"}
+      priv: {type: str, optional: true, description: "`db.table:PRIV,PRIV/...`; when given, the user has exactly these grants"}
+      state: {type: enum, values: [present, absent], default: present, description: whether the user exists}
+      login_user: {type: str, default: root, description: the user to log in as}
+      login_password: {type: str, secret: true, optional: true, description: the password to log in with}
+      login_host: {type: str, default: localhost, description: "`localhost` logs in over the Unix socket, any other host over TCP"}
+      login_port: {type: int, default: 3306, description: the TCP port}
+      login_unix_socket: {type: path, default: /run/mysqld/mysqld.sock, description: the Unix socket}
     result:
-      user: str
-      host: str
+      user: {type: str, description: the user name}
+      host: {type: str, description: the account's host part}
     capabilities:
       connect: ["{login_unix_socket}", "{login_host}:{login_port}"]
   db:
+    description: Creates, changes or drops a database.
     args:
-      name: str
-      encoding: {type: str, optional: true}
-      collation: {type: str, optional: true}
-      state: {type: enum, values: [present, absent], default: present}
-      login_user: {type: str, default: root}
-      login_password: {type: str, secret: true, optional: true}
-      login_host: {type: str, default: localhost}
-      login_port: {type: int, default: 3306}
-      login_unix_socket: {type: path, default: /run/mysqld/mysqld.sock}
+      name: {type: str, description: the database}
+      encoding: {type: str, optional: true, description: "the character set, changed with `ALTER DATABASE` when it differs; the server's default when left out"}
+      collation: {type: str, optional: true, description: "the collation, changed like `encoding`"}
+      state: {type: enum, values: [present, absent], default: present, description: "`absent` drops the database"}
+      login_user: {type: str, default: root, description: the user to log in as}
+      login_password: {type: str, secret: true, optional: true, description: the password to log in with}
+      login_host: {type: str, default: localhost, description: "`localhost` logs in over the Unix socket, any other host over TCP"}
+      login_port: {type: int, default: 3306, description: the TCP port}
+      login_unix_socket: {type: path, default: /run/mysqld/mysqld.sock, description: the Unix socket}
     result:
-      db: str
+      db: {type: str, description: the database}
     capabilities:
       connect: ["{login_unix_socket}", "{login_host}:{login_port}"]

@@ -17,18 +17,23 @@ modules:
   become: true
 ```
 
-| Argument | Default | |
-|---|---|---|
-| `name` | required | a locale listed in `/etc/locale.gen`, such as `en_US.UTF-8` |
-| `state` | `present` | `present` generates it, `absent` removes it |
+<!-- ember:args generate -->
+| Argument | Type | Default | |
+|---|---|---|---|
+| `name` | text | required | a locale listed in `/etc/locale.gen`, such as `en_US.UTF-8` |
+| `state` | `present`, `absent` | `present` | `present` generates it, `absent` removes it |
+<!-- /ember -->
 
 The host needs the `locales` package. `locale -a` decides whether a locale
 exists, so `en_US.UTF-8` and `en_US.utf8` are the same.
 
 ## Capabilities
 
+<!-- ember:capabilities -->
 | | |
 |---|---|
-| read, write | `/etc/locale.gen` |
+| read | `/etc/locale.gen` |
+| write | `/etc/locale.gen` |
 | run | `locale-gen` |
 | run in check mode | `locale -a` |
+<!-- /ember -->

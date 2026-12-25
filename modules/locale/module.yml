@@ -1,11 +1,13 @@
 package: locale
 version: 0.1.0
 interface: 1
+description: generated locales
 modules:
   generate:
+    description: Generates or removes a locale.
     args:
-      name: str
-      state: {type: enum, values: [present, absent], default: present}
+      name: {type: str, description: "a locale listed in `/etc/locale.gen`, such as `en_US.UTF-8`"}
+      state: {type: enum, values: [present, absent], default: present, description: "`present` generates it, `absent` removes it"}
     capabilities:
       read: [/etc/locale.gen]
       write: [/etc/locale.gen]

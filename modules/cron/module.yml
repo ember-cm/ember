@@ -1,37 +1,40 @@
 package: cron
 version: 0.1.0
 interface: 1
+description: cron jobs and variables
 modules:
   job:
+    description: Adds, updates or removes a job in a crontab or a cron file.
     args:
-      name: str
-      job: {type: str, optional: true}
-      minute: {type: str, optional: true}
-      hour: {type: str, optional: true}
-      day: {type: str, optional: true}
-      month: {type: str, optional: true}
-      weekday: {type: str, optional: true}
-      special_time: {type: enum, values: [reboot, yearly, annually, monthly, weekly, daily, hourly], optional: true}
-      user: {type: str, optional: true}
-      cron_file: {type: str, optional: true}
-      disabled: {type: bool, default: false}
-      state: {type: enum, values: [present, absent], default: present}
+      name: {type: str, description: "marks the job, as `#Ember: <name>` on the line above it"}
+      job: {type: str, optional: true, description: the command; required when present}
+      minute: {type: str, optional: true, description: "the minute field, such as `*/5`; `*` when left out"}
+      hour: {type: str, optional: true, description: "the hour field; `*` when left out"}
+      day: {type: str, optional: true, description: "the day of month field; `*` when left out"}
+      month: {type: str, optional: true, description: "the month field; `*` when left out"}
+      weekday: {type: str, optional: true, description: "the day of week field, such as `1-5`; `*` when left out"}
+      special_time: {type: enum, values: [reboot, yearly, annually, monthly, weekly, daily, hourly], optional: true, description: instead of the five fields}
+      user: {type: str, optional: true, description: "whose crontab, the login user's when left out; in a cron file the user the job runs as (required there)"}
+      cron_file: {type: str, optional: true, description: "a file name in `/etc/cron.d` instead of a crontab"}
+      disabled: {type: bool, default: false, description: keep the job commented out}
+      state: {type: enum, values: [present, absent], default: present, description: whether the job exists}
     result:
-      line: str
+      line: {type: str, description: the line as written}
     capabilities:
       read: [/etc/cron.d/*]
       write: [/etc/cron.d/*]
       run: [crontab]
       run_while_checking: [crontab -l]
   env:
+    description: Sets or removes a variable in a crontab or a cron file.
     args:
-      name: str
-      value: {type: str, optional: true}
-      user: {type: str, optional: true}
-      cron_file: {type: str, optional: true}
-      state: {type: enum, values: [present, absent], default: present}
+      name: {type: str, description: "the variable, such as `MAILTO`"}
+      value: {type: str, optional: true, description: its value; required when present}
+      user: {type: str, optional: true, description: "whose crontab, as for `cron.job`"}
+      cron_file: {type: str, optional: true, description: "a file name in `/etc/cron.d` instead of a crontab"}
+      state: {type: enum, values: [present, absent], default: present, description: whether the variable is set}
     result:
-      line: str
+      line: {type: str, description: the line as written}
     capabilities:
       read: [/etc/cron.d/*]
       write: [/etc/cron.d/*]

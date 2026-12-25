@@ -438,3 +438,59 @@ fn grants_are_listed_per_module() {
         "{grants:?}"
     );
 }
+
+#[test]
+fn readmes_get_their_tables_from_the_manifest() {
+    let found = manifest(&yaml(
+        r#"
+package: probe
+version: 1.0.0
+interface: 1
+description: a probe
+modules:
+  file:
+    description: Writes a file.
+    args:
+      path: {type: path, description: "the file | target"}
+      mode: {type: enum, values: [a, b], default: a, description: the mode}
+      token: {type: str, secret: true, optional: true, description: a token}
+    result:
+      size: {type: int, description: the size}
+    capabilities:
+      write: ["{path}"]
+      run: [probe ls]
+"#,
+    ))
+    .unwrap();
+    assert!(crate::docs::missing(&found).is_empty());
+    let readme = "# probe\n\n<!-- ember:args file -->\nold\n<!-- /ember -->\n\n<!-- ember:result file -->\n<!-- /ember -->\n\n<!-- ember:capabilities -->\n<!-- /ember -->\n";
+    let updated = crate::docs::update(readme, &found).unwrap();
+    assert_eq!(
+        updated,
+        "# probe\n\n<!-- ember:args file -->\n| Argument | Type | Default | |\n|---|---|---|---|\n| `path` | path | required | the file \\| target |\n| `mode` | `a`, `b` | `a` | the mode |\n| `token` | text, secret |  | a token |\n<!-- /ember -->\n\n<!-- ember:result file -->\n| Field | Type | |\n|---|---|---|\n| `size` | int | the size |\n<!-- /ember -->\n\n<!-- ember:capabilities -->\n| | |\n|---|---|\n| write | `{path}` |\n| run | `probe ls` |\n<!-- /ember -->\n"
+    );
+    assert_eq!(crate::docs::update(&updated, &found).unwrap(), updated);
+    for (readme, message) in [
+        ("# probe\n", "has no arguments of `file`"),
+        (
+            "<!-- ember:args file -->\n",
+            "has no `<!-- /ember -->` after it",
+        ),
+        (
+            "<!-- ember:args nope -->\n<!-- /ember -->\n",
+            "names module `nope`",
+        ),
+        (
+            "<!-- ember:table -->\n<!-- /ember -->\n",
+            "not a section Ember knows",
+        ),
+    ] {
+        let error = crate::docs::update(readme, &found).unwrap_err();
+        assert!(error.contains(message), "{error}");
+    }
+    let bare = manifest(&yaml(MYSQL)).unwrap();
+    let missing = crate::docs::missing(&bare);
+    assert!(missing.contains(&"the package".to_owned()));
+    assert!(missing.contains(&"argument `host` of `user`".to_owned()));
+    assert!(missing.contains(&"result field `roles` of `user`".to_owned()));
+}

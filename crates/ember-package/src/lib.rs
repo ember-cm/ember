@@ -1,6 +1,7 @@
 //! External module packages: manifests, argument checks and capabilities.
 
 mod capability;
+pub mod docs;
 mod kind;
 mod source;
 
@@ -33,14 +34,16 @@ pub struct Manifest {
     pub package: String,
     pub version: String,
     pub interface: i64,
+    pub description: Option<String>,
     pub modules: BTreeMap<String, Arc<Module>>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Module {
     pub name: String,
+    pub description: Option<String>,
     pub args: Vec<(String, Arg)>,
-    pub result: Vec<(String, Kind)>,
+    pub result: Vec<(String, Arg)>,
     pub capabilities: Capabilities,
 }
 
@@ -52,7 +55,7 @@ impl Module {
     pub fn shape(&self) -> Vec<(String, Shape)> {
         self.result
             .iter()
-            .map(|(name, kind)| (name.clone(), kind.shape()))
+            .map(|(name, field)| (name.clone(), field.kind.shape()))
             .collect()
     }
 }
@@ -299,7 +302,7 @@ pub fn manifest(node: &Node) -> Result<Manifest, Vec<Error>> {
     kind::known_keys(
         entries,
         "package manifest",
-        &["package", "version", "interface", "modules"],
+        &["package", "version", "interface", "description", "modules"],
     )
     .map_err(one)?;
     let field = |key: &str| {
@@ -368,10 +371,16 @@ pub fn manifest(node: &Node) -> Result<Manifest, Vec<Error>> {
     if !errors.is_empty() {
         return Err(errors);
     }
+    let description = entries
+        .get("description")
+        .map(|found| kind::description(found, "package manifest"))
+        .transpose()
+        .map_err(one)?;
     Ok(Manifest {
         package,
         version,
         interface,
+        description,
         modules,
     })
 }
@@ -390,7 +399,11 @@ fn module(name: &str, node: &Node) -> Result<Module, Error> {
             ));
         }
     };
-    kind::known_keys(entries, &path, &["args", "result", "capabilities"])?;
+    kind::known_keys(
+        entries,
+        &path,
+        &["description", "args", "result", "capabilities"],
+    )?;
     let args = match entries.get("args") {
         Some(found) => kind::args(found, &format!("{path}.args"))?,
         None => Vec::new(),
@@ -418,7 +431,7 @@ fn module(name: &str, node: &Node) -> Result<Module, Error> {
                     format!("result field `{field}` takes only a type"),
                 ));
             }
-            result.push((field, spec.kind));
+            result.push((field, spec));
         }
     }
     let capabilities = capability::parse(
@@ -426,8 +439,13 @@ fn module(name: &str, node: &Node) -> Result<Module, Error> {
         &args,
         &format!("{path}.capabilities"),
     )?;
+    let description = entries
+        .get("description")
+        .map(|found| kind::description(found, &path))
+        .transpose()?;
     Ok(Module {
         name: name.to_owned(),
+        description,
         args,
         result,
         capabilities,

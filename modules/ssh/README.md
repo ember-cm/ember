@@ -19,19 +19,24 @@ modules:
   become: true
 ```
 
-| Argument | Default | |
-|---|---|---|
-| `name` | required | the host, with a port as `[host]:2222` |
-| `key` | required when present | a public key line, with or without the host in front, as `ssh-keyscan` prints it |
-| `path` | `/etc/ssh/ssh_known_hosts` | the file; the system-wide one is trusted by every user |
-| `hash_host` | `false` | write the host name hashed, as `HashKnownHosts` does |
-| `state` | `present` | `present`, `absent` |
+<!-- ember:args known_host -->
+| Argument | Type | Default | |
+|---|---|---|---|
+| `name` | text | required | the host, with a port as `[host]:2222` |
+| `key` | text |  | a public key line, with or without the host in front, as `ssh-keyscan` prints it; required when present |
+| `path` | path | `/etc/ssh/ssh_known_hosts` | the file; the system-wide one is trusted by every user |
+| `hash_host` | bool | `false` | write the host name hashed, as `HashKnownHosts` does |
+| `state` | `present`, `absent` | `present` | `absent` removes every key of the host |
+<!-- /ember -->
 
 A new key of the same type replaces the old one. Hashed entries are
-recognised whatever `hash_host` says. `absent` removes every key of the host.
+recognised whatever `hash_host` says.
 
 ## Capabilities
 
+<!-- ember:capabilities -->
 | | |
 |---|---|
-| read, write | `{path}` |
+| read | `{path}` |
+| write | `{path}` |
+<!-- /ember -->

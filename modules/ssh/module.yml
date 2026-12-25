@@ -1,14 +1,16 @@
 package: ssh
 version: 0.1.0
 interface: 1
+description: known host keys
 modules:
   known_host:
+    description: Adds or removes a host's key in a known_hosts file.
     args:
-      name: str
-      key: {type: str, optional: true}
-      path: {type: path, default: /etc/ssh/ssh_known_hosts}
-      hash_host: {type: bool, default: false}
-      state: {type: enum, values: [present, absent], default: present}
+      name: {type: str, description: "the host, with a port as `[host]:2222`"}
+      key: {type: str, optional: true, description: "a public key line, with or without the host in front, as `ssh-keyscan` prints it; required when present"}
+      path: {type: path, default: /etc/ssh/ssh_known_hosts, description: the file; the system-wide one is trusted by every user}
+      hash_host: {type: bool, default: false, description: "write the host name hashed, as `HashKnownHosts` does"}
+      state: {type: enum, values: [present, absent], default: present, description: "`absent` removes every key of the host"}
     capabilities:
       read: ["{path}"]
       write: ["{path}"]

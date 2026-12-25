@@ -18,22 +18,30 @@ modules:
   become: true
 ```
 
-| Argument | Default | |
-|---|---|---|
-| `name` | required | the module; `-` and `_` are the same |
-| `state` | `present` | `present` loads it, `absent` unloads it |
-| `params` | none | parameters for loading, such as `hashsize=4096` |
-| `persistent` | `disabled` | `present` writes `/etc/modules-load.d/<name>.conf` and, with `params`, `/etc/modprobe.d/<name>.conf`; `absent` removes both; `disabled` leaves them alone |
+<!-- ember:args module -->
+| Argument | Type | Default | |
+|---|---|---|---|
+| `name` | text | required | the module; `-` and `_` are the same |
+| `state` | `present`, `absent` | `present` | `present` loads it, `absent` unloads it |
+| `params` | text |  | parameters for loading, such as `hashsize=4096` |
+| `persistent` | `present`, `absent`, `disabled` | `disabled` | `present` writes `/etc/modules-load.d/<name>.conf` and, with `params`, `/etc/modprobe.d/<name>.conf`; `absent` removes both; `disabled` leaves them alone |
+<!-- /ember -->
 
 A module that is already loaded is not loaded again, so new `params` take
 effect at the next boot or after unloading it.
 
-Result: `loaded`, whether the module is loaded after the task.
+<!-- ember:result module -->
+| Field | Type | |
+|---|---|---|
+| `loaded` | bool | whether the module is loaded after the task |
+<!-- /ember -->
 
 ## Capabilities
 
+<!-- ember:capabilities -->
 | | |
 |---|---|
 | read | `/proc/modules`, `/sys/module/*`, `/etc/modules-load.d/*`, `/etc/modprobe.d/*` |
 | write | `/etc/modules-load.d/*`, `/etc/modprobe.d/*` |
 | run | `modprobe` |
+<!-- /ember -->

@@ -26,13 +26,21 @@ pub struct Arg {
     pub kind: Kind,
     pub need: Need,
     pub secret: bool,
+    pub description: Option<String>,
 }
 
 const TYPES: &[&str] = &[
     "str", "int", "float", "bool", "path", "any", "enum", "list", "map",
 ];
 const KEYS: &[&str] = &[
-    "type", "of", "values", "fields", "default", "optional", "secret",
+    "type",
+    "of",
+    "values",
+    "fields",
+    "default",
+    "optional",
+    "secret",
+    "description",
 ];
 
 impl Kind {
@@ -71,6 +79,7 @@ pub fn spec(node: &Node, path: &str) -> Result<Arg, Error> {
         kind,
         need: Need::Required,
         secret: false,
+        description: None,
     };
     let entries = match &node.value {
         Value::Str(name) => {
@@ -222,7 +231,26 @@ pub fn spec(node: &Node, path: &str) -> Result<Arg, Error> {
             ));
         }
     };
-    Ok(Arg { kind, need, secret })
+    let description = entries
+        .get("description")
+        .map(|found| description(found, path))
+        .transpose()?;
+    Ok(Arg {
+        kind,
+        need,
+        secret,
+        description,
+    })
+}
+
+pub fn description(node: &Node, path: &str) -> Result<String, Error> {
+    match &node.value {
+        Value::Str(text) if !text.trim().is_empty() => Ok(text.trim().to_owned()),
+        _ => Err(Error::new(
+            node.origin.clone(),
+            format!("`{path}.description` must be text"),
+        )),
+    }
 }
 
 pub fn item(node: &Node, path: &str) -> Result<Kind, Error> {
