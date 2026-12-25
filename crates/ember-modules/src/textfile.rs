@@ -2,8 +2,11 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 
+use ember_model::{Error, Node};
 use ember_protocol::{Change, Data, Text};
+use regex_lite::Regex;
 
+use crate::args::text;
 use crate::copy::replace;
 use crate::file::{Meta, Overlay, Wanted, attributes, parent_exists};
 use crate::{Outcome, Stop, map};
@@ -118,4 +121,54 @@ fn outcome(changes: Vec<Change>, path: &str) -> Outcome {
         changes,
         data: map(vec![("path", Data::Str(path.to_owned()))]),
     }
+}
+
+pub(crate) fn pattern(node: &Node, key: &str) -> Result<String, Error> {
+    let found = text(node, key)?;
+    Regex::new(&found).map_err(|error| {
+        Error::new(
+            node.origin.clone(),
+            format!("`{key}` is not a valid regular expression: {error}"),
+        )
+    })?;
+    Ok(found)
+}
+
+pub(crate) fn compile(pattern: &str) -> Result<Regex, String> {
+    Regex::new(pattern)
+        .map_err(|error| format!("`{pattern}` is not a valid regular expression: {error}"))
+}
+
+pub(crate) fn template(line: &str) -> String {
+    let mut out = String::new();
+    let mut chars = line.chars().peekable();
+    while let Some(next) = chars.next() {
+        match next {
+            '$' => out.push_str("$$"),
+            '\\' if chars.peek().is_some_and(char::is_ascii_digit) => {
+                let mut group = String::new();
+                while let Some(digit) = chars.next_if(char::is_ascii_digit) {
+                    group.push(digit);
+                }
+                out.push_str(&format!("${{{group}}}"));
+            }
+            '\\' if chars.peek() == Some(&'g') => {
+                let rest: String = chars.clone().collect();
+                match rest
+                    .strip_prefix("g<")
+                    .and_then(|rest| rest.split_once('>'))
+                {
+                    Some((name, _)) => {
+                        out.push_str(&format!("${{{name}}}"));
+                        for _ in 0..name.len() + 3 {
+                            chars.next();
+                        }
+                    }
+                    None => out.push('\\'),
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
 }

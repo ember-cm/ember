@@ -1,12 +1,11 @@
 use ember_model::{Error, Node, Value};
 use ember_protocol::{Change, Text};
-use regex_lite::Regex;
 use serde::{Deserialize, Serialize};
 
 use crate::args::{fields, text};
 use crate::copy::ownership;
 use crate::file::Overlay;
-use crate::textfile::{Target, joined, rewrite};
+use crate::textfile::{Target, compile, joined, pattern, rewrite, template};
 use crate::{Outcome, Stop};
 
 pub const NAME: &str = "lineinfile";
@@ -52,17 +51,6 @@ fn flag(entries: &ember_model::Map, key: &str) -> Result<bool, Error> {
             format!("`{key}` must be true or false"),
         )),
     }
-}
-
-fn pattern(node: &Node, key: &str) -> Result<String, Error> {
-    let found = text(node, key)?;
-    Regex::new(&found).map_err(|error| {
-        Error::new(
-            node.origin.clone(),
-            format!("`{key}` is not a valid regular expression: {error}"),
-        )
-    })?;
-    Ok(found)
 }
 
 pub fn from_node(node: &Node) -> Result<Args, Error> {
@@ -188,45 +176,6 @@ pub fn from_node(node: &Node) -> Result<Args, Error> {
         owner: owned.owner,
         group: owned.group,
     })
-}
-
-fn compile(pattern: &str) -> Result<Regex, String> {
-    Regex::new(pattern)
-        .map_err(|error| format!("`{pattern}` is not a valid regular expression: {error}"))
-}
-
-fn template(line: &str) -> String {
-    let mut out = String::new();
-    let mut chars = line.chars().peekable();
-    while let Some(next) = chars.next() {
-        match next {
-            '$' => out.push_str("$$"),
-            '\\' if chars.peek().is_some_and(char::is_ascii_digit) => {
-                let mut group = String::new();
-                while let Some(digit) = chars.next_if(char::is_ascii_digit) {
-                    group.push(digit);
-                }
-                out.push_str(&format!("${{{group}}}"));
-            }
-            '\\' if chars.peek() == Some(&'g') => {
-                let rest: String = chars.clone().collect();
-                match rest
-                    .strip_prefix("g<")
-                    .and_then(|rest| rest.split_once('>'))
-                {
-                    Some((name, _)) => {
-                        out.push_str(&format!("${{{name}}}"));
-                        for _ in 0..name.len() + 3 {
-                            chars.next();
-                        }
-                    }
-                    None => out.push('\\'),
-                }
-            }
-            other => out.push(other),
-        }
-    }
-    out
 }
 
 fn find(lines: &[&str], hits: impl Fn(&str) -> bool, first: bool) -> Option<usize> {
