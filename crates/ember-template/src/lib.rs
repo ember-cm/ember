@@ -851,6 +851,13 @@ fn convert_error(error: &minijinja::Error, origin: &Origin, missing: &[String]) 
     {
         out = out.hint("format text with a filter: '%02d' | format(value)");
     }
+    if error.detail().is_some_and(|detail| {
+        ["include", "extends", "import", "from"]
+            .iter()
+            .any(|statement| detail == format!("unknown statement {statement}"))
+    }) {
+        out = out.hint("a template cannot read other template files; use a macro in the same file");
+    }
     shift(out, error.line())
 }
 

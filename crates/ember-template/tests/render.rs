@@ -635,3 +635,13 @@ fn a_lookup_by_an_unknown_key_is_unknown_at_check_time() {
     assert!(out.is_ok(), "{out:?}");
     assert!(templar.used_shapes());
 }
+
+#[test]
+fn templates_cannot_include_other_files() {
+    let message = error("{}", "\"{% include 'header.j2' %}\"");
+    assert!(message.contains("unknown statement include"), "{message}");
+    assert!(
+        message.contains("cannot read other template files"),
+        "{message}"
+    );
+}

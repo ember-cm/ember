@@ -46,6 +46,9 @@ name: "{{ archive | regex_replace('[.]tar[.]gz$', '') }}"
 
 To write `{{` literally, use `{% raw %}…{% endraw %}`.
 
+A template cannot read other template files: `{% include %}`, `{% extends %}`
+and `{% import %}` are errors. Repeat a part with a macro in the same file.
+
 ## Undefined values are errors
 
 Reading a variable that does not exist is an error, not an empty string.
