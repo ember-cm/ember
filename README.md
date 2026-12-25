@@ -4,6 +4,8 @@ A configuration management tool in the style of Ansible, written in Rust and bui
 
 Ember is at an early stage and not usable yet.
 
+Documentation: <https://ember-cm.github.io/ember/>
+
 ## Packages
 
 - [mysql](modules/mysql/README.md): MySQL and Percona Server users and databases
