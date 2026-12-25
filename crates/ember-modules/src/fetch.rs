@@ -7,7 +7,7 @@ use ember_protocol::Data;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
-use crate::args::{fields, secret, text};
+use crate::args::{fields, refuse, secret, text};
 use crate::copy::{hash_file, ownership, replace_with};
 use crate::file::{Found, Meta, Overlay, Wanted, attributes, follow, look, parent_exists};
 use crate::http::{Client, https, no_roots_hint};
@@ -133,21 +133,6 @@ pub(crate) fn connection(entries: &ember_model::Map) -> Result<(u64, Option<Stri
         }
     };
     Ok((timeout, ca_path))
-}
-
-pub(crate) fn refuse(module: &str, node: &Node, hints: &[(&str, &str)]) -> Result<(), Error> {
-    if let Value::Map(entries) = &node.value {
-        for (key, hint) in hints {
-            if let Some(value) = entries.get(*key) {
-                return Err(Error::new(
-                    value.origin.clone(),
-                    format!("`{module}` has no argument `{key}`"),
-                )
-                .hint(*hint));
-            }
-        }
-    }
-    Ok(())
 }
 
 pub fn from_node(node: &Node) -> Result<Args, Error> {

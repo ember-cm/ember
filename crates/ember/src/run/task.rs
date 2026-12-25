@@ -1042,7 +1042,10 @@ fn action(templar: &Templar<'_>, step: &Step) -> Item {
                     Err(error) => return Item::error(error.to_string(), origin),
                 }
             }
-            Item::new(Outcome::Ok(None), plan::empty(origin), origin)
+            match said("success_msg") {
+                Ok(message) => Item::new(Outcome::Ok(message), plan::empty(origin), origin),
+                Err(error) => Item::error(error, origin),
+            }
         }
     }
 }

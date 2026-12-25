@@ -66,3 +66,18 @@ pub fn secret(node: &Node) -> bool {
         _ => false,
     }
 }
+
+pub fn refuse(module: &str, node: &Node, hints: &[(&str, &str)]) -> Result<(), Error> {
+    if let Value::Map(entries) = &node.value {
+        for (key, hint) in hints {
+            if let Some(value) = entries.get(*key) {
+                return Err(Error::new(
+                    value.origin.clone(),
+                    format!("`{module}` has no argument `{key}`"),
+                )
+                .hint(*hint));
+            }
+        }
+    }
+    Ok(())
+}

@@ -9,9 +9,9 @@ use ember_model::{Error, Node, Value};
 use ember_protocol::Data;
 use serde::{Deserialize, Serialize};
 
-use crate::args::{fields, secret, text};
+use crate::args::{fields, refuse, secret, text};
 use crate::copy::replace_with;
-use crate::fetch::{Checksum, checksum, connection, download, expected, refuse, url};
+use crate::fetch::{Checksum, checksum, connection, download, expected, url};
 use crate::file::{Found, Meta, Overlay, Wanted, follow, look};
 use crate::http::{Client, https, no_roots_hint};
 use crate::{Outcome, map};

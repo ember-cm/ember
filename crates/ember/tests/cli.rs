@@ -4281,6 +4281,7 @@ fn assert_debug_and_fail_run_on_the_controller() {
           - said.rc == 0
           - said.stdout == inventory_hostname
         fail_msg: never shown
+        success_msg: checked {{ inventory_hostname }}
     - assert:
         that: said.stdout == 'one'
         fail_msg: only one passes, not {{ inventory_hostname }}
@@ -4296,6 +4297,7 @@ fn assert_debug_and_fail_run_on_the_controller() {
         "  two  ok: said two\n",
         "  one  ok: 1\n",
         "  one  ok: hidden because it contains secrets\n",
+        "  two  ok: checked two\n",
         "  two  failed: only one passes, not two (`said.stdout == 'one'` is false)\n",
         "  one  failed: stop one\n",
     ] {
@@ -4348,7 +4350,7 @@ fn check_evaluates_assertions_that_are_known_before_the_run() {
         "site.yml:14:7: this host would fail here: not on one",
         "site.yml:21:14: `debug` takes `msg` or `var`, not both",
         "site.yml:23:9: `assert` needs `that`",
-        "site.yml:26:16: `quiet` must be true or false",
+        "site.yml:26:16: `assert` has no argument `quiet`",
         "5 problems found",
     ];
     let mut at = 0;

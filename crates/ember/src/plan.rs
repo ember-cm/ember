@@ -2057,13 +2057,17 @@ fn host_table(inventory: &Inventory, path: &Path) -> ember_template::Hosts {
         .collect()
 }
 
-pub fn action_args(module: &str, args: &Node) -> Result<(), Error> {
-    let allowed: &[&str] = match module {
-        ASSERT => &["that", "fail_msg", "msg", "success_msg", "quiet"],
+pub fn action_arguments(module: &str) -> &'static [&'static str] {
+    match module {
+        ASSERT => &["that", "fail_msg", "msg", "success_msg"],
         DEBUG => &["msg", "var"],
         PAUSE => &["seconds", "minutes"],
         _ => &["msg"],
-    };
+    }
+}
+
+pub fn action_args(module: &str, args: &Node) -> Result<(), Error> {
+    let allowed = action_arguments(module);
     if module == PAUSE
         && let Value::Map(entries) = &args.value
         && let Some(prompt) = entries.get("prompt")
@@ -2081,6 +2085,16 @@ pub fn action_args(module: &str, args: &Node) -> Result<(), Error> {
     if module == FAIL && empty {
         return Ok(());
     }
+    if module == ASSERT {
+        ember_modules::args::refuse(
+            ASSERT,
+            args,
+            &[(
+                "quiet",
+                "a passing assert shows nothing unless it has `success_msg`",
+            )],
+        )?;
+    }
     let entries = ember_modules::args::fields(module, args, allowed)?;
     match module {
         ASSERT => {
@@ -2093,9 +2107,6 @@ pub fn action_args(module: &str, args: &Node) -> Result<(), Error> {
                     args.origin.clone(),
                     "`assert` takes `fail_msg` or `msg`, not both",
                 ));
-            }
-            if let Some(quiet) = entries.get("quiet") {
-                flag(quiet, "quiet")?;
             }
         }
         DEBUG => match (entries.get("msg"), entries.get("var")) {
