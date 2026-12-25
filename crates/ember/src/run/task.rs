@@ -630,7 +630,7 @@ fn prepare(
             &step.origin,
         ));
     }
-    if [plan::ASSERT, plan::DEBUG, plan::FAIL].contains(&step.module.as_str()) {
+    if plan::ACTIONS.contains(&step.module.as_str()) {
         let item = action(templar, step);
         if templar.used_shapes() {
             return done(reads_unknown(templar, step));
@@ -930,6 +930,37 @@ fn environment_of(
         .collect()
 }
 
+fn pause(templar: &Templar<'_>, step: &Step) -> Item {
+    let origin = &step.origin;
+    let (key, given) = match plan::action_field(step, "minutes") {
+        Some(given) => ("minutes", given),
+        None => match plan::action_field(step, "seconds") {
+            Some(given) => ("seconds", given),
+            None => return Item::error("`pause` needs `seconds` or `minutes`".to_owned(), origin),
+        },
+    };
+    let seconds = match templar.render(given) {
+        Ok(Some(rendered)) => plan::pause_seconds(&rendered, key),
+        Ok(None) => Err(format!("`{key}` has no value")),
+        Err(error) => Err(error.to_string()),
+    };
+    match seconds {
+        Ok(seconds) => {
+            let started = Instant::now();
+            std::thread::sleep(std::time::Duration::from_secs(seconds));
+            let mut item = Item::new(Outcome::Ok(None), plan::empty(origin), origin);
+            let elapsed = i64::try_from(started.elapsed().as_secs()).unwrap_or(i64::MAX);
+            insert(
+                &mut item.result,
+                "elapsed",
+                node(Value::Int(elapsed), origin),
+            );
+            item
+        }
+        Err(message) => Item::error(message, origin),
+    }
+}
+
 fn action(templar: &Templar<'_>, step: &Step) -> Item {
     let said = |key: &str| -> Result<Option<Said>, String> {
         let Some(node) = plan::action_field(step, key) else {
@@ -947,6 +978,7 @@ fn action(templar: &Templar<'_>, step: &Step) -> Item {
     };
     let origin = &step.origin;
     match step.module.as_str() {
+        plan::PAUSE => pause(templar, step),
         plan::FAIL => match said("msg") {
             Ok(message) => Item::new(
                 Outcome::Failed(Failure::Fail(message)),

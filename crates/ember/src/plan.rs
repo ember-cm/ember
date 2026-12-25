@@ -1091,7 +1091,7 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
             )),
         }
     }
-    if [ASSERT, DEBUG, FAIL].contains(&task.module.as_str())
+    if ACTIONS.contains(&task.module.as_str())
         && let Err(error) = action_args(&task.module, &task.args)
     {
         errors.push(error);
@@ -1654,7 +1654,7 @@ fn check_item(
         bind_facts(templar, step, report);
         return;
     }
-    if [ASSERT, DEBUG, FAIL].contains(&step.module.as_str()) {
+    if ACTIONS.contains(&step.module.as_str()) {
         check_action(templar, step, unknown_when, report);
         return;
     }
@@ -1732,7 +1732,9 @@ pub fn sets_facts(module: &str) -> bool {
 pub const ASSERT: &str = "assert";
 pub const DEBUG: &str = "debug";
 pub const FAIL: &str = "fail";
-const CONTROLLER: &[&str] = &[META, SET_FACT, INCLUDE_VARS, ASSERT, DEBUG, FAIL];
+pub const PAUSE: &str = "pause";
+pub const ACTIONS: &[&str] = &[ASSERT, DEBUG, FAIL, PAUSE];
+const CONTROLLER: &[&str] = &[META, SET_FACT, INCLUDE_VARS, ASSERT, DEBUG, FAIL, PAUSE];
 
 fn role_of(origin: &Origin) -> Option<String> {
     let parts: Vec<&str> = Path::new(&*origin.file)
@@ -2059,8 +2061,18 @@ pub fn action_args(module: &str, args: &Node) -> Result<(), Error> {
     let allowed: &[&str] = match module {
         ASSERT => &["that", "fail_msg", "msg", "success_msg", "quiet"],
         DEBUG => &["msg", "var"],
+        PAUSE => &["seconds", "minutes"],
         _ => &["msg"],
     };
+    if module == PAUSE
+        && let Value::Map(entries) = &args.value
+        && let Some(prompt) = entries.get("prompt")
+    {
+        return Err(
+            Error::new(prompt.origin.clone(), "`pause` cannot ask for input yet")
+                .hint("pause for a time with `seconds` or `minutes`"),
+        );
+    }
     let empty = match &args.value {
         Value::Null => true,
         Value::Map(entries) => entries.is_empty(),
@@ -2110,9 +2122,38 @@ pub fn action_args(module: &str, args: &Node) -> Result<(), Error> {
             }
             (Some(_), None) => {}
         },
+        PAUSE => match (entries.get("seconds"), entries.get("minutes")) {
+            (Some(_), Some(minutes)) => {
+                return Err(Error::new(
+                    minutes.origin.clone(),
+                    "`pause` takes `seconds` or `minutes`, not both",
+                ));
+            }
+            (None, None) => {
+                return Err(Error::new(
+                    args.origin.clone(),
+                    "`pause` needs `seconds` or `minutes`",
+                ));
+            }
+            _ => {}
+        },
         _ => {}
     }
     Ok(())
+}
+
+pub fn pause_seconds(value: &Node, key: &str) -> Result<u64, String> {
+    let number = match &value.value {
+        Value::Int(number) => Some(*number),
+        Value::Str(text) => text.trim().parse().ok(),
+        _ => None,
+    };
+    let factor = if key == "minutes" { 60 } else { 1 };
+    number
+        .and_then(|number| u64::try_from(number).ok())
+        .and_then(|number| number.checked_mul(factor))
+        .filter(|seconds| *seconds <= 24 * 60 * 60)
+        .ok_or_else(|| format!("`{key}` must be a whole number of at most one day"))
 }
 
 pub fn action_field<'a>(step: &'a Step, key: &str) -> Option<&'a Node> {
@@ -2162,6 +2203,22 @@ fn check_action(
             _ => None,
         })
     };
+    for key in ["seconds", "minutes"] {
+        if step.module == PAUSE
+            && let Some(node) = action_field(step, key)
+        {
+            templar.forget_shapes();
+            match templar.render(node) {
+                Ok(Some(rendered)) if !templar.used_shapes() => {
+                    if let Err(message) = pause_seconds(&rendered, key) {
+                        report(Error::new(node.origin.clone(), message));
+                    }
+                }
+                Err(error) => report(error),
+                _ => {}
+            }
+        }
+    }
     if step.module == FAIL && !unknown_when {
         let text =
             message(templar, "msg").unwrap_or_else(|| "the task fails on purpose".to_owned());

@@ -64,7 +64,7 @@ pub const AVAILABLE: &[&str] = &[
     mount::NAME,
 ];
 
-pub const PLANNED: &[&str] = &["wait_for", "pause"];
+pub const PLANNED: &[&str] = &["wait_for"];
 
 fn common() -> Vec<(&'static str, Shape)> {
     vec![

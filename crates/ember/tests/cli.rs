@@ -628,6 +628,48 @@ fn encrypted_values_open_with_the_project_key_only_when_running() {
 }
 
 #[test]
+fn pause_waits_once_for_all_hosts() {
+    let site = Site::new(
+        "- hosts: one:two
+  vars:
+    wait: 1
+  tasks:
+    - pause:
+        seconds: '{{ wait }}'
+      register: paused
+    - copy:
+        content: '{{ paused.elapsed | string }}'
+        dest: '{{ out }}/{{ inventory_hostname }}'
+",
+    );
+    let (ok, stdout, stderr) = site.run();
+    assert!(ok, "{stdout}{stderr}");
+    let read =
+        |name: &str| std::fs::read_to_string(site.dir.path().join("out").join(name)).unwrap();
+    assert_eq!((read("one").as_str(), read("two").as_str()), ("1", "1"));
+    for (args, expected) in [
+        ("prompt: go on?", "`pause` cannot ask for input yet"),
+        ("seconds: 1\n        minutes: 1", "not both"),
+        (
+            "seconds: -1",
+            "`seconds` must be a whole number of at most one day",
+        ),
+        (
+            "minutes: 2000",
+            "`minutes` must be a whole number of at most one day",
+        ),
+    ] {
+        std::fs::write(
+            site.dir.path().join("site.yml"),
+            format!("- hosts: one\n  tasks:\n    - pause:\n        {args}\n"),
+        )
+        .unwrap();
+        let (ok, _, stderr) = site.run();
+        assert!(!ok && stderr.contains(expected), "{stderr}");
+    }
+}
+
+#[test]
 fn lineinfile_sets_a_line_once() {
     let site = Site::new(
         "- hosts: one
