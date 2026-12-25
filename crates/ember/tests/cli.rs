@@ -3109,6 +3109,64 @@ fn cron_jobs_and_variables_reach_the_lab_crontabs() {
 
 #[test]
 #[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn kernel_modules_are_kept_loaded_at_boot() {
+    let _systemd = SYSTEMD_LAB
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let play = |name: &str, persistent: &str| {
+        format!(
+            "- hosts: lab
+  become: true
+  tasks:
+    - kernel.module:
+        name: {name}
+        params: redirect_dir=on
+        persistent: {persistent}
+      register: probed
+    - assert:
+        that: probed.loaded
+"
+        )
+    };
+    let lab = LabSite::on("ember-systemd", &play("overlay", "present"));
+    with_lab_package(&lab, "kernel");
+    let files = || {
+        lab_ssh(
+            "ember-systemd",
+            "cat /etc/modules-load.d/overlay.conf /etc/modprobe.d/overlay.conf",
+        )
+    };
+    let (ok, out, err) = lab.run(&["--check"]);
+    assert!(ok && out.contains("changed 1"), "{out}{err}");
+    assert!(files().contains("No such file"));
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 1"), "{out}{err}");
+    assert_eq!(files(), "overlay\noptions overlay redirect_dir=on\n");
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 0"), "{out}{err}");
+    write(lab.site.path(), "site.yml", &play("overlay", "absent"));
+    let (ok, out, err) = lab.run(&[]);
+    assert!(ok && out.contains("changed 1"), "{out}{err}");
+    assert!(files().contains("No such file"));
+    write(
+        lab.site.path(),
+        "site.yml",
+        &play("ember_lab_missing", "disabled"),
+    );
+    let (ok, out, err) = lab.run(&["--check"]);
+    assert!(
+        ok && out.contains("load the kernel module `ember_lab_missing`"),
+        "{out}{err}"
+    );
+    let (ok, out, err) = lab.run(&[]);
+    assert!(
+        !ok && out.contains("`modprobe ember_lab_missing redirect_dir=on` failed"),
+        "{out}{err}"
+    );
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
 fn external_modules_run_on_the_host_within_their_capabilities() {
     let path = format!("/tmp/ember-probe-{}.conf", std::process::id());
     let lab = LabSite::new(&format!(

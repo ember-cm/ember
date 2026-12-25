@@ -9,6 +9,7 @@ Ember is at an early stage and not usable yet.
 - [mysql](modules/mysql/README.md): MySQL and Percona Server users and databases
 - [docker](modules/docker/README.md): Docker Compose projects
 - [cron](modules/cron/README.md): cron jobs and variables
+- [kernel](modules/kernel/README.md): kernel modules
 
 ## Development
 

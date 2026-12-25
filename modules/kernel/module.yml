@@ -1,0 +1,16 @@
+package: kernel
+version: 0.1.0
+interface: 1
+modules:
+  module:
+    args:
+      name: str
+      state: {type: enum, values: [present, absent], default: present}
+      params: {type: str, optional: true}
+      persistent: {type: enum, values: [present, absent, disabled], default: disabled}
+    result:
+      loaded: bool
+    capabilities:
+      read: [/proc/modules, "/sys/module/*", "/etc/modules-load.d/*", "/etc/modprobe.d/*"]
+      write: ["/etc/modules-load.d/*", "/etc/modprobe.d/*"]
+      run: [modprobe]
