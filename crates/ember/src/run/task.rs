@@ -39,7 +39,9 @@ pub(super) fn perform(
     if host.connection.is_none() {
         return lost_report(&host.name, &step.title, "not connected".to_owned());
     };
-    let templar = Templar::new(vars).with_hosts(std::sync::Arc::clone(hostvars));
+    let templar = Templar::new(vars)
+        .running()
+        .with_hosts(std::sync::Arc::clone(hostvars));
     for (name, registered) in &host.registered {
         match registered {
             Registered::Known { value, secret } => templar.bind(name, value, *secret),

@@ -72,7 +72,10 @@ impl Object for HostView {
             line: 0,
             column: 0,
         };
-        let templar = Templar::shared(Arc::clone(vars));
+        let mut templar = Templar::shared(Arc::clone(vars));
+        if self.owner.probe.running.load(Ordering::Relaxed) {
+            templar = templar.running();
+        }
         match templar.variable(name, &origin) {
             Ok(Some(node)) => {
                 if node.tag.is_some() {

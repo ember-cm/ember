@@ -73,13 +73,15 @@ impl<'a> Templar<'a> {
         filters::register(&mut env);
         let tainted = Arc::new(AtomicBool::new(false));
         filters::register_env(&mut env, Arc::clone(&tainted));
+        let probe = Arc::new(shape::Probe::default());
+        filters::register_hashing(&mut env, Arc::clone(&probe));
         Self {
             core: Arc::new(Core {
                 vars,
                 env,
                 tainted,
                 bound: Mutex::new(HashMap::new()),
-                probe: Arc::new(shape::Probe::default()),
+                probe,
                 cache: Mutex::new(HashMap::new()),
                 stack: Mutex::new(Vec::new()),
                 failure: Mutex::new(None),
@@ -98,6 +100,12 @@ impl<'a> Templar<'a> {
             };
             core.env.add_global("hostvars", Jinja::from_object(object));
         }
+        self
+    }
+
+    #[must_use]
+    pub fn running(self) -> Self {
+        self.core.probe.running.store(true, Ordering::Relaxed);
         self
     }
 

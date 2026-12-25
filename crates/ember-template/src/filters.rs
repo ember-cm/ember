@@ -42,7 +42,6 @@ pub(crate) fn register(env: &mut Environment<'static>) {
     env.add_filter("flatten", flatten);
     env.add_filter("basename", basename);
     env.add_filter("dirname", dirname);
-    env.add_filter("password_hash", password_hash);
     env.add_filter("random", random);
     env.add_filter("ternary", ternary);
     env.add_filter("combine", combine);
@@ -58,6 +57,25 @@ pub(crate) fn register(env: &mut Environment<'static>) {
     env.add_test("search", search);
     env.add_test("match", matches);
     env.add_test("regex", regex_test);
+}
+
+pub(crate) fn register_hashing(env: &mut Environment<'static>, probe: Arc<crate::shape::Probe>) {
+    env.add_filter(
+        "password_hash",
+        move |value: Value, kind: Option<String>, salt: Option<Value>, kwargs: Kwargs| {
+            if probe.running.load(Ordering::Relaxed) {
+                return password_hash(value, kind, salt, kwargs).map(Value::from);
+            }
+            let _: Option<u32> = kwargs.get("rounds")?;
+            kwargs.assert_all_used()?;
+            probe.touched.store(true, Ordering::Relaxed);
+            Ok(crate::shape::Placeholder::value(
+                ember_model::Shape::Unknown,
+                "a password hash, made during the run".to_owned(),
+                &probe,
+            ))
+        },
+    );
 }
 
 pub(crate) fn register_env(env: &mut Environment<'static>, read: Arc<AtomicBool>) {

@@ -17,7 +17,7 @@ fn node(source: &str) -> Node {
 
 fn render(vars_source: &str, value: &str) -> Node {
     let vars = vars(vars_source);
-    let templar = Templar::new(&vars);
+    let templar = Templar::new(&vars).running();
     templar.render(&node(value)).unwrap().unwrap()
 }
 
@@ -30,7 +30,7 @@ fn text(vars_source: &str, value: &str) -> String {
 
 fn error(vars_source: &str, value: &str) -> String {
     let vars = vars(vars_source);
-    let templar = Templar::new(&vars);
+    let templar = Templar::new(&vars).running();
     templar.render(&node(value)).unwrap_err().to_string()
 }
 
@@ -372,10 +372,21 @@ fn ternary_combine_mandatory() {
 #[test]
 fn encrypted_values_are_secret_and_not_rendered() {
     let vars = vars("k: !encrypted 'age1{{ x }}'\n");
-    let templar = Templar::new(&vars);
+    let templar = Templar::new(&vars).running();
     let out = templar.render(&node("'{{ k }}'")).unwrap().unwrap();
     assert_eq!(out.tag, Some(Tag::Secret));
     assert_eq!(out.value, Value::Str("age1{{ x }}".to_owned()));
+}
+
+#[test]
+fn password_hashes_wait_for_the_run() {
+    let vars = vars("k: !encrypted sealed\n");
+    let templar = Templar::new(&vars);
+    let hashed = "'{{ k | password_hash(\"sha512\", \"salt\", rounds=999999999) }}'";
+    templar.render(&node(hashed)).unwrap();
+    assert!(templar.used_shapes());
+    let wrong = "'{{ k | password_hash(\"sha512\", \"salt\", round=5000) }}'";
+    assert!(templar.render(&node(wrong)).is_err());
 }
 
 #[test]

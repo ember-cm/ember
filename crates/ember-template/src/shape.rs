@@ -9,6 +9,7 @@ use minijinja::value::{Enumerator, Object, ObjectRepr, Value as Jinja};
 #[derive(Debug, Default)]
 pub(crate) struct Probe {
     pub(crate) touched: AtomicBool,
+    pub(crate) running: AtomicBool,
     pub(crate) missed: Mutex<Option<String>>,
     pub(crate) roots: Mutex<HashSet<String>>,
 }
