@@ -197,6 +197,7 @@ fn main() -> ExitCode {
         } => {
             console::init(color, verbose);
             planned(&cli.inventory, &playbook, &select.selection()).and_then(|mut plan| {
+                let agents = agents()?;
                 if plan.encrypted {
                     let settings = plan.project.secrets.as_ref().ok_or_else(no_secrets)?;
                     let unlocked = secrets::unlock(settings, TERMINAL)?;
@@ -204,7 +205,7 @@ fn main() -> ExitCode {
                 }
                 run::run(
                     &plan,
-                    &agents()?,
+                    &agents,
                     run::Options {
                         check,
                         diff,
