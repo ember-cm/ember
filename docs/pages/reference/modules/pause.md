@@ -12,7 +12,7 @@ Give `seconds` or `minutes`, not both; a number in quotes or from a template
 works too. All the hosts of the play wait at the same time, so the play waits
 once, not once for each host. It cannot ask for input yet.
 
-`pause` also waits in check mode.
+In check mode `pause` does not wait, so `--confirm` waits only in the real run.
 
 <!-- ember:args pause -->
 | Argument | Type | Default | |

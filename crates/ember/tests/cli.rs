@@ -684,6 +684,12 @@ fn pause_waits_once_for_all_hosts() {
         dest: '{{ out }}/{{ inventory_hostname }}'
 ",
     );
+    let (ok, stdout, stderr) = site.run_with(&["--check"]);
+    assert!(ok, "{stdout}{stderr}");
+    assert!(
+        stdout.contains("  one  ok: check mode does not wait 1 s\n"),
+        "{stdout}"
+    );
     let (ok, stdout, stderr) = site.run();
     assert!(ok, "{stdout}{stderr}");
     let read =
