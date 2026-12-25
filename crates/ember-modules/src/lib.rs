@@ -12,6 +12,7 @@ pub mod fetch;
 pub mod file;
 mod http;
 pub use http::download;
+pub mod ini;
 pub mod inspect;
 pub mod lineinfile;
 pub mod mount;
@@ -55,6 +56,7 @@ pub const AVAILABLE: &[&str] = &[
     block::NAME,
     lineinfile::NAME,
     substitute::NAME,
+    ini::NAME,
     sources::NAME,
     web::NAME,
     mount::NAME,
@@ -112,7 +114,7 @@ pub fn shape(name: &str) -> Shape {
         system::HOSTNAME => fields.push(("name", Shape::Unknown)),
         reboot::NAME => fields.extend([("rebooted", Shape::Unknown), ("elapsed", Shape::Unknown)]),
         mount::NAME => fields.extend([("path", Shape::Unknown), ("fstab", Shape::Unknown)]),
-        block::NAME | lineinfile::NAME | substitute::NAME => {
+        block::NAME | lineinfile::NAME | substitute::NAME | ini::NAME => {
             fields.push(("path", Shape::Unknown));
         }
         web::NAME => fields.extend([
@@ -246,6 +248,7 @@ pub fn prepare(name: &str, args: &Node) -> Result<Vec<u8>, Error> {
         block::NAME => to_body(&block::from_node(args)?),
         lineinfile::NAME => to_body(&lineinfile::from_node(args)?),
         substitute::NAME => to_body(&substitute::from_node(args)?),
+        ini::NAME => to_body(&ini::from_node(args)?),
         sources::NAME => to_body(&sources::from_node(args)?),
         web::NAME => to_body(&web::from_node(args)?),
         mount::NAME => to_body(&mount::from_node(args)?),
@@ -398,6 +401,7 @@ fn run(name: &str, args: &[u8], overlay: Option<&mut file::Overlay>) -> Result<O
         block::NAME => settle(block::run(&decode(args)?, overlay)),
         lineinfile::NAME => settle(lineinfile::run(&decode(args)?, overlay)),
         substitute::NAME => settle(substitute::run(&decode(args)?, overlay)),
+        ini::NAME => settle(ini::run(&decode(args)?, overlay)),
         mount::NAME => settle(mount::run(&decode(args)?, overlay)),
         sources::NAME => sources::run(&decode(args)?, overlay.is_some()),
         web::NAME => web::run(&decode(args)?, overlay.is_some()),
