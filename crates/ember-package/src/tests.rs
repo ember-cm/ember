@@ -298,7 +298,14 @@ fn projects_list_packages_by_namespace() {
             .contains("either `path` or `source`")
     );
     assert!(errors("{db: {version: 0.1.0}}").contains("`version` only applies to `source`"));
-    assert!(errors("{db: {path: /abs}}").contains("must be relative to the project"));
+    for outside in ["/abs", "../shared/db", "modules/../../db"] {
+        assert!(
+            errors(&format!("{{db: {{path: '{outside}'}}}}")).contains(&format!(
+                "must be a directory inside the project, not `{outside}`"
+            )),
+            "{outside}"
+        );
+    }
     assert!(
         errors("{db: {path: modules/none}}")
             .contains("modules/none/module.yml:0:0: cannot read the package manifest")

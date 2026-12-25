@@ -25,7 +25,7 @@ modules:
 |---|---|
 | `source` | where released packages are fetched from; needs `version` |
 | `version` | the exact version, such as `0.1.0`; no ranges |
-| `path` | a directory with `module.yml` and `module.wasm`, relative to the project root |
+| `path` | a directory with `module.yml` and `module.wasm`, inside the project, relative to its root |
 
 An entry takes either `path` or `source` with `version`, not both. A
 namespace, like a package or module name, uses lowercase letters, digits and

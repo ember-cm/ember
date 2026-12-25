@@ -264,14 +264,21 @@ fn local_dir(path: &Node, shown: &str) -> Result<PathBuf, Error> {
             format!("`{shown}.path` must be text"),
         ));
     };
-    if text.starts_with('/') {
+    let relative = PathBuf::from(text);
+    let leaves = relative.components().any(|part| {
+        !matches!(
+            part,
+            std::path::Component::Normal(_) | std::path::Component::CurDir
+        )
+    });
+    if leaves {
         return Err(Error::new(
             path.origin.clone(),
-            format!("`{shown}.path` must be relative to the project"),
+            format!("`{shown}.path` must be a directory inside the project, not `{text}`"),
         )
         .hint("the project must work from any checkout, so keep packages inside it"));
     }
-    Ok(PathBuf::from(text))
+    Ok(relative)
 }
 
 pub fn load(dir: &Path, shown: &Path) -> Result<Manifest, Vec<Error>> {
