@@ -269,7 +269,7 @@ systemd:
     name: {type: str, optional: true, description: "the unit, such as `nginx` or `backup.timer`; required with `state` or `enabled`"}
     state: {type: enum, values: [started, stopped, restarted, reloaded], optional: true, description: "`restarted` always restarts; `reloaded` starts a unit that is not running"}
     enabled: {type: bool, optional: true, description: whether the unit starts at boot}
-    daemon_reload: {type: bool, default: false, description: "reload systemd's unit files first; this alone does not count as a change"}
+    daemon_reload: {type: bool, default: false, description: "without `name`, reload systemd's unit files; with `name` they are reloaded when the unit needs it anyway"}
   result:
     name: {type: str, description: "the unit; missing when no `name` was given"}
     active: {type: bool, description: whether the unit is running after the task}

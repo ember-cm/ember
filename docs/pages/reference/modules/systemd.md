@@ -18,8 +18,8 @@ them at boot.
 
 The task needs `state`, `enabled` or `daemon_reload`. When systemd reports
 that a unit file changed, or a drop-in under `<unit>.d` is not loaded yet,
-the unit files are reloaded before the unit is touched, so `daemon_reload`
-is rarely needed.
+the unit files are reloaded before the unit is touched and the task counts as
+changed. `daemon_reload: true` without `name` always reloads them.
 
 `state: started` and `stopped` only act when the unit is not in that state
 already. A missing unit fails the task, and so does `enabled` on a masked
@@ -32,7 +32,7 @@ The task needs `become: true`.
 | `name` | text |  | the unit, such as `nginx` or `backup.timer`; required with `state` or `enabled` |
 | `state` | `started`, `stopped`, `restarted`, `reloaded` |  | `restarted` always restarts; `reloaded` starts a unit that is not running |
 | `enabled` | bool |  | whether the unit starts at boot |
-| `daemon_reload` | bool | `false` | reload systemd's unit files first; this alone does not count as a change |
+| `daemon_reload` | bool | `false` | without `name`, reload systemd's unit files; with `name` they are reloaded when the unit needs it anyway |
 <!-- /ember -->
 
 ## Result

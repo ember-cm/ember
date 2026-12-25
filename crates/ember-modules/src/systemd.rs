@@ -169,14 +169,12 @@ fn run_in(args: &Args, check: bool, program: &[&str], dirs: &[PathBuf]) -> Resul
     let systemctl = Systemctl(program.iter().map(|part| (*part).to_owned()).collect());
     let mut changes = Vec::new();
     let mut changed = false;
-    if args.daemon_reload {
+    let Some(name) = &args.name else {
         if !check {
             systemctl.call(&["daemon-reload"], None)?;
         }
         changes.push(Change::update("reload", "systemd's unit files"));
-    }
-    let Some(name) = &args.name else {
-        return Ok(outcome(false, changes, map(Vec::new())));
+        return Ok(outcome(true, changes, map(Vec::new())));
     };
     let unit = systemctl.show(name)?;
     if unit.load == "not-found" {
@@ -190,7 +188,7 @@ fn run_in(args: &Args, check: bool, program: &[&str], dirs: &[PathBuf]) -> Resul
         }
         return Err(format!("unit `{name}` does not exist"));
     }
-    if (unit.stale || unloaded_drop_in(&unit, dirs)) && !args.daemon_reload {
+    if unit.stale || unloaded_drop_in(&unit, dirs) {
         if !check {
             systemctl.call(&["daemon-reload"], None)?;
         }
@@ -430,6 +428,28 @@ mod tests {
         .unwrap();
         assert!(!outcome.changed);
         assert!(fake.calls().is_empty());
+    }
+
+    #[test]
+    fn daemon_reload_alone_always_reloads_and_with_a_unit_only_when_needed() {
+        let fake = Fake::new(&unit("loaded", "active", "enabled", "no"));
+        let program = fake.program();
+        let program = program.each_ref().map(String::as_str);
+        let alone = Args {
+            name: None,
+            daemon_reload: true,
+            ..args(None, None)
+        };
+        let outcome = run_with(&alone, false, &program).unwrap();
+        assert!(outcome.changed);
+        assert_eq!(fake.calls(), ["daemon-reload"]);
+        let with_unit = Args {
+            daemon_reload: true,
+            ..args(Some(State::Started), None)
+        };
+        let outcome = run_with(&with_unit, false, &program).unwrap();
+        assert!(!outcome.changed);
+        assert_eq!(fake.calls(), ["daemon-reload"]);
     }
 
     #[test]
