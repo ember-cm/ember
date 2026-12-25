@@ -623,6 +623,13 @@ fn prepare(
     if step.module == plan::SET_FACT {
         return done(set_facts(templar, step));
     }
+    if step.meta.is_some() {
+        return done(Item::new(
+            Outcome::Ok(None),
+            plan::empty(&step.origin),
+            &step.origin,
+        ));
+    }
     if [plan::ASSERT, plan::DEBUG, plan::FAIL].contains(&step.module.as_str()) {
         let item = action(templar, step);
         if templar.used_shapes() {

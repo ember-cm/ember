@@ -49,6 +49,7 @@ pub(super) struct Host {
     pub(super) left_out: bool,
     pub(super) halted: bool,
     pub(super) helper: bool,
+    pub(super) ended: bool,
 }
 
 impl Host {
@@ -317,6 +318,7 @@ pub(super) fn connect(plan: &Plan, agents: &Agents) -> Vec<Host> {
             takes_part: true,
             left_out: false,
             halted: false,
+            ended: false,
             helper: plan
                 .helpers
                 .iter()

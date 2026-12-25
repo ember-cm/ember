@@ -628,6 +628,49 @@ fn encrypted_values_open_with_the_project_key_only_when_running() {
 }
 
 #[test]
+fn meta_ends_the_play_for_one_host_or_for_all() {
+    let site = Site::new(
+        "- hosts: all
+  tasks:
+    - meta: noop
+    - meta: end_host
+      when: inventory_hostname == 'one'
+    - command:
+        argv: [touch, '{{ out }}/first-{{ inventory_hostname }}']
+      notify: later
+    - meta: end_play
+    - command:
+        argv: [touch, '{{ out }}/never-{{ inventory_hostname }}']
+  handlers:
+    - name: later
+      command:
+        argv: [touch, '{{ out }}/handler-{{ inventory_hostname }}']
+- hosts: all
+  tasks:
+    - command:
+        argv: [touch, '{{ out }}/second-{{ inventory_hostname }}']
+",
+    );
+    let (ok, stdout, stderr) = site.run();
+    assert!(ok, "{stdout}{stderr}");
+    assert_eq!(
+        site.made(),
+        ["first-two", "second-one", "second-two"],
+        "{stdout}"
+    );
+    std::fs::write(
+        site.dir.path().join("site.yml"),
+        "- hosts: one\n  tasks:\n    - meta: end_batch\n",
+    )
+    .unwrap();
+    let (ok, _, stderr) = site.run();
+    assert!(
+        !ok && stderr.contains("`meta: end_batch` is not supported yet"),
+        "{stderr}"
+    );
+}
+
+#[test]
 fn delegated_tasks_use_the_other_host_and_run_once_shares_its_result() {
     let site = Site::new(
         "- hosts: one:two
@@ -2094,7 +2137,7 @@ fn check_resolves_every_notify() {
   notify: '{{ which }}'
 - command: 'true'
   notify: other.restart
-- meta: end_play
+- meta: end_batch
 ",
     );
     write(
@@ -2123,7 +2166,7 @@ fn check_resolves_every_notify() {
         "roles/web/tasks/main.yml:6:11: handler names cannot be templated",
         "roles/web/tasks/main.yml:8:11: no handler answers to `other.restart`",
         "did you mean `restart` or `app.restart`?",
-        "roles/web/tasks/main.yml:9:9: `meta: end_play` is not supported yet",
+        "roles/web/tasks/main.yml:9:9: `meta: end_batch` is not supported yet",
         "site.yml:4:7: handler `unused` is never notified",
         "6 problems found",
     ];

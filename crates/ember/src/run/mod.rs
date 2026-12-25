@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use crate::connection::Agents;
-use crate::plan::{Delegate, HostPlan, Plan, PlayPlan, Step};
+use crate::plan::{Delegate, HostPlan, Meta, Plan, PlayPlan, Step};
 use crate::report::{Ending, Finished, Report};
 use crate::show;
 
@@ -110,7 +110,11 @@ fn pass(plan: &Plan, hosts: &mut [Host], agents: &Agents, options: Options, view
             if batches.len() > 1 {
                 show::batch(number + 1, batches.len(), batch);
             }
-            if !run_batch(play, batch, hosts, agents, options, view, &mut count) {
+            let end = run_batch(play, batch, hosts, agents, options, view, &mut count);
+            if end == BatchEnd::EndPlay {
+                break;
+            }
+            if end == BatchEnd::Stop {
                 let later_plays = index + 1 < plan.plays.len();
                 let unfinished = batches.get(number..).unwrap_or_default().concat();
                 halt(hosts, |host| later_plays || unfinished.contains(&host));
@@ -130,9 +134,10 @@ fn run_batch(
     options: Options,
     view: &View,
     count: &mut usize,
-) -> bool {
+) -> BatchEnd {
     for host in hosts.iter_mut() {
         host.notified.clear();
+        host.ended = false;
         if batch.contains(&host.name.as_str()) {
             for info in play
                 .handlers
@@ -150,6 +155,7 @@ fn run_batch(
         }
     }
     let started = connected(hosts, batch);
+    let mut end = BatchEnd::Next;
     gather(play, batch, hosts, view);
     for step in &play.steps {
         let before = connected(hosts, batch);
@@ -158,11 +164,30 @@ fn run_batch(
         } else {
             *count += 1;
             show::progress(step, *count, view.total);
-            execute(play, batch, step, hosts, agents, options, view);
+            let ran = execute(play, batch, step, hosts, agents, options, view);
+            match step.meta {
+                Some(Meta::EndHost) => {
+                    for at in ran {
+                        if let Some(host) = hosts.get_mut(at) {
+                            host.ended = true;
+                        }
+                    }
+                }
+                Some(Meta::EndPlay) if !ran.is_empty() => {
+                    for host in hosts.iter_mut() {
+                        host.ended = true;
+                    }
+                    end = BatchEnd::EndPlay;
+                }
+                _ => {}
+            }
         }
         let now = connected(hosts, batch);
         if play.any_errors_fatal && now < started || step.fatal && now < before {
-            return false;
+            return BatchEnd::Stop;
+        }
+        if end == BatchEnd::EndPlay {
+            break;
         }
     }
     for host in hosts.iter_mut() {
@@ -173,7 +198,17 @@ fn run_batch(
     }
     flush(play, batch, hosts, agents, options, view);
     let left = connected(hosts, batch);
-    !(play.any_errors_fatal && left < started || started > 0 && left == 0)
+    if play.any_errors_fatal && left < started || started > 0 && left == 0 {
+        return BatchEnd::Stop;
+    }
+    end
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BatchEnd {
+    Next,
+    EndPlay,
+    Stop,
 }
 
 fn connected(hosts: &[Host], batch: &[&str]) -> usize {
@@ -271,7 +306,7 @@ fn execute(
     agents: &Agents,
     options: Options,
     view: &View,
-) {
+) -> Vec<usize> {
     let index = step.handler.as_ref().map(|info| info.index);
     for host in hosts.iter_mut() {
         host.takes_part = index.is_some()
@@ -284,7 +319,10 @@ fn execute(
         .iter()
         .enumerate()
         .filter(|(_, host)| {
-            host.connection.is_some() && host.takes_part && batch.contains(&host.name.as_str())
+            host.connection.is_some()
+                && host.takes_part
+                && !host.ended
+                && batch.contains(&host.name.as_str())
         })
         .filter(|(_, host)| index.is_none_or(|index| host.notified.contains(&index)))
         .filter_map(|(at, host)| Some((at, planned_of(&host.name)?)))
@@ -295,7 +333,7 @@ fn execute(
         Vec::new()
     };
     if chosen.is_empty() {
-        return;
+        return Vec::new();
     }
     let elsewhere = chosen.iter().any(|(at, planned)| {
         matches!(planned.delegate(step), Some(Delegate::Host(name))
@@ -337,6 +375,12 @@ fn execute(
     };
     let task = show::Task::of(step, &view.root, view.width, view.single);
     show::task(&task, &reports);
+    let ran: Vec<usize> = chosen
+        .iter()
+        .zip(&reports)
+        .filter(|(_, report)| report.status != crate::report::Status::Skipped)
+        .map(|((at, _), _)| *at)
+        .collect();
     for ((at, _), report) in chosen.iter().zip(reports) {
         if let (Some(message), Some(host)) = (report.lost, hosts.get_mut(*at)) {
             host.unreachable = Some(message);
@@ -346,6 +390,7 @@ fn execute(
     if let Some((first, _)) = chosen.first() {
         share(hosts, *first, &others, step);
     }
+    ran
 }
 
 fn delegated(

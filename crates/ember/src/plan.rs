@@ -220,6 +220,13 @@ pub struct HostPlan {
     pub delegates: Vec<(usize, Delegate)>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Meta {
+    EndPlay,
+    EndHost,
+    Noop,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Delegate {
     Local,
@@ -286,6 +293,7 @@ pub struct Step {
     pub delegate: Option<Node>,
     pub run_once: bool,
     pub fatal: bool,
+    pub meta: Option<Meta>,
     pub id: usize,
     pub external: Option<External>,
     pub tags: Vec<String>,
@@ -992,6 +1000,7 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
         delegate: None,
         run_once: false,
         fatal: false,
+        meta: None,
         id: 0,
         external: None,
         tags: Vec::new(),
@@ -1090,6 +1099,9 @@ fn step(root: &Path, task: &ModuleTask, inherited: &Inherited) -> Result<Step, V
     if task.module == META {
         match &task.args.value {
             Value::Str(action) if action == "flush_handlers" => step.flush = true,
+            Value::Str(action) if action == "end_play" => step.meta = Some(Meta::EndPlay),
+            Value::Str(action) if action == "end_host" => step.meta = Some(Meta::EndHost),
+            Value::Str(action) if action == "noop" => step.meta = Some(Meta::Noop),
             Value::Str(action) => errors.push(Error::new(
                 task.args.origin.clone(),
                 format!("`meta: {action}` is not supported yet"),
