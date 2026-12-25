@@ -200,3 +200,30 @@ fn patterns_match_groups_with_children_hosts_and_all() {
     );
     assert!(inventory.matching(&["unknown".into()]).is_empty());
 }
+
+#[test]
+fn patterns_exclude_with_a_bang_and_intersect_with_an_ampersand() {
+    let inventory = fixture();
+    let patterns = |list: &[&str]| {
+        list.iter()
+            .map(|item| (*item).to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        inventory.matching(&patterns(&["all", "!prod"])),
+        ["app.example.com"]
+    );
+    assert_eq!(
+        inventory.matching(&patterns(&["!prod"])),
+        ["app.example.com"]
+    );
+    assert_eq!(
+        inventory.matching(&patterns(&["all", "&prod"])),
+        ["web1.example.com"]
+    );
+    assert!(
+        inventory
+            .matching(&patterns(&["prod", "&unknown"]))
+            .is_empty()
+    );
+}

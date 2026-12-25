@@ -95,23 +95,26 @@ impl Inventory {
 
     pub fn matching(&self, patterns: &[String]) -> Vec<&str> {
         let mut wanted: HashSet<&str> = HashSet::new();
+        let mut positive = false;
         for pattern in patterns {
-            if pattern == ALL {
-                wanted.extend(self.hosts.keys().map(String::as_str));
-            } else if self.groups.contains_key(pattern.as_str()) {
-                let mut pending = vec![pattern.as_str()];
-                let mut seen: HashSet<&str> = HashSet::new();
-                while let Some(name) = pending.pop() {
-                    if !seen.insert(name) {
-                        continue;
-                    }
-                    if let Some(group) = self.groups.get(name) {
-                        wanted.extend(group.hosts.iter().map(String::as_str));
-                        pending.extend(group.children.iter().map(String::as_str));
-                    }
-                }
-            } else if self.hosts.contains_key(pattern.as_str()) {
-                wanted.insert(pattern.as_str());
+            if !pattern.starts_with(['!', '&']) {
+                positive = true;
+                wanted.extend(self.expand(pattern));
+            }
+        }
+        if !positive {
+            wanted.extend(self.hosts.keys().map(String::as_str));
+        }
+        for pattern in patterns {
+            if let Some(name) = pattern.strip_prefix('&') {
+                let within = self.expand(name);
+                wanted.retain(|host| within.contains(host));
+            }
+        }
+        for pattern in patterns {
+            if let Some(name) = pattern.strip_prefix('!') {
+                let without = self.expand(name);
+                wanted.retain(|host| !without.contains(host));
             }
         }
         self.hosts
@@ -119,6 +122,28 @@ impl Inventory {
             .map(String::as_str)
             .filter(|host| wanted.contains(host))
             .collect()
+    }
+
+    fn expand(&self, name: &str) -> HashSet<&str> {
+        let mut found = HashSet::new();
+        if name == ALL {
+            found.extend(self.hosts.keys().map(String::as_str));
+        } else if self.groups.contains_key(name) {
+            let mut pending = vec![name];
+            let mut seen: HashSet<&str> = HashSet::new();
+            while let Some(group) = pending.pop() {
+                if !seen.insert(group) {
+                    continue;
+                }
+                if let Some(group) = self.groups.get(group) {
+                    found.extend(group.hosts.iter().map(String::as_str));
+                    pending.extend(group.children.iter().map(String::as_str));
+                }
+            }
+        } else if let Some((host, _)) = self.hosts.get_key_value(name) {
+            found.insert(host.as_str());
+        }
+        found
     }
 
     pub fn groups_of(&self, host: &str) -> Vec<&str> {
