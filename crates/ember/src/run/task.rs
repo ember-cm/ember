@@ -277,10 +277,8 @@ pub(super) fn perform(
         Vec::new()
     };
     let tally = &mut host.tally;
-    if unknown {
-        tally.unknown += 1;
-    }
     match status {
+        Status::Skipped if unknown => tally.unknown += 1,
         Status::Ok => tally.ok += 1,
         Status::Changed => tally.changed += 1,
         Status::Skipped => tally.skipped += 1,

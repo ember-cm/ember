@@ -1438,7 +1438,10 @@ fn a_missing_parent_is_unknown_in_check_mode_only() {
         out.contains("/out/conf.d does not exist yet; a package or command earlier in the run may create it\n"),
         "{out}"
     );
-    assert!(out.contains("unknown 1"), "{out}");
+    assert!(
+        out.contains("  one  ok 0  changed 0  skipped 0  failed 0  unknown 1\n"),
+        "{out}"
+    );
     let (ok, out, _) = site.run_raw("site.yml", &[], None);
     assert!(!ok);
     assert!(
