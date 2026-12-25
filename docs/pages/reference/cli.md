@@ -38,6 +38,7 @@ ember check [OPTIONS] <PLAYBOOK>
 | `-l`, `--limit <LIMIT>` | Only these hosts and groups, separated by commas |
 | `-t`, `--tags <TAGS>` | Only tasks with one of these tags, separated by commas |
 | `--skip-tags <SKIP_TAGS>` | Leave out tasks with one of these tags, separated by commas |
+| `--start-at-task <NAME>` | Leave out the tasks before the first one with this name |
 | `--unlock` | Open the project key and check with the decrypted values too |
 
 ## `ember run`
@@ -54,9 +55,11 @@ ember run [OPTIONS] <PLAYBOOK>
 | `-l`, `--limit <LIMIT>` | Only these hosts and groups, separated by commas |
 | `-t`, `--tags <TAGS>` | Only tasks with one of these tags, separated by commas |
 | `--skip-tags <SKIP_TAGS>` | Leave out tasks with one of these tags, separated by commas |
+| `--start-at-task <NAME>` | Leave out the tasks before the first one with this name |
 | `--check` | Read the hosts and report what would change, without changing anything |
 | `--diff` | Show the content changes of files |
 | `--confirm` | Check first, show what would change, and apply only after you confirm |
+| `--step` | Ask before each task whether to run it |
 | `-v`, `--verbose` | Show every task and item with its time and output (-v), and all of the output (-vv) |
 | `--color <COLOR>` | When to color the output (default `auto`) |
 

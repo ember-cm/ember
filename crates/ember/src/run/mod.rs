@@ -17,6 +17,7 @@ pub struct Options {
     pub check: bool,
     pub diff: bool,
     pub confirm: bool,
+    pub step: bool,
     pub width: usize,
 }
 
@@ -24,6 +25,7 @@ struct View {
     single: bool,
     total: usize,
     root: std::path::PathBuf,
+    asking: std::cell::Cell<bool>,
 }
 
 pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<(), String> {
@@ -49,6 +51,7 @@ pub fn run(plan: &Plan, agents: &Agents, options: Options) -> Result<(), String>
             })
             .sum(),
         root: plan.project.root.clone(),
+        asking: std::cell::Cell::new(options.step),
     };
     if !options.confirm {
         review(plan, &mut hosts, options, true);
@@ -167,6 +170,13 @@ fn run_batch(
         } else {
             *count += 1;
             show::progress(step, *count, view.total);
+            if view.asking.get() {
+                match show::ask_step(step) {
+                    show::Answer::Run => {}
+                    show::Answer::Skip => continue,
+                    show::Answer::All => view.asking.set(false),
+                }
+            }
             let ran = execute(play, batch, step, hosts, agents, options, view);
             match step.meta {
                 Some(Meta::EndHost) => {

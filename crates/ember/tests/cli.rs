@@ -1498,6 +1498,60 @@ fn confirm_applies_only_after_yes() {
 }
 
 #[test]
+fn start_at_task_leaves_out_the_tasks_before_it() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - name: first
+      command: touch '{{ out }}/first'
+- hosts: one
+  tasks:
+    - name: second
+      command: touch '{{ out }}/second'
+    - name: third
+      command: touch '{{ out }}/third'
+",
+    );
+    let out_dir = site.dir.path().join("out");
+    let (ok, out, err) = site.run_with(&["--start-at-task", "second"]);
+    assert!(ok, "{out}{err}");
+    assert!(!out_dir.join("first").exists(), "{out}");
+    assert!(out_dir.join("second").exists() && out_dir.join("third").exists());
+    let (ok, out, err) = site.run_with(&["--start-at-task", "secnd"]);
+    assert!(!ok, "{out}{err}");
+    assert!(
+        err.contains("`--start-at-task`: no task is named `secnd`\n  hint: did you mean `second`?"),
+        "{err}"
+    );
+}
+
+#[test]
+fn step_asks_before_each_task() {
+    let site = Site::new(
+        "- hosts: one
+  tasks:
+    - name: first
+      command: touch '{{ out }}/first'
+    - name: second
+      command: touch '{{ out }}/second'
+    - name: third
+      command: touch '{{ out }}/third'
+    - name: fourth
+      command: touch '{{ out }}/fourth'
+",
+    );
+    let made = |name: &str| site.dir.path().join("out").join(name).exists();
+    let (ok, out, err) = site.run_raw("site.yml", &["--step"], Some("n\ny\nc\n"));
+    assert!(ok, "{out}{err}");
+    assert!(
+        out.contains("run first? [y]es, [n]o, [c]ontinue without asking n\n"),
+        "{out}"
+    );
+    assert!(!out.contains("run fourth?"), "{out}");
+    assert!(!made("first") && made("second") && made("third") && made("fourth"));
+}
+
+#[test]
 fn check_mode_can_be_set_per_task_and_read() {
     let site = Site::new(
         "- hosts: one

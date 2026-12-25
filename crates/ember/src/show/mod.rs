@@ -342,6 +342,25 @@ pub fn confirm(ready: &[&str], left_out: usize) -> bool {
     console::ask(&question)
 }
 
+pub enum Answer {
+    Run,
+    Skip,
+    All,
+}
+
+pub fn ask_step(step: &Step) -> Answer {
+    match console::reply(&format!(
+        "run {}? [y]es, [n]o, [c]ontinue without asking",
+        title(step)
+    ))
+    .as_str()
+    {
+        "y" | "yes" => Answer::Run,
+        "c" | "continue" => Answer::All,
+        _ => Answer::Skip,
+    }
+}
+
 pub fn nothing_to_change() {
     draw(|canvas| canvas.line("\nnothing to change"));
 }

@@ -497,6 +497,7 @@ pub struct Selection {
     pub limit: Vec<String>,
     pub tags: Vec<String>,
     pub skip_tags: Vec<String>,
+    pub start_at: Option<String>,
 }
 
 const ALWAYS: &str = "always";
@@ -567,6 +568,10 @@ pub fn build(
     let hostvars = std::sync::Arc::new(table);
     let mut codes = Codes::default();
     let mut tagged = std::collections::BTreeSet::new();
+    let start = Start {
+        started: std::cell::Cell::new(selection.start_at.is_none()),
+        titles: std::cell::RefCell::default(),
+    };
     let shared = Shared {
         inventory,
         path,
@@ -575,6 +580,7 @@ pub fn build(
         selection,
         limited: limited.as_deref(),
         unlocked,
+        start: &start,
     };
     for play in &playbook.plays {
         if let Some(plan) = play_plan(
@@ -587,6 +593,18 @@ pub fn build(
         ) {
             plays.push(plan);
         }
+    }
+    if let (Some(wanted), false) = (&selection.start_at, shared.start.started.get()) {
+        let titles = shared.start.titles.borrow();
+        let known: Vec<&str> = titles.iter().map(String::as_str).collect();
+        let message = format!("`--start-at-task`: no task is named `{wanted}`");
+        problems.add(
+            match ember_model::closest(wanted, &known) {
+                Some(near) => format!("{message}\n  hint: did you mean `{near}`?"),
+                None => message,
+            },
+            None,
+        );
     }
     for wanted in selection.tags.iter().chain(&selection.skip_tags) {
         if !tagged.contains(wanted) && wanted != ALWAYS && wanted != NEVER {
@@ -686,6 +704,13 @@ struct Shared<'a> {
     selection: &'a Selection,
     limited: Option<&'a [&'a str]>,
     unlocked: Option<&'a crate::secrets::Unlocked>,
+    start: &'a Start,
+}
+
+#[derive(Default)]
+struct Start {
+    started: std::cell::Cell<bool>,
+    titles: std::cell::RefCell<Vec<String>>,
 }
 
 fn play_plan(
@@ -704,6 +729,7 @@ fn play_plan(
         selection,
         limited,
         unlocked,
+        start,
     } = *shared;
     let name = play.name.clone().unwrap_or_else(|| play.hosts.join(", "));
     let mut inherited = Inherited::default();
@@ -812,6 +838,26 @@ fn play_plan(
         tagged.extend(step.tags.iter().cloned());
     }
     steps.retain(|step| selection.runs(step));
+    if let (Some(wanted), false) = (&selection.start_at, start.started.get()) {
+        match steps
+            .iter()
+            .position(|step| !step.flush && step.title == *wanted)
+        {
+            Some(first) => {
+                steps.drain(..first);
+                start.started.set(true);
+            }
+            None => {
+                start.titles.borrow_mut().extend(
+                    steps
+                        .iter()
+                        .filter(|step| !step.flush)
+                        .map(|step| step.title.clone()),
+                );
+                steps.clear();
+            }
+        }
+    }
     if limited_away || steps.iter().all(|step| step.flush) {
         return None;
     }

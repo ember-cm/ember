@@ -342,10 +342,14 @@ fn from_terminal(prompt: &str, hide: bool) -> Option<String> {
 }
 
 pub fn ask(question: &str) -> bool {
+    matches!(reply(&format!("{question} [y/N]")).as_str(), "y" | "yes")
+}
+
+pub fn reply(question: &str) -> String {
     idle();
     {
         let mut out = std::io::stdout().lock();
-        let _ = write!(out, "{question} [y/N] ");
+        let _ = write!(out, "{question} ");
         let _ = out.flush();
     }
     let mut answer = String::new();
@@ -354,8 +358,8 @@ pub fn ask(question: &str) -> bool {
         say(answer.trim());
     }
     match read {
-        Ok(0) | Err(_) => false,
-        Ok(_) => matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes"),
+        Ok(0) | Err(_) => String::new(),
+        Ok(_) => answer.trim().to_ascii_lowercase(),
     }
 }
 

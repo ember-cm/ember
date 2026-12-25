@@ -51,6 +51,9 @@ struct Select {
     /// Leave out tasks with one of these tags, separated by commas
     #[arg(long, value_delimiter = ',')]
     skip_tags: Vec<String>,
+    /// Leave out the tasks before the first one with this name
+    #[arg(long, value_name = "NAME")]
+    start_at_task: Option<String>,
 }
 
 impl Select {
@@ -65,6 +68,7 @@ impl Select {
                 .collect(),
             tags: self.tags,
             skip_tags: self.skip_tags,
+            start_at: self.start_at_task,
         }
     }
 }
@@ -133,6 +137,9 @@ enum Command {
         /// Check first, show what would change, and apply only after you confirm
         #[arg(long, conflicts_with = "check")]
         confirm: bool,
+        /// Ask before each task whether to run it
+        #[arg(long, conflicts_with = "confirm")]
+        step: bool,
         /// Show every task and item with its time and output (-v), and all of the output (-vv)
         #[arg(short, long, action = clap::ArgAction::Count)]
         verbose: u8,
@@ -221,6 +228,7 @@ fn main() -> ExitCode {
             check,
             diff,
             confirm,
+            step,
             verbose,
             color,
         } => {
@@ -236,6 +244,7 @@ fn main() -> ExitCode {
                         check,
                         diff,
                         confirm,
+                        step,
                         ..run::Options::default()
                     },
                 )
