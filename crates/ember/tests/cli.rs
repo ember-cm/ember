@@ -3109,10 +3109,16 @@ fn with_lab_package(lab: &LabSite, name: &str) {
     for file in ["module.yml", "module.wasm"] {
         std::fs::copy(built.join(file), dir.join(file)).unwrap();
     }
-    let id = std::fs::read_to_string(lab.site.path().join("ember.yml")).unwrap();
+    let settings = lab.site.path().join("ember.yml");
+    let text = std::fs::read_to_string(&settings).unwrap();
+    let heading = if text.contains("\nmodules:\n") {
+        ""
+    } else {
+        "modules:\n"
+    };
     std::fs::write(
-        lab.site.path().join("ember.yml"),
-        format!("{id}modules:\n  {name}: {{path: packages/{name}}}\n"),
+        settings,
+        format!("{text}{heading}  {name}: {{path: packages/{name}}}\n"),
     )
     .unwrap();
 }
@@ -5860,6 +5866,175 @@ fn pip_installs_into_a_virtualenv() {
     let (ok, out, err) = lab.run(&[]);
     assert!(!ok && out.contains("break_system_packages"), "{out}{err}");
     lab_ssh("ember-systemd", "sudo rm -rf /opt/ember-venv");
+}
+
+struct Distro {
+    container: &'static str,
+    package: &'static str,
+    reset: &'static str,
+    old: &'static str,
+    versions: [&'static str; 3],
+}
+
+fn lab_docker(container: &str, script: &str) -> String {
+    let output = Command::new("docker")
+        .args(["exec", container, "sh", "-c", script])
+        .output()
+        .unwrap();
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )
+}
+
+fn package_manager_works(distro: &Distro) -> LabSite {
+    let [old, new, extra] = distro.versions;
+    let package = distro.package;
+    let play = |args: &str| format!("- hosts: lab\n  tasks:\n    - {package}.package:\n{args}");
+    let lab = LabSite::on(
+        "ember-target",
+        &play("        name: [ember-probe, ember-extra]\n"),
+    );
+    write(
+        lab.site.path(),
+        "host_vars/lab.yml",
+        &format!("connection: {{type: docker, host: {}}}\n", distro.container),
+    );
+    with_lab_package(&lab, package);
+    with_lab_package(&lab, "facts");
+    lab_docker(distro.container, distro.reset);
+    let run = |flags: &[&str], changed: &str| {
+        let (ok, out, err) = lab.run(flags);
+        assert!(ok && out.contains(changed), "{out}{err}");
+        out
+    };
+    let planned = run(&["--check", "--diff"], "changed 1");
+    assert!(
+        planned.contains(&format!("+ install `ember-probe` ({new})"))
+            && planned.contains(&format!("+ install `ember-extra` ({extra})")),
+        "{planned}"
+    );
+    run(&[], "changed 1");
+    run(&[], "changed 0");
+    write(
+        lab.site.path(),
+        "site.yml",
+        &format!(
+            "- hosts: lab\n  tasks:\n    - facts.packages:\n      register: found\n    - assert:\n        that:\n          - found.packages['ember-probe'].version == '{new}'\n"
+        ),
+    );
+    run(&[], "failed 0");
+    lab_docker(distro.container, distro.reset);
+    lab_docker(distro.container, distro.old);
+    write(
+        lab.site.path(),
+        "site.yml",
+        &play("        name: [ember-probe]\n"),
+    );
+    run(&[], "changed 0");
+    let upgrade = format!("~ upgrade `ember-probe` ({old} -> {new})");
+    write(
+        lab.site.path(),
+        "site.yml",
+        &play("        upgrade: true\n"),
+    );
+    let planned = run(&["--check", "--diff"], "changed 1");
+    assert!(planned.contains(&upgrade), "{planned}");
+    write(
+        lab.site.path(),
+        "site.yml",
+        &play("        name: [ember-probe]\n        state: latest\n"),
+    );
+    let planned = run(&["--check", "--diff"], "changed 1");
+    assert!(planned.contains(&upgrade), "{planned}");
+    run(&[], "changed 1");
+    run(&[], "changed 0");
+    write(
+        lab.site.path(),
+        "site.yml",
+        &play("        upgrade: true\n"),
+    );
+    run(&[], "changed 0");
+    write(
+        lab.site.path(),
+        "site.yml",
+        &play("        name: [ember-probe, ember-extra]\n        state: absent\n"),
+    );
+    let planned = run(&["--check", "--diff"], "changed 1");
+    assert!(
+        planned.contains(&format!("- remove `ember-probe` ({new})")),
+        "{planned}"
+    );
+    run(&[], "changed 1");
+    run(&[], "changed 0");
+    write(
+        lab.site.path(),
+        "site.yml",
+        &play("        name: [ember-nothing]\n"),
+    );
+    let (ok, out, err) = lab.run(&[]);
+    assert!(!ok && out.contains("ember-nothing"), "{out}{err}");
+    write(
+        lab.site.path(),
+        "site.yml",
+        &play("        name: [ember-nothing]\n        update_cache: true\n        upgrade: true\n"),
+    );
+    let unknown = run(&["--check"], "unknown 1");
+    assert!(
+        unknown.contains("the package lists would be updated first"),
+        "{unknown}"
+    );
+    lab
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn dnf_manages_packages_on_fedora_and_alma() {
+    for container in ["ember-lab-fedora-1", "ember-lab-alma-1"] {
+        let _ = package_manager_works(&Distro {
+            container,
+            package: "dnf",
+            reset: "rpm -e --nodeps ember-probe ember-extra; true",
+            old: "rpm -i --nosignature /srv/repo/ember-probe-1.0.rpm",
+            versions: ["1.0-1", "2.0-1", "1.0-1"],
+        });
+    }
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn apk_manages_packages_on_alpine() {
+    let _ = package_manager_works(&Distro {
+        container: "ember-lab-alpine-1",
+        package: "apk",
+        reset: "apk del -q ember-probe ember-extra; true",
+        old: "apk add -q ember-probe=1.0-r0 && sed -i 's/^ember-probe=.*/ember-probe/' /etc/apk/world",
+        versions: ["1.0-r0", "2.0-r0", "1.0-r0"],
+    });
+}
+
+#[test]
+#[ignore = "needs the lab: lab/lab.sh up and a musl agent"]
+fn pacman_manages_packages_on_arch() {
+    let lab = package_manager_works(&Distro {
+        container: "ember-lab-arch-1",
+        package: "pacman",
+        reset: "pacman -Rdd --noconfirm ember-probe ember-extra; true",
+        old: "pacman -U --noconfirm /srv/repo/ember-probe-1.0-1-any.pkg.tar.zst",
+        versions: ["1.0-1", "2.0-1", "1.0-1"],
+    });
+    write(
+        lab.site.path(),
+        "site.yml",
+        "- hosts: lab\n  tasks:\n    - pacman.package:\n        name: [ember-probe]\n        update_cache: true\n",
+    );
+    let (ok, out, err) = lab.run(&["--check"]);
+    assert!(
+        !ok && err
+            .contains("`update_cache` without `upgrade` would leave the host partly upgraded"),
+        "{out}{err}"
+    );
 }
 
 #[test]

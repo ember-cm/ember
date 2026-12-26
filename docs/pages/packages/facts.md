@@ -1,7 +1,7 @@
 # facts
 
 Ember modules that report facts about a host: `facts.services` lists its
-systemd services, `facts.packages` its installed dpkg packages. Neither
+systemd services, `facts.packages` its installed packages. Neither
 changes anything, and both run in check mode.
 
 ```yaml
@@ -48,14 +48,17 @@ ran, is listed as `inactive` and `dead`.
 <!-- ember:result packages -->
 | Field | Type | |
 |---|---|---|
-| `packages` | map of map | each installed package by name, with `version` and `arch`; for a package installed for several architectures, the first in dpkg's status file |
+| `packages` | map of map | each installed package by name, with `version` and `arch`; for a package installed in several versions or for several architectures, the first the package database lists |
 <!-- /ember -->
 
-Only packages that are fully installed are listed, not those removed with
-their configuration kept.
+The module reads the package database the host has: dpkg's on Debian and
+Ubuntu, apk's on Alpine, rpm's on Fedora, RHEL and their relatives, and
+pacman's on Arch. From dpkg, only packages that are fully installed are
+listed, not those removed with their configuration kept.
 
 <!-- ember:capabilities packages -->
 | | |
 |---|---|
-| read | `/var/lib/dpkg/status` |
+| read | `/var/lib/dpkg/status`, `/lib/apk/db/installed`, `/usr/bin/rpm`, `/usr/bin/pacman` |
+| run in check mode | `rpm -qa --qf`, `env LC_ALL=C pacman -Qi` |
 <!-- /ember -->

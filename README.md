@@ -18,6 +18,9 @@ Documentation: <https://ember-cm.github.io/ember/>
 - [git](modules/git/README.md): git checkouts
 - [ufw](modules/ufw/README.md): firewall rules and defaults
 - [pip](modules/pip/README.md): Python packages and virtualenvs
+- [dnf](modules/dnf/README.md): RPM packages on Fedora, RHEL and their relatives
+- [apk](modules/apk/README.md): Alpine packages
+- [pacman](modules/pacman/README.md): Arch Linux packages
 - [facts](modules/facts/README.md): services and installed packages
 
 ## Development

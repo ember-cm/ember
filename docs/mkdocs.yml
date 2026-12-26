@@ -83,14 +83,17 @@ nav:
       - Packages:
           - packages/index.md
           # ember:packages
+          - apk: packages/apk.md
           - cron: packages/cron.md
           - debconf: packages/debconf.md
+          - dnf: packages/dnf.md
           - docker: packages/docker.md
           - facts: packages/facts.md
           - git: packages/git.md
           - kernel: packages/kernel.md
           - locale: packages/locale.md
           - mysql: packages/mysql.md
+          - pacman: packages/pacman.md
           - pip: packages/pip.md
           - ssh: packages/ssh.md
           - ufw: packages/ufw.md

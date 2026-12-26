@@ -16,12 +16,15 @@ modules:
         - systemctl list-units --type=service --all --plain --no-legend --no-pager
         - systemctl list-unit-files --type=service --plain --no-legend --no-pager
   packages:
-    description: Lists the packages installed with dpkg.
+    description: Lists the packages installed with dpkg, apk, rpm or pacman.
     args: {}
     result:
       packages:
         type: map
         of: {type: map, fields: {version: str, arch: str}}
-        description: "each installed package by name, with `version` and `arch`; for a package installed for several architectures, the first in dpkg's status file"
+        description: "each installed package by name, with `version` and `arch`; for a package installed in several versions or for several architectures, the first the package database lists"
     capabilities:
-      read: [/var/lib/dpkg/status]
+      read: [/var/lib/dpkg/status, /lib/apk/db/installed, /usr/bin/rpm, /usr/bin/pacman]
+      run_while_checking:
+        - "rpm -qa --qf"
+        - env LC_ALL=C pacman -Qi

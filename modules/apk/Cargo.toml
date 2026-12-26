@@ -1,0 +1,16 @@
+[package]
+name = "apk"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+ember-module.workspace = true
+packaging = { path = "../packaging" }
+
+[lints]
+workspace = true

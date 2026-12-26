@@ -1,0 +1,15 @@
+package: dnf
+version: 0.1.0
+interface: 1
+description: RPM packages installed with dnf
+modules:
+  package:
+    description: Installs, upgrades or removes packages with dnf, on Fedora, RHEL and their relatives.
+    args:
+      name: {type: list, of: str, optional: true, description: "package names such as `nginx`"}
+      state: {type: enum, values: [present, latest, absent], default: present, description: "`present` installs what is missing, `latest` also upgrades, `absent` removes"}
+      update_cache: {type: bool, default: false, description: "refresh the repository metadata first"}
+      upgrade: {type: bool, default: false, description: "upgrade every installed package"}
+    capabilities:
+      run: [dnf install, dnf upgrade, dnf remove, dnf makecache]
+      run_while_checking: [rpm -q, dnf repoquery]

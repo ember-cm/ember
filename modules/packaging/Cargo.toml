@@ -1,0 +1,13 @@
+[package]
+name = "packaging"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ember-module.workspace = true
+serde = { version = "1", features = ["derive"] }
+
+[lints]
+workspace = true

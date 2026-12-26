@@ -46,6 +46,24 @@ services:
       - ./.state/lab_key.pub:/state/lab_key.pub:ro
       - ./.state/hostkeys/systemd:/hostkeys
 
+  fedora:
+    build: ./rpm
+    init: true
+
+  alma:
+    build:
+      context: ./rpm
+      args: {IMAGE: "almalinux:10"}
+    init: true
+
+  alpine:
+    build: ./alpine
+    init: true
+
+  arch:
+    build: ./arch
+    init: true
+
 volumes:
   mysqld:
     driver_opts:

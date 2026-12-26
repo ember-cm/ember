@@ -1,4 +1,4 @@
-use ember_module::{Error, Outcome, Package, Problem, Result, Value, read, run};
+use ember_module::{Error, Outcome, Package, Problem, Result, Value, read, run, stat};
 
 const LIST_UNITS: [&str; 7] = [
     "systemctl",
@@ -18,6 +18,16 @@ const LIST_FILES: [&str; 6] = [
     "--no-pager",
 ];
 const DPKG_STATUS: &str = "/var/lib/dpkg/status";
+const APK_INSTALLED: &str = "/lib/apk/db/installed";
+const RPM: &str = "/usr/bin/rpm";
+const PACMAN: &str = "/usr/bin/pacman";
+const RPM_QUERY: [&str; 4] = [
+    "rpm",
+    "-qa",
+    "--qf",
+    "%{NAME} %{VERSION}-%{RELEASE} %{ARCH}\n",
+];
+const PACMAN_QUERY: [&str; 4] = ["env", "LC_ALL=C", "pacman", "-Qi"];
 
 #[derive(Debug, PartialEq, Eq)]
 struct Service {
@@ -75,33 +85,93 @@ fn services(units: &str, files: &str) -> Vec<Service> {
     found
 }
 
-fn packages(status: &str) -> Vec<(String, Value)> {
-    let mut found: Vec<(String, Value)> = Vec::new();
-    for stanza in status.split("\n\n") {
-        let field = |name: &str| {
-            stanza.lines().find_map(|line| {
-                line.strip_prefix(name)
-                    .and_then(|rest| rest.strip_prefix(':'))
-                    .map(str::trim)
-            })
-        };
-        let (Some(name), Some(state), Some(version), Some(arch)) = (
-            field("Package"),
-            field("Status"),
-            field("Version"),
-            field("Architecture"),
-        ) else {
-            continue;
-        };
-        if !state.ends_with(" installed") || found.iter().any(|(known, _)| known == name) {
-            continue;
-        }
+fn add(found: &mut Vec<(String, Value)>, name: &str, version: &str, arch: &str) {
+    if !found.iter().any(|(known, _)| known == name) {
         found.push((
             name.to_owned(),
             Value::map([("version", version), ("arch", arch)]),
         ));
     }
+}
+
+fn stanzas<'a>(
+    text: &'a str,
+    separator: &'a str,
+) -> impl Iterator<Item = impl Fn(&str) -> Option<&'a str>> {
+    text.split("\n\n").map(move |stanza| {
+        move |name: &str| {
+            stanza.lines().find_map(|line| {
+                let (key, value) = line.split_once(separator)?;
+                (key.trim_end() == name).then(|| value.trim())
+            })
+        }
+    })
+}
+
+fn dpkg(status: &str) -> Vec<(String, Value)> {
+    let mut found = Vec::new();
+    for field in stanzas(status, ":") {
+        if let (Some(name), Some(state), Some(version), Some(arch)) = (
+            field("Package"),
+            field("Status"),
+            field("Version"),
+            field("Architecture"),
+        ) && state.ends_with(" installed")
+        {
+            add(&mut found, name, version, arch);
+        }
+    }
     found
+}
+
+fn apk(installed: &str) -> Vec<(String, Value)> {
+    let mut found = Vec::new();
+    for field in stanzas(installed, ":") {
+        if let (Some(name), Some(version), Some(arch)) = (field("P"), field("V"), field("A")) {
+            add(&mut found, name, version, arch);
+        }
+    }
+    found
+}
+
+fn pacman(info: &str) -> Vec<(String, Value)> {
+    let mut found = Vec::new();
+    for field in stanzas(info, " : ") {
+        if let (Some(name), Some(version), Some(arch)) =
+            (field("Name"), field("Version"), field("Architecture"))
+        {
+            add(&mut found, name, version, arch);
+        }
+    }
+    found
+}
+
+fn rpm(listed: &str) -> Vec<(String, Value)> {
+    let mut found = Vec::new();
+    for line in listed.lines() {
+        if let [name, version, arch] = line.split_whitespace().collect::<Vec<_>>().as_slice() {
+            add(&mut found, name, version, arch);
+        }
+    }
+    found
+}
+
+fn packages() -> Result<Vec<(String, Value)>> {
+    if let Some(status) = read(DPKG_STATUS)? {
+        return Ok(dpkg(&String::from_utf8_lossy(&status)));
+    }
+    if let Some(installed) = read(APK_INSTALLED)? {
+        return Ok(apk(&String::from_utf8_lossy(&installed)));
+    }
+    if stat(RPM)?.is_some() {
+        return Ok(rpm(&output(&RPM_QUERY)?));
+    }
+    if stat(PACMAN)?.is_some() {
+        return Ok(pacman(&output(&PACMAN_QUERY)?));
+    }
+    Err(Error::failed(
+        "the host has none of dpkg, apk, rpm and pacman, which `facts.packages` reads",
+    ))
 }
 
 struct Facts;
@@ -125,15 +195,7 @@ impl Package for Facts {
                 });
                 Ok(Outcome::unchanged().with("services", Value::map(map)))
             }
-            "packages" => {
-                let Some(status) = read(DPKG_STATUS)? else {
-                    return Err(Error::failed(format!(
-                        "`{DPKG_STATUS}` does not exist; `facts.packages` lists dpkg packages only"
-                    )));
-                };
-                let found = packages(&String::from_utf8_lossy(&status));
-                Ok(Outcome::unchanged().with("packages", Value::Map(found)))
-            }
+            "packages" => Ok(Outcome::unchanged().with("packages", Value::Map(packages()?))),
             other => Err(Error::failed(format!(
                 "the facts package has no module `{other}`"
             ))),
@@ -145,7 +207,7 @@ ember_module::package!(Facts);
 
 #[cfg(test)]
 mod tests {
-    use super::{Service, Value, packages, services};
+    use super::{Service, Value, apk, dpkg, pacman, rpm, services};
 
     #[test]
     fn services_join_units_and_unit_files() {
@@ -179,12 +241,45 @@ mod tests {
     #[test]
     fn packages_keep_installed_ones_once() {
         let status = "Package: nginx\nStatus: install ok installed\nArchitecture: amd64\nVersion: 1.22.1-9\n\nPackage: libc6\nStatus: install ok installed\nArchitecture: amd64\nVersion: 2.36-9\n\nPackage: libc6\nStatus: install ok installed\nArchitecture: i386\nVersion: 2.36-9\n\nPackage: old\nStatus: deinstall ok config-files\nArchitecture: all\nVersion: 1.0\n";
-        let found = packages(status);
+        let found = dpkg(status);
         let names: Vec<&str> = found.iter().map(|(name, _)| name.as_str()).collect();
         assert_eq!(names, ["nginx", "libc6"]);
         assert_eq!(
             found.get(1).map(|(_, fields)| fields.clone()),
             Some(Value::map([("version", "2.36-9"), ("arch", "amd64")]))
+        );
+    }
+
+    #[test]
+    fn apk_rpm_and_pacman_databases_are_read() {
+        let entry = |version: &str, arch: &str| Value::map([("version", version), ("arch", arch)]);
+        let pair = |name: &str, version: &str, arch: &str| (name.to_owned(), entry(version, arch));
+        assert_eq!(
+            apk(
+                "C:Q1VF=\nP:busybox\nV:1.37.0-r30\nA:x86_64\nT:Size optimized toolbox\n\nP:musl\nV:1.2.5-r10\nA:x86_64\n"
+            ),
+            [
+                pair("busybox", "1.37.0-r30", "x86_64"),
+                pair("musl", "1.2.5-r10", "x86_64")
+            ]
+        );
+        assert_eq!(
+            rpm(
+                "bash 5.3.15-2.fc45 x86_64\nkernel-core 6.17.1-300.fc45 x86_64\nkernel-core 6.16.9-300.fc45 x86_64\n"
+            ),
+            [
+                pair("bash", "5.3.15-2.fc45", "x86_64"),
+                pair("kernel-core", "6.17.1-300.fc45", "x86_64")
+            ]
+        );
+        assert_eq!(
+            pacman(
+                "Name            : acl\nVersion         : 2.4.0-1\nDescription     : Access control list utilities : and more\nArchitecture    : x86_64\n\nName            : tzdata\nVersion         : 2025b-1\nArchitecture    : any\n"
+            ),
+            [
+                pair("acl", "2.4.0-1", "x86_64"),
+                pair("tzdata", "2025b-1", "any")
+            ]
         );
     }
 }
